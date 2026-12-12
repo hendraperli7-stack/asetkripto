@@ -1,0 +1,1 @@
+Bot kripto paper trading
