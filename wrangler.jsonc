@@ -1,0 +1,16 @@
+{
+  "name": "asetkripto",
+  "main": "worker.js",
+  "compatibility_date": "2025-06-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "asetkripto-bot",
+      "database_id": "983606e4-e9ac-4045-8554-c81ec4de668d"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "observability": { "enabled": true }
+}
