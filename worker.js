@@ -2205,8 +2205,9 @@ button{font-family:var(--font)}
 .cfoot{display:flex;justify-content:space-between;font-size:11.5px;color:var(--mute);margin-top:6px}
 
 /* ===== TOMBOL CEPAT ===== */
-.quick{display:grid;grid-template-columns:repeat(7,1fr);gap:10px;margin-top:12px}
-.quick button{display:flex;align-items:center;justify-content:center;gap:8px;padding:12px 8px;border-radius:14px;border:2px solid var(--q);
+.quick{display:grid;grid-template-columns:repeat(8,1fr);gap:10px;margin-top:12px}
+.quick a{text-decoration:none}
+.quick button,.quick a{display:flex;align-items:center;justify-content:center;gap:8px;padding:12px 8px;border-radius:14px;border:2px solid var(--q);
   background:linear-gradient(135deg,color-mix(in srgb,var(--q) 16%,#0b1129),#0b1129);color:#fff;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 0 12px color-mix(in srgb,var(--q) 40%,transparent)}
 .quick svg{width:24px;height:24px;color:var(--q);flex:none}
 .quick button:disabled{opacity:.5}
@@ -2337,7 +2338,7 @@ button{font-family:var(--font)}
   .agent p{font-size:11.5px}
   .quick{grid-template-columns:1fr 1fr 1fr;gap:8px}
   .nav button{font-size:10.5px}
-  .quick button{font-size:13.5px;padding:10px 6px}
+  .quick button,.quick a{font-size:13.5px;padding:10px 6px}
   .pipe{grid-template-columns:1fr 1fr}
   .flow{grid-template-columns:1fr 1fr}
   .log{max-height:none}
@@ -2539,6 +2540,7 @@ button{font-family:var(--font)}
   <button id="qRun" style="--q:#38e1ff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5"/></svg>Jalankan Siklus</button>
   <button data-q="trade" style="--q:#ffd23f"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 4v16M4 7l3-3 3 3M17 20V4M14 17l3 3 3-3"/></svg>Posisi</button>
   <button data-q="log" style="--q:#dfe6ff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>Log</button>
+  <a id="qAjaib" href="intent://ajaib.co.id/#Intent;scheme=https;package=ajaib.co.id;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dajaib.co.id;end" style="--q:#4f8cff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>Ajaib</a>
 </div>
 
 <div class="foot" id="foot">Paper trading · uang virtual · bukan saran investasi</div>
