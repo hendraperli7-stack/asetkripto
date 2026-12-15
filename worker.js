@@ -175,6 +175,34 @@ async function fetchTickers() {
   return { tickers: g.tickers, src: "GLOBAL", note: "", ex: g.ex, byEx: g.byEx };
 }
 __name(fetchTickers, "fetchTickers");
+// ===================== KAS: selalu dihitung dari riwayat trade (satu sumber kebenaran) =====================
+// kas = modal awal + PnL trade yang sudah tutup + (hasil jual separuh - modal) posisi yang masih terbuka
+var SQL_KAS = "(SELECT COALESCE((SELECT CAST(v AS REAL) FROM config WHERE k = 'start_equity'), 10000000) + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE COALESCE(part_proceeds, 0) - cost END), 0) FROM trades)";
+async function hitungKas(db) {
+  return (await db.prepare("SELECT " + SQL_KAS + " AS kas").first()).kas;
+}
+__name(hitungKas, "hitungKas");
+function simpanKas(db) {
+  return db.prepare("INSERT INTO config (k, v) SELECT 'cash', CAST(" + SQL_KAS + " AS TEXT) WHERE true ON CONFLICT(k) DO UPDATE SET v = excluded.v");
+}
+__name(simpanKas, "simpanKas");
+// Perbaikan sekali jalan (15 Des 2026): buang uang palsu dari grafik saldo & patokan rem harian.
+// Penyebab lama: hasil jual separuh masuk kas dua kali, dan 1 beli manual (ICNT, id 57) tidak memotong kas.
+async function perbaikiKasLama(db) {
+  if (await db.prepare("SELECT 1 AS x FROM config WHERE k = 'fix_kas_1'").first()) return;
+  const palsu = (w) => `(COALESCE((SELECT SUM(t.part_proceeds) FROM trades t WHERE t.status = 'CLOSED' AND t.part = 1 AND t.exit_reason != 'dijual manual oleh Anda' AND t.closed_at <= ${w}), 0) + COALESCE((SELECT t.cost FROM trades t WHERE t.id = 57 AND t.pair = 'icnt_idr' AND t.opened_at <= ${w}), 0))`;
+  const belum = "NOT EXISTS (SELECT 1 FROM config c WHERE c.k = 'fix_kas_1')";
+  const hari = await db.prepare("SELECT v FROM config WHERE k = 'day_key'").first();
+  const awalHari = hari && hari.v ? Date.parse(hari.v + "T00:00:00Z") - 7 * 36e5 : 0;
+  await db.batch([
+    db.prepare(`UPDATE equity SET equity = equity - ${palsu("equity.ts")} WHERE ${belum}`),
+    db.prepare(`UPDATE config SET v = CAST(CAST(v AS REAL) - ${palsu(String(awalHari || 0))} AS TEXT) WHERE k = 'day_eq' AND ${belum}`),
+    simpanKas(db),
+    db.prepare(`INSERT INTO log (ts, agent, action, pair, reason) SELECT ?, 'LOGGER', 'FIX', '-', 'kas dikoreksi: dihitung ulang dari riwayat trade' WHERE ${belum}`).bind(Date.now()),
+    db.prepare("INSERT INTO config (k, v) VALUES ('fix_kas_1', '1') ON CONFLICT(k) DO NOTHING")
+  ]);
+}
+__name(perbaikiKasLama, "perbaikiKasLama");
 var schemaReady = false;
 async function ensureSchema(db) {
   if (schemaReady) return;
@@ -192,6 +220,7 @@ async function ensureSchema(db) {
     try { await db.prepare(q).run(); } catch (e) {}
   }
   try { await db.prepare("ALTER TABLE signals ADD COLUMN lbl TEXT").run(); } catch (e) {}
+  await perbaikiKasLama(db);
   schemaReady = true;
 }
 __name(ensureSchema, "ensureSchema");
@@ -312,7 +341,9 @@ async function runCycle(env, source = "cron") {
   const byVol = liquid.slice().sort((a, b) => b.vol - a.vol).slice(0, CFG.TOP_N);
   const movers = liquid.filter((t) => t.p24 > 0 && !byVol.includes(t)).sort((a, b) => b.last / b.p24 - a.last / a.p24).slice(0, CFG.TOP_MOVERS);
   const universe = [...byVol, ...movers];
-  const open = (await db.prepare("SELECT * FROM trades WHERE status = 'OPEN'").all()).results;
+  const [qOpen, qKas] = await db.batch([db.prepare("SELECT * FROM trades WHERE status = 'OPEN'"), db.prepare("SELECT " + SQL_KAS + " AS kas")]);
+  const open = qOpen.results;
+  const kasAwal = qKas.results[0].kas;
   const snapMap = new Map(universe.map((t) => [t.pair, t]));
   for (const p of open) if (tickers[p.pair]) snapMap.set(p.pair, tickers[p.pair]);
   if (tickers.btc_idr) snapMap.set("btc_idr", tickers.btc_idr);
@@ -389,7 +420,7 @@ async function runCycle(env, source = "cron") {
     c.lbl = scoreLabel(c.score);
   }
   const warm = cands.every((c) => c.mult === null);
-  let cash = +cfg.cash;
+  let cash = kasAwal;
   let closes = 0;
   const ovAll = (() => { try { return JSON.parse(cfg.override || '{}') || {}; } catch (e) { return {}; } })();
   const stmts = [];
@@ -430,7 +461,7 @@ async function runCycle(env, source = "cron") {
     if (reason) {
       const proceeds = (p.part_proceeds || 0) + p.qty * bid * (1 - CFG.FEE);
       const pnl = proceeds - p.cost;
-      cash += proceeds;
+      cash += proceeds - (p.part_proceeds || 0); // hasil jual separuh sudah masuk kas sebelumnya
       closes++;
       p.closed = true;
       if (ovAll[p.pair]) { delete ovAll[p.pair]; stmts.push(cfgStmt(db, 'override', JSON.stringify(ovAll))); }
@@ -580,7 +611,7 @@ async function runCycle(env, source = "cron") {
     const proceeds = (p.part_proceeds || 0) + p.qty * bid * (1 - CFG.FEE);
     const pnl = proceeds - p.cost;
     const reason = `Dewan AI jual (suara bahaya ${total}): ` + v.map((x) => `${x.a} (${x.why})`).join(", ") + ` \xB7 ${pct(gain)}`;
-    cash += proceeds;
+    cash += proceeds - (p.part_proceeds || 0); // hasil jual separuh sudah masuk kas sebelumnya
     closes++;
     p.closed = true;
     stmts.push(db.prepare("UPDATE trades SET status = 'CLOSED', exit = ?, proceeds = ?, pnl = ?, pnl_pct = ?, peak = ?, exit_reason = ?, closed_at = ? WHERE id = ?").bind(bid, proceeds, pnl, pnl / p.cost, Math.max(p.peak || p.entry, bid), reason, now, p.id));
@@ -747,10 +778,8 @@ async function runCycle(env, source = "cron") {
     top: cands.filter((c) => c.mult !== null).sort((a, b) => b.score - a.score || b.mult - a.mult).slice(0, 8).map((c) => ({ pair: c.pair, mult: c.mult, chg15: c.chg15, chg1h: c.chg1h, chg4h: c.chg4h, spread: c.spread, score: c.score, lbl: c.lbl, flag: flagged.includes(c) }))
   };
   if (warm) cycle.top = universe.slice(0, 6).map((c) => ({ pair: c.pair, mult: null, chg15: null, spread: (c.ask - c.bid) / c.last, flag: false }));
-  // simpan saldo hanya jika akun tidak direset selama siklus ini berjalan (cegah saldo lama menimpa hasil reset)
-  stmts.push(cfg.started_at && cfg.cash != null
-    ? db.prepare("UPDATE config SET v = ? WHERE k = 'cash' AND (SELECT v FROM config WHERE k = 'started_at') = ?").bind(String(cash), String(cfg.started_at))
-    : cfgStmt(db, "cash", cash));
+  // kas dihitung ulang dari trade, jadi beli/jual manual & reset selama siklus tidak tertimpa
+  stmts.push(simpanKas(db));
   stmts.push(cfgStmt(db, "src", src));
   if (fng) stmts.push(cfgStmt(db, "fng", JSON.stringify(fng)));
   if ((cfg.regime || "") !== regime) {
@@ -1351,7 +1380,7 @@ async function manualBuy(env, b) {
   const t = tk[pair];
   if (!t) return { ok: false, error: sym(pair) + " tidak ditemukan di sumber harga" };
   const cfg = await getCfg(db);
-  let cash = +cfg.cash;
+  let cash = await hitungKas(db);
   const open = (await db.prepare("SELECT t.pair, t.qty, t.entry FROM trades t WHERE status = 'OPEN'").all()).results;
   if (open.some((p) => p.pair === pair)) return { ok: false, error: "sudah punya posisi " + sym(pair) };
   const equity = cash + open.reduce((s, p) => s + p.qty * ((tk[p.pair] || {}).bid || p.entry), 0);
@@ -1361,7 +1390,7 @@ async function manualBuy(env, b) {
   const qty = size * (1 - CFG.FEE) / t.ask;
   await db.batch([
     db.prepare("INSERT INTO trades (pair, status, entry, qty, cost, slip_pct, peak, entry_reason, opened_at) VALUES (?, 'OPEN', ?, ?, ?, ?, ?, ?, ?)").bind(pair, t.ask, qty, size, slip, t.ask, "manual oleh Anda", now),
-    cfgStmt(db, "cash", cash - size),
+    simpanKas(db),
     db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "YOU", "MANUAL", pair, `beli manual (virtual) @ ${price(t.ask)} \xB7 ${idr(size)} \xB7 bot pantau TP/SL`)
   ]);
   return { ok: true };
@@ -1743,7 +1772,7 @@ async function getState(env) {
     db.prepare("SELECT ts, equity FROM equity ORDER BY id DESC LIMIT 300").all(),
     db.prepare("SELECT COUNT(*) AS n FROM log").first()
   ]);
-  const cash = +cfg.cash;
+  const cash = await hitungKas(db);
   const openRows = open.results.map((p) => ({ ...p, bid: p.bid ?? p.entry }));
   const equity = cash + openRows.reduce((s, p) => s + p.qty * p.bid, 0);
   let cycle = null;
@@ -1885,7 +1914,7 @@ async function perintahAksi(env, b) {
     await db.batch([
       db.prepare("UPDATE trades SET status = 'CLOSED', exit = ?, proceeds = ?, pnl = ?, pnl_pct = ?, peak = ?, exit_reason = ?, closed_at = ? WHERE id = ?")
         .bind(bid, proceeds, pnl, pnl / p.cost, Math.max(p.peak || p.entry, bid), "dijual manual oleh Anda", now, p.id),
-      cfgStmt(db, "cash", +cfg.cash + sisa),
+      simpanKas(db),
       cfgStmt(db, "override", JSON.stringify(ovAll)),
       db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "YOU", "EXIT", pair, `dijual manual oleh Anda @ ${price(bid)} · PnL ${pnl >= 0 ? "+" : ""}${idr(pnl)}`)
     ]);
