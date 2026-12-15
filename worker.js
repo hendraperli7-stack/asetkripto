@@ -1864,6 +1864,7 @@ input,select{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;bor
 button{width:100%;margin-top:14px;padding:12px;border:0;border-radius:8px;background:#19d3c5;color:#04100f;font-size:15px;font-weight:600}
 pre{white-space:pre-wrap;background:#121a23;padding:10px;border-radius:8px;font-size:12px;overflow-x:auto}
 .mut{color:#9fb0c0;font-size:12px}</style></head><body>
+<a href="/" style="display:inline-block;color:#19d3c5;text-decoration:none;font-weight:600;padding:8px 0">&larr; Kembali ke dashboard</a>
 <h1>Perintah ke AI (akun virtual)</h1>
 <p class="mut">Hanya simulasi. Halaman ini tidak mengirim order uang asli.</p>
 <label>Aksi</label><select id="aksi"><option value="BELI">BELI (virtual)</option><option value="JUAL">JUAL sekarang</option><option value="ATUR">ATUR aturan posisi</option><option value="CEK">CEK posisi</option></select>
@@ -1877,6 +1878,9 @@ pre{white-space:pre-wrap;background:#121a23;padding:10px;border-radius:8px;font-
 <pre id="hasil"></pre>
 <script>
 function g(i){return document.getElementById(i)}
+var Q=new URLSearchParams(location.search),A=(Q.get("aksi")||"").toUpperCase();
+if(["BELI","JUAL","ATUR","CEK"].indexOf(A)>=0)g("aksi").value=A;
+if(Q.get("pair"))g("pair").value=Q.get("pair");
 var K="";try{K=localStorage.getItem("ak_key")||""}catch(e){}
 if(!K){K=prompt("ADMIN_KEY")||"";try{localStorage.setItem("ak_key",K)}catch(e){}}
 g("kirim").onclick=function(){
@@ -2075,7 +2079,7 @@ self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.startsWith('/api/')) return;
   e.respondWith(fetch(e.request).then((r) => {
-    if (r.ok && e.request.mode === 'navigate') { const cp = r.clone(); caches.open(C).then((c) => c.put('/', cp)); }
+    if (r.ok && e.request.mode === 'navigate' && u.pathname === '/') { const cp = r.clone(); caches.open(C).then((c) => c.put('/', cp)); }
     return r;
   }).catch(() => caches.match(e.request.mode === 'navigate' ? '/' : e.request)));
 });
@@ -2218,6 +2222,10 @@ button{font-family:var(--font)}
 .pipe small{font-size:10.5px;color:var(--mute);display:block}
 .pipe b{font-size:18px}
 .trade{border:1.5px solid #2c3d85;border-radius:14px;padding:11px;background:#0a1026;margin-bottom:9px}
+.pbtn{display:block;text-align:center;text-decoration:none;font:800 14px var(--font);padding:12px;margin-bottom:10px;border-radius:12px;border:2px solid var(--cyan);background:#0c1d2e;color:var(--cyan)}
+.pact{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.pact a{text-align:center;text-decoration:none;font:800 13px var(--font);padding:10px;border-radius:10px;border:1.5px solid var(--red);color:var(--red);background:#2a0e16}
+.pact a+a{border-color:var(--gold);color:var(--gold);background:#2a2208}
 .trade.live{border-color:var(--exec);box-shadow:0 0 12px #2fe36b44}
 .trade .t{display:flex;justify-content:space-between;align-items:center}
 .trade .t b{font-size:18px}
@@ -2498,6 +2506,7 @@ button{font-family:var(--font)}
 
     <div class="card" data-tab="trade">
       <div class="sec"><span>Trade · Entry vs Exit</span><span id="opn"></span></div>
+      <a class="pbtn" href="/perintah">🎛️ Perintah AI · Beli / Jual / Atur</a>
       <div id="trades"></div>
       <div class="cfoot"><span>Rekap</span><span id="wl"></span></div>
       <div class="sh">Beli manual (koin pilihan Anda, tetap dipantau bot)</div>
@@ -2846,7 +2855,8 @@ function render(s){
       '<span>exit</span><span>' + (open ? '<span class="up">open</span> · kini ' + price(now) : price(now) + ' · ' + tm(p.closed_at)) + '</span>' +
       '<span>slip</span><span>' + pct(p.slip_pct) + '</span>' +
       '<span>size</span><span>' + idr(p.cost) + '</span>' +
-      '<span class="why">alasan</span><span>' + esc(p.entry_reason) + '<br>exit: ' + esc(p.exit_reason || '–') + '</span></div></div>';
+      '<span class="why">alasan</span><span>' + esc(p.entry_reason) + '<br>exit: ' + esc(p.exit_reason || '–') + '</span></div>' +
+      (open ? '<div class="pact"><a href="/perintah?aksi=JUAL&pair=' + encodeURIComponent(sym(p.pair)) + '">Jual</a><a href="/perintah?aksi=ATUR&pair=' + encodeURIComponent(sym(p.pair)) + '">Atur TP / SL</a></div>' : '') + '</div>';
   };
   $('trades').innerHTML = s.open.map((p) => card(p, true)).join('') + s.closed.slice(0, 5).map((p) => card(p, false)).join('') ||
     '<div class="empty">Belum ada trade. Bot menunggu sinyal lonjakan volume + momentum.</div>';
