@@ -2440,10 +2440,16 @@ button{font-family:var(--font)}
         <div class="seg"><button data-j="paper" class="on">Virtual (paper)</button><button data-j="asli">Uang asli (sudah beli di Indodax)</button></div>
         <input id="mPair" placeholder="Koin, mis. BTC" autocapitalize="characters">
         <input id="mNom" inputmode="decimal" placeholder="Nominal Rp (kosong = 25% ekuitas)">
+        <div id="mAturan" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <input id="mTp" inputmode="decimal" placeholder="Take profit % (kosong = bot)">
+          <input id="mSl" inputmode="decimal" placeholder="Stop loss % (maks 10)">
+          <input id="mJam" inputmode="decimal" placeholder="Batas tahan jam (kosong = 12)">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px"><input id="mTahan" type="checkbox" style="width:auto"> Tahan (tanpa jual otomatis)</label>
+        </div>
         <input id="mHarga" inputmode="decimal" placeholder="Harga beli rata-rata (Rp per koin)" style="display:none">
         <input id="mJml" inputmode="decimal" placeholder="Jumlah koin yang dibeli" style="display:none">
         <button id="mGo">Catat beli manual</button>
-        <div class="note" id="mNote">Virtual: dibeli dgn uang virtual di harga sekarang. Bot lalu menjual otomatis saat TP +3% / SL -1,5% / trailing.</div>
+        <div class="note" id="mNote">Virtual: dibeli dgn uang virtual di harga sekarang. Kosongkan aturan = pakai aturan bot (TP/SL/trailing/12 jam). Stop loss tetap aktif walau Tahan dicentang.</div>
       </div>
     </div>
   </div>
@@ -2852,21 +2858,22 @@ document.querySelectorAll('.seg button').forEach((b) => b.onclick = () => {
   mJenis = b.dataset.j;
   document.querySelectorAll('.seg button').forEach((x) => x.classList.toggle('on', x === b));
   const asli = mJenis === 'asli';
-  $('mNom').style.display = asli ? 'none' : ''; $('mHarga').style.display = asli ? '' : 'none'; $('mJml').style.display = asli ? '' : 'none';
-  $('mNote').textContent = asli ? 'Uang asli: catat koin yang SUDAH Anda beli sendiri di Indodax. Bot memantau dan mengirim usulan JUAL di halaman Order (dan Telegram) saat TP/SL/trailing. Bot tidak membeli apa pun.' : 'Virtual: dibeli dgn uang virtual di harga sekarang. Bot lalu menjual otomatis saat TP +3% / SL -1,5% / trailing.';
+  $('mNom').style.display = asli ? 'none' : ''; $('mAturan').style.display = asli ? 'none' : 'grid'; $('mHarga').style.display = asli ? '' : 'none'; $('mJml').style.display = asli ? '' : 'none';
+  $('mNote').textContent = asli ? 'Uang asli: catat koin yang SUDAH Anda beli sendiri di Indodax. Bot memantau dan mengirim usulan JUAL di halaman Order (dan Telegram) saat TP/SL/trailing. Bot tidak membeli apa pun.' : 'Virtual: dibeli dgn uang virtual di harga sekarang. Kosongkan aturan = pakai aturan bot (TP/SL/trailing/12 jam). Stop loss tetap aktif walau Tahan dicentang.';
 });
 $('mGo').onclick = async (ev) => {
   const k = getKey(); if (!k) return;
   const body = {jenis: mJenis, pair: $('mPair').value, nominal: $('mNom').value, harga: $('mHarga').value, jumlah: $('mJml').value};
+  const vBody = {aksi: 'BELI', pair: $('mPair').value, nominal: $('mNom').value, tp: $('mTp').value, sl: $('mSl').value, jam: $('mJam').value, tahan: $('mTahan').checked};
   if (!body.pair) { alert('Isi nama koin dulu, mis. BTC'); return; }
   if (!confirm(mJenis === 'asli' ? 'Catat posisi uang asli ' + body.pair.toUpperCase() + '?' : 'Beli virtual ' + body.pair.toUpperCase() + ' sekarang?')) return;
   const btn = ev.currentTarget; btn.disabled = true;
   try {
-    const r = await fetch('/api/manual?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+    const r = await fetch((mJenis === 'asli' ? '/api/manual' : '/api/perintah') + '?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(mJenis === 'asli' ? body : vBody)});
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { try { localStorage.removeItem('ak_key'); } catch(e) {} alert(j.error || 'gagal'); }
     else if (!j.ok) alert(j.error || 'gagal');
-    else { $('mPair').value = ''; $('mNom').value = ''; $('mHarga').value = ''; $('mJml').value = ''; alert('Tercatat. Bot sekarang memantau posisi ini.'); load(); }
+    else { $('mPair').value = ''; $('mNom').value = ''; $('mHarga').value = ''; $('mJml').value = ''; $('mTp').value = ''; $('mSl').value = ''; $('mJam').value = ''; $('mTahan').checked = false; alert('Tercatat. Bot sekarang memantau posisi ini.'); load(); }
   } finally { btn.disabled = false; }
 };
 $('reset').onclick = async () => { if (confirm('Reset akun paper ke modal awal? Semua trade & log dihapus.')) { if (await post('/api/reset')) load(); } };
