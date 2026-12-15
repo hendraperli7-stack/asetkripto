@@ -246,6 +246,8 @@ var sigGroup = /* @__PURE__ */ __name((mult) => mult >= 10 ? "10x+" : mult >= 5 
 // ===================== AGEN BUY RADAR: deteksi koin yang sedang banyak dibeli =====================
 // Membaca transaksi terakhir di bursa: siapa yang agresif (pembeli "taker" vs penjual "taker"), dan transaksi besar (paus).
 var BUY_RADAR = { MAX_COINS: 8, WHALE_USD: 1e4, WIN_MS: 15 * 6e4, BIG_USD: 2e3, HOT: 0.65, LEAN: 0.55, WEAK: 0.45, MIN_TRADES: 20, ALERT_GAP_MS: 2 * 36e5 };
+// Pemberitahuan khusus: harga baru naik 1-3% DAN pembeli ramai (INFO SAJA, tidak ikut suara Dewan / tidak membeli)
+var RAMAI = { MIN: 0.01, MAX: 0.03, RATIO: 0.6, MIN_TRADES: 50, MIN_USD: 5e3, MIN_MULT: 1.2, MAX_SCAN: 5, GAP_MS: 2 * 36e5 };
 async function buyRadarTrades(exName, symU) {
   const H = { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } };
   if (exName === "OKX") {
@@ -508,6 +510,26 @@ async function runCycle(env, source = "cron") {
   const alertMap = holdJ(cfg.buy_alert || "{}", {}) || {};
   let alertChanged = false;
   const alertOnce = (key, gap) => { if (alertMap[key] && now - alertMap[key] <= gap) return false; alertMap[key] = now; alertChanged = true; return true; };
+  // ---------- NAIK 1-3% + PEMBELI RAMAI ----------
+  const ramaiC = cands.map((c) => {
+    const j = (c.chg1h ?? -1) > (c.chg15 ?? -1);
+    return { ...c, naik: j ? c.chg1h : c.chg15, dlm: j ? "1 jam" : "15 menit" };
+  }).filter((c) => c.naik != null && c.naik >= RAMAI.MIN && c.naik <= RAMAI.MAX && (c.chg15 || 0) >= 0 && c.mult != null && c.mult >= RAMAI.MIN_MULT).sort((a, b) => b.mult - a.mult);
+  let radar2 = {};
+  try { radar2 = await buyRadarScan(ramaiC.filter((c) => !radar[c.pair]).slice(0, RAMAI.MAX_SCAN), byEx, now); } catch (e) {}
+  const ramai = [], ramaiBaru = [];
+  for (const c of ramaiC) {
+    const r = radar[c.pair] || radar2[c.pair];
+    if (!r || r.ratio == null || r.ratio < RAMAI.RATIO || r.n < RAMAI.MIN_TRADES || r.buyUsd < RAMAI.MIN_USD) continue;
+    const x = { pair: c.pair, ts: now, harga: c.last, naik: c.naik, dlm: c.dlm, chg24: c.chg24, mult: c.mult, ratio: r.ratio, n: r.n, mins: r.mins, buyUsd: r.buyUsd, sellUsd: r.sellUsd, ex: r.ex };
+    ramai.push(x);
+    if (alertOnce("ramai:" + c.pair, RAMAI.GAP_MS)) {
+      ramaiBaru.push(x);
+      L("BUY RADAR", "RAMAI", c.pair, `naik ${pct(c.naik)} dlm ${c.dlm} \xB7 ${Math.round(r.ratio * 100)}% beli \xB7 volume ${c.mult.toFixed(1)}\xD7 \xB7 ${r.n} transaksi / ${r.mins} mnt \xB7 ${r.ex}`);
+    }
+  }
+  const ramaiLama = (holdJ(cfg.cycle || "null", null) || {}).ramaiHist || [];
+  const ramaiHist = [...ramaiBaru, ...ramaiLama].filter((x) => now - x.ts < 864e5).slice(0, 6);
   // EARLY PUMP
   const early = earlyC.map((c) => {
     const r = radar[c.pair];
@@ -762,6 +784,7 @@ async function runCycle(env, source = "cron") {
     radar: radarTop.map((r) => ({ pair: r.pair, ratio: r.ratio, lbl: r.lbl, n: r.n, mins: r.mins, bigB: r.bigB, bigS: r.bigS, ex: r.ex, mult: r.mult })),
     dewan: flagged.slice(0, 4).map((c) => ({ pair: c.pair, total: dewanOf[c.pair].total, ok: dewanOf[c.pair].ok, v: dewanOf[c.pair].v })),
     dewanExit: dewanExits,
+    ramai, ramaiHist,
     early, whales: whales.slice(0, 5), vexp, preds: preds.slice(0, 6), aiN: aiHist.length, aiBase,
     regime: { name: regime, size: regimeSize, note: regimeNote, fng, fngHot, btcTrendUp },
     guard: { btc15, btc1h, marketBad, btcDayOk, dayPnl, dayHit, streakHit, streakUntil, learn, minScore: CFG.MIN_SCORE, dailyLoss: CFG.DAILY_LOSS },
@@ -802,6 +825,13 @@ async function runCycle(env, source = "cron") {
     try { await cfgStmt(db, "hold_error", e.message).run(); } catch (e2) {}
   }
   try { await evaluatorRun(env, db, now, cfg); } catch (e) {}
+  if (ramaiBaru.length) {
+    const usd = (v) => "$" + Math.round(v).toLocaleString("id-ID");
+    const isi = ramaiBaru.map((x) => `\u{1F525} <b>${sym(x.pair)}</b> naik <b>${pct(x.naik)}</b> dlm ${x.dlm}\nHarga: ${price(x.harga)}\nPembeli: <b>${Math.round(x.ratio * 100)}%</b> (beli ${usd(x.buyUsd)} vs jual ${usd(x.sellUsd)} \xB7 ${x.n} transaksi / ${x.mins} mnt)\nVolume: ${x.mult.toFixed(1)}\xD7 rata-rata \xB7 24 jam ${pct(x.chg24 || 0)} \xB7 ${x.ex}` + ((x.chg24 || 0) >= 0.15 ? "\n\u26A0\uFE0F Sudah naik jauh dlm 24 jam, rawan pucuk" : ""));
+    await kirimTelegram(env, "\u{1F525} <b>NAIK 1-3% \xB7 PEMBELI RAMAI</b>\n\n" + isi.join("\n\n") + "\n\n<i>Info saja, bukan perintah beli.</i>" + (env.PUBLIC_URL ? "\n" + env.PUBLIC_URL : ""));
+    // koin yang sama tidak diulang di pesan umum
+    for (let i = notif.length - 1; i >= 0; i--) if ((notif[i].action === "NAIK" || notif[i].action === "HOT") && ramaiBaru.some((x) => x.pair === notif[i].pair)) notif.splice(i, 1);
+  }
   if (notif.length) {
     const em = { ENTER: "\u{1F7E2} BELI", EXIT: "\u{1F534} JUAL", TAKE: "\u{1F7E1} JUAL SEPARUH", HOT: "\u{1F433} DIBORONG", EARLY: "\u{1F680} POTENSI PUMP", WHALE: "\u{1F40B} PAUS", BOOM: "\u{1F4A5} VOLUME MELEDAK", NAIK: "\u{1F4C8} NAIK", ERROR: "\u26A0\uFE0F" };
     const txt = "\u{1F6A8} <b>Bot Kripto Brain (virtual)</b>\n\n" + notif.map((n) => em[n.action] + (n.pair && n.pair !== "-" ? " <b>" + sym(n.pair) + "</b>" : " <b>Gangguan sumber harga</b>") + "\n" + String(n.reason).replace(/[<>&]/g, "")).join("\n\n") +
@@ -2383,6 +2413,12 @@ button{font-family:var(--font)}
 
 <div class="grid">
   <div class="col">
+    <div class="card" data-tab="home" style="border-color:#ff7a1a">
+      <div class="sec"><span>🔥 Naik 1–3% · Pembeli Ramai</span><span id="rmAge"></span></div>
+      <div id="rmNow"></div>
+      <div id="rmHist"></div>
+      <div class="note">Dicek tiap 5 menit: naik 1–3% (15 menit / 1 jam), pembeli ≥ 60%, volume di atas rata-rata. Info saja, bukan perintah beli.</div>
+    </div>
     <div class="card" data-tab="home">
       <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#38e1ff" stroke-width="2"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M2 12h3M19 12h3"/></svg>AGEN AI</span><span>14 online</span></div>
       <div id="dewan"></div>
@@ -2515,7 +2551,7 @@ const price = (x) => x >= 1 ? 'Rp' + Number(x).toLocaleString('id-ID', {maximumF
 const wprice = (x) => x >= 100 ? Math.round(x).toLocaleString('id-ID') : Number(x).toLocaleString('id-ID', {maximumSignificantDigits: 4});
 const sym = (p) => String(p || '').replace('_idr', '').toUpperCase();
 const tm = (ts) => new Date(ts).toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta'});
-const ACT_COLORS = {VOTE:'#ffd23f',HOT:'#3d9bff',EARLY:'#ff7a1a',WHALE:'#2fc8ff',BOOM:'#ff3d6e',NAIK:'#19d3c5',TAKE:'var(--gold)',SET:'var(--cyan)',REPORT:'var(--green)',RESUME:'var(--green)',PAUSE:'var(--mute)',MANUAL:'var(--gold)',FILTER:'var(--gold)',SOURCE:'var(--cyan)',PASS:'var(--green)',ENTER:'var(--green)',EXIT:'var(--cyan)',BLOCK:'var(--red)',ERROR:'var(--red)',SKIP:'var(--mute)'};
+const ACT_COLORS = {RAMAI:'#ff7a1a',VOTE:'#ffd23f',HOT:'#3d9bff',EARLY:'#ff7a1a',WHALE:'#2fc8ff',BOOM:'#ff3d6e',NAIK:'#19d3c5',TAKE:'var(--gold)',SET:'var(--cyan)',REPORT:'var(--green)',RESUME:'var(--green)',PAUSE:'var(--mute)',MANUAL:'var(--gold)',FILTER:'var(--gold)',SOURCE:'var(--cyan)',PASS:'var(--green)',ENTER:'var(--green)',EXIT:'var(--cyan)',BLOCK:'var(--red)',ERROR:'var(--red)',SKIP:'var(--mute)'};
 const COLORS = {SCANNER:'var(--scan)','RUG CHECK':'var(--rug)',SIZER:'var(--size)',EXECUTOR:'var(--exec)',LOGGER:'var(--logr)',EQUITY:'var(--eq)','MARKET REGIME':'#19d3c5','EXIT MANAGER':'#ff4fb8',EVALUATOR:'#c6e83a','BUY RADAR':'#3d9bff','DEWAN AI':'#ffd23f','EARLY PUMP':'#ff7a1a','WHALE DETECTOR':'#2fc8ff','VOLUME EXPLOSION':'#ff3d6e','AI PREDICTION':'#a66bff','PEMANTAU KENAIKAN':'#19d3c5',YOU:'var(--ink)'};
 const COIN = {BTC:'#f7931a',ETH:'#6c7cff',SOL:'#14b88f',PEPE:'#3c9a3c',DOGE:'#c9a227',POL:'#8247e5',VET:'#2a5bd7',XRP:'#3b4a63',BNB:'#d9a400',TRX:'#d32f2f',ADA:'#2a6bd1',LTC:'#7d8ea8'};
 const ICONS = {
@@ -2724,6 +2760,14 @@ function renderSig(s){
   $('sgAge').textContent = s.cycle && s.cycle.ts ? tm(s.cycle.ts) : '';
 }
 
+function renderRamai(s){
+  const c = s.cycle || {}, now = c.ramai || [], hist = (c.ramaiHist || []).filter((x) => !now.some((y) => y.pair === x.pair));
+  const row = (x, jam) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) 64px 74px 52px"><span><b>$' + esc(sym(x.pair)) + '</b> <span style="color:var(--mute);font-size:10.5px">' + (jam ? tm(x.ts) : 'dlm ' + esc(x.dlm)) + '</span></span><span class="up">' + pct(x.naik) + '</span><span style="color:#ff9a4a">' + Math.round(x.ratio * 100) + '% beli</span><span>' + x.mult.toFixed(1) + '\xD7</span></div>';
+  $('rmAge').textContent = c.ts ? tm(c.ts) : '';
+  $('rmNow').innerHTML = now.length ? now.map((x) => row(x, false)).join('') : '<div class="empty">Belum ada koin yang cocok saat ini.</div>';
+  $('rmHist').innerHTML = hist.length ? '<div class="sh">Pemberitahuan sebelumnya</div>' + hist.map((x) => row(x, true)).join('') : '';
+}
+
 function pnlToday(s){
   const d0 = new Date(new Date().toLocaleString('en-US', {timeZone: 'Asia/Jakarta'})); d0.setHours(0, 0, 0, 0);
   const off = new Date().getTime() - new Date(new Date().toLocaleString('en-US', {timeZone: 'Asia/Jakarta'})).getTime();
@@ -2762,6 +2806,7 @@ function render(s){
   $('kWr').textContent = s.stats.trades ? (s.stats.wins / s.stats.trades * 100).toFixed(1) + '%' : '–';
 
   agentCards(s);
+  renderRamai(s);
 
   const c = s.cycle || {};
   // watchlist
