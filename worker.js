@@ -2223,6 +2223,8 @@ button{font-family:var(--font)}
 .pipe b{font-size:18px}
 .trade{border:1.5px solid #2c3d85;border-radius:14px;padding:11px;background:#0a1026;margin-bottom:9px}
 .pbtn{display:block;text-align:center;text-decoration:none;font:800 14px var(--font);padding:12px;margin-bottom:10px;border-radius:12px;border:2px solid var(--cyan);background:#0c1d2e;color:var(--cyan)}
+.laba{display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding:8px 10px;border-radius:10px;border:1.5px solid currentColor;background:#0b1430;font-weight:800;font-size:13px}
+.laba b{font-size:18px;text-align:right}.laba small{display:block;font-size:10.5px;font-weight:600;color:var(--mute)}.laba b small{font-size:12px;color:inherit}
 .pact{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
 .pact a{text-align:center;text-decoration:none;font:800 13px var(--font);padding:10px;border-radius:10px;border:1.5px solid var(--red);color:var(--red);background:#2a0e16}
 .pact a+a{border-color:var(--gold);color:var(--gold);background:#2a2208}
@@ -2849,12 +2851,20 @@ function render(s){
   const card = (p, open) => {
     const now = open ? p.bid : p.exit;
     const g = open ? (p.bid / p.entry - 1) : p.pnl_pct;
+    // jumlah koin saat beli (setelah jual separuh, qty di database tinggal sisanya)
+    const beli = p.part ? p.qty / (1 - s.cfg.PART_FRAC) : p.qty;
+    const koin = (x) => Number(x).toLocaleString('id-ID', {maximumFractionDigits: x >= 1000 ? 2 : x >= 1 ? 4 : 8}) + ' ' + esc(sym(p.pair));
+    const hasil = open ? (p.part_proceeds || 0) + p.qty * p.bid * (1 - s.cfg.FEE) : p.proceeds;
+    const laba = open ? hasil - p.cost : p.pnl;
     return '<div class="trade' + (open ? ' live' : '') + '"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="lbadge">LONG</span></b>' +
       '<span class="' + (g >= 0 ? 'up' : 'down') + '" style="font-weight:800">' + pct(g) + (open ? ' live' : '') + '</span></div>' +
       '<div class="kv"><span>entry</span><span>' + price(p.entry) + ' · ' + tm(p.opened_at) + '</span>' +
       '<span>exit</span><span>' + (open ? '<span class="up">open</span> · kini ' + price(now) : price(now) + ' · ' + tm(p.closed_at)) + '</span>' +
       '<span>slip</span><span>' + pct(p.slip_pct) + '</span>' +
-      '<span>size</span><span>' + idr(p.cost) + '</span>' +
+      '<span>modal</span><span>' + idr(p.cost) + '</span>' +
+      '<span>jumlah</span><span><b>' + koin(beli) + '</b>' + (p.part ? (open ? ' · sisa ' + koin(p.qty) : '') + ' (separuh dijual lebih dulu)' : '') + '</span>' +
+      '<span>' + (open ? 'nilai kini' : 'hasil jual') + '</span><span>' + idr(hasil) + '</span>' +
+      '</div><div class="laba ' + (laba >= 0 ? 'up' : 'down') + '"><span>' + (laba >= 0 ? 'UNTUNG' : 'RUGI') + '<small>' + (open ? 'jika dijual sekarang, setelah fee' : 'bersih setelah fee') + '</small></span><b>' + sidr(laba) + '<small>' + pct(laba / p.cost) + '</small></b></div><div class="kv">' +
       '<span class="why">alasan</span><span>' + esc(p.entry_reason) + '<br>exit: ' + esc(p.exit_reason || '–') + '</span></div>' +
       (open ? '<div class="pact"><a href="/perintah?aksi=JUAL&pair=' + encodeURIComponent(sym(p.pair)) + '">Jual</a><a href="/perintah?aksi=ATUR&pair=' + encodeURIComponent(sym(p.pair)) + '">Atur TP / SL</a></div>' : '') + '</div>';
   };
