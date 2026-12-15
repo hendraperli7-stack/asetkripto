@@ -391,6 +391,7 @@ async function runCycle(env, source = "cron") {
   const warm = cands.every((c) => c.mult === null);
   let cash = +cfg.cash;
   let closes = 0;
+  const ovAll = (() => { try { return JSON.parse(cfg.override || '{}') || {}; } catch (e) { return {}; } })();
   const stmts = [];
   for (const p of open) {
     const t = tickers[p.pair];
@@ -402,16 +403,20 @@ async function runCycle(env, source = "cron") {
     const fromPeak = bid / peak - 1;
     const c = cands.find((x) => x.pair === p.pair);
     let reason = null;
-    const slp = p.sl_pct || CFG.SL;
-    if (gain >= CFG.TP) reason = `take profit ${pct(gain)}`;
+    const ov = ovAll[p.pair] || {};
+    const tahan = !!ov.tahan;
+    const tpX = ov.tp ? ov.tp / 100 : CFG.TP;
+    const holdX = ov.jam ? ov.jam * 36e5 : CFG.MAX_HOLD_MS;
+    const slp = ov.sl ? ov.sl / 100 : (p.sl_pct || CFG.SL);
+    if (!tahan && gain >= tpX) reason = `take profit ${pct(gain)}`;
     else if (!p.part && gain <= -slp) reason = `stop loss ${pct(gain)}`;
     else if (p.part && gain <= 0) reason = `impas: sisa posisi keluar di harga beli setelah separuh dijual +${(CFG.PART_TP * 100).toFixed(1)}%`;
-    else if (peakGain >= CFG.TRAIL_START && fromPeak <= -CFG.TRAIL_GAP)
+    else if (!tahan && peakGain >= CFG.TRAIL_START && fromPeak <= -CFG.TRAIL_GAP)
       reason = `trailing stop \xB7 puncak ${pct(peakGain)}, turun ${pct(fromPeak)}`;
-    else if (now - p.opened_at >= CFG.MAX_HOLD_MS) reason = `batas waktu 12 jam \xB7 ${pct(gain)}`;
+    else if (!tahan && now - p.opened_at >= holdX) reason = `batas waktu 12 jam \xB7 ${pct(gain)}`;
     else if (c && c.mult !== null && c.mult < 0.8 && now - p.opened_at >= 60 * 6e4 && gain < 5e-3)
       reason = `volume pudar (${c.mult.toFixed(1)}\xD7) \xB7 ${pct(gain)}`;
-    if (!reason && !p.part && gain >= CFG.PART_TP) {
+    if (!reason && !tahan && !p.part && gain >= CFG.PART_TP) {
       const sq = p.qty * CFG.PART_FRAC;
       const pro = sq * bid * (1 - CFG.FEE);
       cash += pro;
@@ -428,6 +433,7 @@ async function runCycle(env, source = "cron") {
       cash += proceeds;
       closes++;
       p.closed = true;
+      if (ovAll[p.pair]) { delete ovAll[p.pair]; stmts.push(cfgStmt(db, 'override', JSON.stringify(ovAll))); }
       stmts.push(db.prepare(
         "UPDATE trades SET status = 'CLOSED', exit = ?, proceeds = ?, pnl = ?, pnl_pct = ?, peak = ?, exit_reason = ?, closed_at = ? WHERE id = ?"
       ).bind(bid, proceeds, pnl, pnl / p.cost, peak, reason, now, p.id));
@@ -1786,6 +1792,108 @@ async function resetAccount(env) {
   ]);
 }
 __name(resetAccount, "resetAccount");
+// ===================== PERINTAH MANUAL KE AI (akun virtual saja) =====================
+// BELI  : beli virtual (pakai manualBuy) + atur aturan opsional (tp, sl, jam, tahan)
+// JUAL  : tutup posisi virtual sekarang di harga bid
+// ATUR  : ganti aturan posisi terbuka (tp % · sl % · jam · tahan)
+// CEK   : lihat posisi terbuka dan aturannya
+// Perintah ini TIDAK mengirim order uang asli.
+const PERINTAH_HTML = `<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Perintah AI</title>
+<style>body{font-family:system-ui,sans-serif;background:#0b0f14;color:#e8eef5;margin:0;padding:16px;max-width:480px}
+h1{font-size:18px}label{display:block;font-size:13px;margin-top:10px;color:#9fb0c0}
+input,select{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #2a3644;background:#121a23;color:#e8eef5;font-size:15px}
+button{width:100%;margin-top:14px;padding:12px;border:0;border-radius:8px;background:#19d3c5;color:#04100f;font-size:15px;font-weight:600}
+pre{white-space:pre-wrap;background:#121a23;padding:10px;border-radius:8px;font-size:12px;overflow-x:auto}
+.mut{color:#9fb0c0;font-size:12px}</style></head><body>
+<h1>Perintah ke AI (akun virtual)</h1>
+<p class="mut">Hanya simulasi. Halaman ini tidak mengirim order uang asli.</p>
+<label>Aksi</label><select id="aksi"><option value="BELI">BELI (virtual)</option><option value="JUAL">JUAL sekarang</option><option value="ATUR">ATUR aturan posisi</option><option value="CEK">CEK posisi</option></select>
+<label>Koin (mis. BTC)</label><input id="pair" autocomplete="off">
+<label>Nominal beli (Rp), kosongkan = otomatis</label><input id="nominal" inputmode="numeric">
+<label>Take profit (%), kosongkan = aturan bot</label><input id="tp" inputmode="decimal">
+<label>Stop loss (%, maks 10), kosongkan = aturan bot</label><input id="sl" inputmode="decimal">
+<label>Batas tahan (jam), kosongkan = 12 jam</label><input id="jam" inputmode="decimal">
+<label><input type="checkbox" id="tahan" style="width:auto"> Tahan: jangan jual otomatis (stop loss tetap aktif)</label>
+<button id="kirim">Kirim perintah</button>
+<pre id="hasil"></pre>
+<script>
+function g(i){return document.getElementById(i)}
+var K="";try{K=localStorage.getItem("ak_key")||""}catch(e){}
+if(!K){K=prompt("ADMIN_KEY")||"";try{localStorage.setItem("ak_key",K)}catch(e){}}
+g("kirim").onclick=function(){
+  var b={aksi:g("aksi").value,pair:g("pair").value,nominal:g("nominal").value,tp:g("tp").value,sl:g("sl").value,jam:g("jam").value,tahan:g("tahan").checked};
+  g("hasil").textContent="mengirim...";
+  fetch("/api/perintah",{method:"POST",headers:{"x-key":K,"content-type":"application/json"},body:JSON.stringify(b)})
+   .then(function(r){return r.json().then(function(j){if(r.status===401){try{localStorage.removeItem("ak_key")}catch(e){}}return j})})
+   .then(function(j){g("hasil").textContent=JSON.stringify(j,null,2)})
+   .catch(function(e){g("hasil").textContent="Galat: "+e.message});
+};
+</script></body></html>`;
+async function perintahAksi(env, b) {
+  const db = env.DB;
+  await ensureSchema(db);
+  const aksiCmd = String(b.aksi || "").toUpperCase();
+  const cfg = await getCfg(db);
+  let ovAll = {};
+  try { ovAll = JSON.parse(cfg.override || "{}") || {}; } catch (e) {}
+  const now = Date.now();
+  const angka = (v) => { const q = parseFloat(String(v ?? "").replace(",", ".")); return isFinite(q) && q > 0 ? q : null; };
+  const aturIsi = (x) => {
+    const o = {};
+    if (angka(x.tp) != null) o.tp = angka(x.tp);
+    if (angka(x.sl) != null) o.sl = Math.min(angka(x.sl), 10);
+    if (angka(x.jam) != null) o.jam = angka(x.jam);
+    if (x.tahan === true || x.tahan === "1") o.tahan = true;
+    return o;
+  };
+  if (aksiCmd === "CEK") {
+    const open = (await db.prepare("SELECT pair, opened_at FROM trades WHERE status = 'OPEN'").all()).results;
+    return { ok: true, posisi: open.map((p) => ({ pair: p.pair, aturan: ovAll[p.pair] || {}, umur_jam: +((now - p.opened_at) / 36e5).toFixed(1) })) };
+  }
+  let pair = String(b.pair || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "").replace(/idr$/, "");
+  if (!pair) return { ok: false, error: "isi nama koin, mis. BTC" };
+  pair += "_idr";
+  const posOf = async () => (await db.prepare("SELECT * FROM trades WHERE status = 'OPEN' AND pair = ?").bind(pair).all()).results[0];
+  if (aksiCmd === "BELI") {
+    const r = await manualBuy(env, { pair, nominal: b.nominal });
+    if (!r.ok) return r;
+    const o = aturIsi(b);
+    delete ovAll[pair];
+    if (Object.keys(o).length) ovAll[pair] = o;
+    await cfgStmt(db, "override", JSON.stringify(ovAll)).run();
+    return { ok: true, aturan: o };
+  }
+  if (aksiCmd === "ATUR") {
+    if (!(await posOf())) return { ok: false, error: sym(pair) + " tidak punya posisi terbuka" };
+    const o = aturIsi(b);
+    if (Object.keys(o).length) ovAll[pair] = o; else delete ovAll[pair];
+    await cfgStmt(db, "override", JSON.stringify(ovAll)).run();
+    return { ok: true, aturan: o };
+  }
+  if (aksiCmd === "JUAL") {
+    const p = await posOf();
+    if (!p) return { ok: false, error: sym(pair) + " tidak punya posisi terbuka" };
+    let tk;
+    try { tk = (await fetchTickers()).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+    const t = tk[pair];
+    if (!t) return { ok: false, error: sym(pair) + " tidak ditemukan di sumber harga" };
+    const bid = t.bid;
+    const sisa = p.qty * bid * (1 - CFG.FEE);
+    const proceeds = (p.part_proceeds || 0) + sisa;
+    const pnl = proceeds - p.cost;
+    delete ovAll[pair];
+    await db.batch([
+      db.prepare("UPDATE trades SET status = 'CLOSED', exit = ?, proceeds = ?, pnl = ?, pnl_pct = ?, peak = ?, exit_reason = ?, closed_at = ? WHERE id = ?")
+        .bind(bid, proceeds, pnl, pnl / p.cost, Math.max(p.peak || p.entry, bid), "dijual manual oleh Anda", now, p.id),
+      cfgStmt(db, "cash", +cfg.cash + sisa),
+      cfgStmt(db, "override", JSON.stringify(ovAll)),
+      db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "YOU", "EXIT", pair, `dijual manual oleh Anda @ ${price(bid)} · PnL ${pnl >= 0 ? "+" : ""}${idr(pnl)}`)
+    ]);
+    return { ok: true, pnl };
+  }
+  return { ok: false, error: "aksi tidak dikenal: pakai BELI, JUAL, ATUR, atau CEK" };
+}
+__name(perintahAksi, "perintahAksi");
 function authed(request, env) {
   const u = new URL(request.url);
   const k = u.searchParams.get("key") || request.headers.get("x-key");
@@ -1795,6 +1903,7 @@ __name(authed, "authed");
 var worker_default = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/perintah") return new Response(PERINTAH_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
     if (url.pathname === "/order") return new Response(ORDER_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
     if (url.pathname === "/api/m3" || url.pathname.startsWith("/api/m3/")) {
       const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, x-key", "access-control-max-age": "86400" };
@@ -1861,6 +1970,7 @@ var worker_default = {
         return json({ running: next === "1" });
       }
       if (url.pathname === "/api/manual") return json(await manualBuy(env, await request.json().catch(() => ({}))));
+      if (url.pathname === "/api/perintah") return json(await perintahAksi(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/accfilter") {
         const cfg = await getCfg(env.DB);
         const cur = +cfg.acc_min || 0;
