@@ -2540,7 +2540,7 @@ button{font-family:var(--font)}
   <button id="qRun" style="--q:#38e1ff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5"/></svg>Jalankan Siklus</button>
   <button data-q="trade" style="--q:#ffd23f"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 4v16M4 7l3-3 3 3M17 20V4M14 17l3 3 3-3"/></svg>Posisi</button>
   <button data-q="log" style="--q:#dfe6ff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>Log</button>
-  <a id="qAjaib" href="intent://ajaib.co.id/#Intent;scheme=https;package=ajaib.co.id;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dajaib.co.id;end" style="--q:#4f8cff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>Ajaib</a>
+  <a id="qAjaib" href="intent://ajaib.onelink.me/SgM5#Intent;scheme=https;package=ajaib.co.id;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dajaib.co.id;end" style="--q:#4f8cff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>Ajaib</a>
 </div>
 
 <div class="foot" id="foot">Paper trading · uang virtual · bukan saran investasi</div>
