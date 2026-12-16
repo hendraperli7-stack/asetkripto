@@ -819,7 +819,7 @@ async function runCycle(env, source = "cron") {
   stmts.push(db.prepare("DELETE FROM signals WHERE ts < ?").bind(now - 60 * 864e5));
   await db.batch([...stmts, ...logs]);
   try {
-    await holdCycle(env, (byEx && byEx[ex]) || tickers, notif);
+    await holdCycle(env, (byEx && byEx[ex]) || tickers, notif, tickers);
     if (cfg.hold_error) await cfgStmt(db, "hold_error", "").run();
   } catch (e) {
     try { await cfgStmt(db, "hold_error", e.message).run(); } catch (e2) {}
@@ -1451,6 +1451,12 @@ async function holdSchema(db) {
   await db.prepare("CREATE TABLE IF NOT EXISTS hold_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, plan TEXT, buys TEXT, sells TEXT, qty REAL, cost REAL, proceeds REAL DEFAULT 0, sl REAL, peak REAL, opened_at INTEGER, closed_at INTEGER, pnl REAL, pnl_pct REAL, exit_reason TEXT)").run();
 }
 __name(holdSchema, "holdSchema");
+// kas HOLD = modal awal + (hasil jual - modal beli) semua posisi HOLD.
+// Dihitung dari posisi, jadi beli manual yang terjadi di tengah siklus bot tidak tertimpa.
+function simpanKasHold(db) {
+  return db.prepare("INSERT INTO config (k, v) SELECT 'hold_cash', CAST((SELECT " + HOLD.START + " + COALESCE(SUM(COALESCE(proceeds, 0) - COALESCE(cost, 0)), 0) FROM hold_pos) AS TEXT) WHERE true ON CONFLICT(k) DO UPDATE SET v = excluded.v");
+}
+__name(simpanKasHold, "simpanKasHold");
 async function holdCandles(sym) {
   const H = { headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" } };
   try {
@@ -1508,7 +1514,9 @@ function holdAnalyze(c) {
 }
 __name(holdAnalyze, "holdAnalyze");
 var holdJ = (x, d) => { try { return JSON.parse(x); } catch (e) { return d; } };
-async function holdCycle(env, tickers, notify) {
+async function holdCycle(env, tickers, notify, semua) {
+  // harga untuk posisi yang dipegang: bursa utama dulu, lalu bursa lain (koin beli manual bisa hanya ada di Gate/KuCoin)
+  const harga = { ...(semua || {}), ...tickers };
   const db = env.DB;
   await holdSchema(db);
   const now = Date.now();
@@ -1560,7 +1568,7 @@ async function holdCycle(env, tickers, notify) {
   const avgOf = (p) => p.buys.reduce((s, b) => s + b.price * b.qty, 0) / Math.max(1e-12, p.buys.reduce((s, b) => s + b.qty, 0));
   // ---- KELOLA POSISI: tambah di S2/S3, jual di R1/R2/R3, SL ----
   for (const p of open) {
-    const t = tickers[p.pair];
+    const t = harga[p.pair];
     if (!t) continue;
     const bid = t.bid, ask = t.ask;
     p.peak = Math.max(p.peak || 0, bid);
@@ -1588,7 +1596,7 @@ async function holdCycle(env, tickers, notify) {
         }
       }
       // tambah di S2/S3 (hanya kalau belum ada penjualan)
-      if (!closeWhy && !p.sells.length) {
+      if (!closeWhy && !p.sells.length && !p.plan.sekali) {
         const bought = p.buys.map((x) => x.tag);
         for (let k = 1; k < p.plan.S.length; k++) {
           const tag = "S" + (k + 1);
@@ -1622,7 +1630,7 @@ async function holdCycle(env, tickers, notify) {
   const still = open.filter((p) => !p.closed);
   const recent = new Set((await db.prepare("SELECT DISTINCT pair FROM hold_pos WHERE closed_at > ?").bind(now - HOLD.COOLDOWN_MS).all()).results.map((r) => r.pair));
   for (const p of open) if (p.closed) recent.add(p.pair);
-  const posVal = () => still.reduce((s, p) => s + p.qty * ((tickers[p.pair] || {}).bid || 0), 0);
+  const posVal = () => still.reduce((s, p) => s + p.qty * ((harga[p.pair] || {}).bid || 0), 0);
   // ---- KANDIDAT (beli pertama di S1) ----
   const cands = [];
   for (const t of universe) {
@@ -1658,8 +1666,8 @@ async function holdCycle(env, tickers, notify) {
     const plan = { S: c.S, R: c.R, budget, sl0: c.sl };
     const p = { pair: c.pair, plan, buys: [], sells: [], qty: 0, cost: 0, proceeds: 0, sl: c.sl, peak: t.bid, opened_at: now };
     buyPart(p, 0, t.ask, size);
-    stmts.push(db.prepare("INSERT INTO hold_pos (pair, status, plan, buys, sells, qty, cost, proceeds, sl, peak, opened_at) VALUES (?, 'OPEN', ?, ?, '[]', ?, ?, 0, ?, ?, ?)")
-      .bind(c.pair, JSON.stringify(plan), JSON.stringify(p.buys), p.qty, p.cost, p.sl, p.peak, now));
+    stmts.push(db.prepare("INSERT INTO hold_pos (pair, status, plan, buys, sells, qty, cost, proceeds, sl, peak, opened_at) SELECT ?, 'OPEN', ?, ?, '[]', ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM hold_pos WHERE status = 'OPEN' AND pair = ?)")
+      .bind(c.pair, JSON.stringify(plan), JSON.stringify(p.buys), p.qty, p.cost, p.sl, p.peak, now, c.pair));
     still.push(p);
     entered++;
     c.note = "DIBELI tahap S1";
@@ -1672,14 +1680,69 @@ async function holdCycle(env, tickers, notify) {
   const order = { "SIAP BELI": 0, "TUNGGU TURUN": 1, "TUNGGU": 2, "TREN TURUN": 3, "DATA": 4 };
   const view = {
     ts: now, btcUp, btc: btc ? { price: tickers.btc_idr.last, s20: btc.s20, s50: btc.s50, rsi: btc.rsi } : null,
-    prices: Object.fromEntries([...still.map((p) => [p.pair, (tickers[p.pair] || {}).bid || null])]),
+    prices: Object.fromEntries([...still.map((p) => [p.pair, (harga[p.pair] || {}).bid || null])]),
     cands: cands.sort((a, b) => order[a.status] - order[b.status] || (a.dist ?? 9) - (b.dist ?? 9)).slice(0, 25)
   };
-  stmts.push(cfgStmt(db, "hold_cash", cash), cfgStmt(db, "hold_cache", JSON.stringify(cache)), cfgStmt(db, "hold_curve", JSON.stringify(curve)), cfgStmt(db, "hold_view", JSON.stringify(view)));
+  stmts.push(simpanKasHold(db), cfgStmt(db, "hold_cache", JSON.stringify(cache)), cfgStmt(db, "hold_curve", JSON.stringify(curve)), cfgStmt(db, "hold_view", JSON.stringify(view)));
   await db.batch([...stmts, ...logs]);
   return { entered, equity };
 }
 __name(holdCycle, "holdCycle");
+// Beli manual di sistem HOLD (uang virtual). Melewati syarat tren koin, tren BTC, batas 3 koin, dan jeda HOLD,
+// tapi setelah dibeli tetap dikelola seperti posisi HOLD biasa: jual di R1/R2/R3, SL, maks 21 hari.
+// Nominal kosong = anggaran 25% ekuitas HOLD: 30% dibeli sekarang, sisanya otomatis di support berikutnya.
+// Nominal diisi  = dibeli semua sekarang, tidak ditambah otomatis.
+async function holdBuy(env, b) {
+  const db = env.DB;
+  await ensureSchema(db);
+  await holdSchema(db);
+  let pair = String(b.pair || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "").replace(/(idr|usdt)$/, "");
+  if (!pair) return { ok: false, error: "isi nama koin, mis. BTC" };
+  const isi = String(b.nominal ?? "").trim() !== "";
+  const nominal = isi ? m3Angka(b.nominal) : null;
+  if (isi && !nominal) return { ok: false, error: "nominal tidak terbaca, tulis angka saja mis. 1000000" };
+  if (isi && nominal < CFG.MIN_ORDER) return { ok: false, error: "nominal minimal " + idr(CFG.MIN_ORDER) };
+  pair += "_idr";
+  const nama = sym(pair);
+  let tk;
+  try { tk = (await fetchTickers()).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+  const t = tk[pair];
+  if (!t) return { ok: false, error: nama + " tidak ditemukan di OKX/KuCoin/Gate" };
+  if ((t.ask - t.bid) / t.last > CFG.SLIP_CAP) return { ok: false, error: `selisih harga beli/jual ${nama} terlalu lebar (${pct((t.ask - t.bid) / t.last)})` };
+  const k = await holdCandles(nama.toUpperCase());
+  if (!k) return { ok: false, error: `candle harian ${nama} tidak tersedia (butuh minimal 35 hari), jadi support & resistance tidak bisa dihitung` };
+  const an = holdAnalyze(k.c);
+  const f = t.last / an.last;
+  const ask = t.ask;
+  // tahap 1 = harga beli sekarang; tahap 2 & 3 = support di bawahnya
+  const bawah = an.sups.map((v) => v * f).filter((v) => v <= ask * (1 - HOLD.MERGE));
+  const S = [ask, ...bawah].slice(0, 3);
+  const sl = bawah.length ? S[S.length - 1] * (1 - HOLD.SL_BELOW) : ask * 0.9;
+  let R = an.ress.map((v) => v * f).filter((v) => v >= ask * 1.02);
+  if (!R.length) R = [ask * 1.05, ask * 1.1, ask * 1.15];
+  const h = await holdState(env);
+  if (h.open.some((p) => p.pair === pair)) return { ok: false, error: "HOLD sudah memegang " + nama };
+  const kas = h.cash;
+  const budget = nominal || h.equity * HOLD.BUDGET_PCT;
+  // kalau tidak ada support di bawah harga, tidak ada tahap 2/3: tetap hanya 30% yang dibeli
+  const sekali = !!nominal || S.length < 2;
+  const size = nominal || Math.min(budget * HOLD.SPLIT[0], kas);
+  if (size > kas || size < CFG.MIN_ORDER) return { ok: false, error: "kas HOLD tidak cukup (sisa " + idr(kas) + ")" };
+  const now = Date.now();
+  const qty = size * (1 - CFG.FEE) / ask;
+  const plan = { S, R, budget: sekali ? size : budget, sl0: sl, manual: true, sekali };
+  const buys = [{ tag: "S1", price: ask, qty, cost: size, ts: now }];
+  const ins = await db.prepare("INSERT INTO hold_pos (pair, status, plan, buys, sells, qty, cost, proceeds, sl, peak, opened_at) SELECT ?, 'OPEN', ?, ?, '[]', ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM hold_pos WHERE status = 'OPEN' AND pair = ?)")
+    .bind(pair, JSON.stringify(plan), JSON.stringify(buys), qty, size, sl, t.bid, now, pair).run();
+  if (!ins.meta || !ins.meta.changes) return { ok: false, error: "HOLD sudah memegang " + nama };
+  await db.batch([
+    simpanKasHold(db),
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "HOLD", "MANUAL", pair,
+      `beli manual oleh Anda (virtual) @ ${price(ask)} \xB7 ${idr(size)} \xB7 R ${R.map((v) => price(v)).join(" / ")} \xB7 SL ${price(sl)} (${pct(sl / ask - 1)})`)
+  ]);
+  return { ok: true, pair: nama, harga: ask, nominal: size, sl, sl_pct: sl / ask - 1, R, S, sekali };
+}
+__name(holdBuy, "holdBuy");
 async function holdState(env) {
   const db = env.DB;
   await holdSchema(db);
@@ -2026,6 +2089,7 @@ var worker_default = {
         }
       }
       if (url.pathname === "/api/hold/reset") { await holdReset(env); return json({ ok: true }); }
+      if (url.pathname === "/api/hold/buy") return json(await holdBuy(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/toggle") {
         const c = await getCfg(env.DB);
         const next = c.hold_run === "0" ? "1" : "0";
@@ -2274,7 +2338,7 @@ button{font-family:var(--font)}
 .supbar i{position:absolute;top:-3px;width:3px;height:12px;border-radius:2px;background:#fff;box-shadow:0 0 6px #fff}
 .mform input{width:100%;font:600 14px var(--font);padding:10px 12px;border-radius:10px;border:1.5px solid #2c3d85;background:#0a1026;color:#fff}
 .mform input::placeholder{color:#6b75a0}
-.mform #mGo{font:800 14px var(--font);padding:11px;border-radius:12px;border:2px solid var(--gold);background:#2a2208;color:var(--gold);cursor:pointer}
+.mform #mGo,.mform .mgo{font:800 14px var(--font);padding:11px;border-radius:12px;border:2px solid var(--gold);background:#2a2208;color:var(--gold);cursor:pointer}
 .seg{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .seg button{font:700 12px var(--font);padding:9px 6px;border-radius:10px;border:1.5px solid #2c3d85;background:#0a1026;color:#c5cbe6;cursor:pointer}
 .seg button.on{border-color:var(--cyan);color:#fff;background:#0c1d2e;box-shadow:0 0 10px #38e1ff55}
@@ -2442,6 +2506,13 @@ button{font-family:var(--font)}
       <div class="sbig"><div style="border-color:#38e1ff;background:#0c1d2e"><b id="hEq">–</b><small>ekuitas HOLD · <span id="hPnl"></span></small></div><div><b id="hAcc">–</b><small id="hAccN">akurasi (trade untung)</small></div></div>
       <div class="hbtc" id="hBtc"></div>
       <div class="sh">Posisi dipegang (<span id="hOn">0</span>)</div><div id="hOpen"></div>
+      <div class="sh">Beli manual HOLD (uang virtual)</div>
+      <div class="mform">
+        <input id="hbPair" aria-label="Koin" placeholder="Koin, mis. SOL (atau ketuk di daftar bawah)" autocapitalize="characters" autocomplete="off">
+        <input id="hbNom" aria-label="Nominal" inputmode="numeric" placeholder="Nominal Rp (kosong = beli bertahap otomatis)">
+        <button id="hbGo" class="mgo">Beli untuk HOLD</button>
+        <div class="note">Nominal diisi: dibeli semua sekarang. Dikosongkan: anggaran 25% ekuitas HOLD, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Jual otomatis di R1 · R2 · R3, stop loss, atau setelah 21 hari. Beli manual tidak menunggu tren naik.</div>
+      </div>
       <div class="sh">Pantauan area support</div>
       <div class="srow h hrow4"><span>koin · status</span><span>S1</span><span>ke S1</span><span>R1</span></div>
       <div id="hCand"></div>
@@ -2682,21 +2753,21 @@ function renderHold(s){
     const bt = p.buys.map((b) => b.tag), st = p.sells.map((x) => x.tag);
     const S = p.plan.S || [], R = p.plan.R || [];
     const ladS = S.map((v, k) => { const tag = 'S' + (k + 1); const b = p.buys.find((x) => x.tag === tag);
-      return '<div class="' + (b ? 'ok' : '') + '" style="--g2:var(--green)"><b>' + tag + ' ' + (b ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (b ? 'beli ' + idr(b.cost) : (st.length ? 'batal' : 'menunggu ' + Math.round(h.cfg.SPLIT[k] * 100) + '%')) + '</small></div>'; }).join('');
+      return '<div class="' + (b ? 'ok' : '') + '" style="--g2:var(--green)"><b>' + tag + ' ' + (b ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (b ? 'beli ' + idr(b.cost) : (p.plan.sekali ? 'tidak dipakai' : st.length ? 'batal' : 'menunggu ' + Math.round(h.cfg.SPLIT[k] * 100) + '%')) + '</small></div>'; }).join('');
     const ladR = R.map((v, k) => { const tag = 'R' + (k + 1); const x = p.sells.find((y) => y.tag === tag);
       return '<div class="' + (x ? 'ok' : '') + '" style="--g2:var(--gold)"><b>' + tag + ' ' + (x ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (x ? 'jual ' + idr(x.proceeds) : 'jual ' + (k === R.length - 1 ? 'sisa' : '1/' + (R.length - k))) + '</small></div>'; }).join('');
-    return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="lbadge" style="color:var(--cyan);border-color:var(--cyan)">HOLD</span></b><span class="' + (g >= 0 ? 'up' : 'down') + '" style="font-weight:800">' + P(g) + '</span></div>' +
+    return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="lbadge" style="color:var(--cyan);border-color:var(--cyan)">HOLD' + (p.plan.manual ? ' · MANUAL' : '') + '</span></b><span class="' + (g >= 0 ? 'up' : 'down') + '" style="font-weight:800">' + P(g) + '</span></div>' +
       '<div class="kv"><span>rata-rata</span><span>' + price(p.avg) + ' · ' + days.toFixed(1) + ' hari</span><span>kini</span><span>' + price(p.bid) + '</span>' +
       '<span>modal</span><span>' + idr(p.cost) + ' (anggaran ' + idr(p.plan.budget) + ')</span><span>SL</span><span class="down">' + price(p.sl) + (st.length ? ' (dikunci)' : '') + '</span>' +
       '<span>hasil</span><span class="' + (p.unreal >= 0 ? 'up' : 'down') + '">' + (p.unreal >= 0 ? '+' : '-') + idr(Math.abs(p.unreal)) + ' termasuk yg sudah dijual</span></div>' +
       '<div class="sh" style="margin-top:10px">Tangga beli (support)</div><div class="lad">' + (ladS || '<div>–</div>') + '</div>' +
       '<div class="sh">Tangga jual (resistance)</div><div class="lad">' + (ladR || '<div>–</div>') + '</div></div>';
-  }).join('') : '<div class="empty">Belum ada. HOLD hanya membeli saat koin tren naik turun ke support S1.</div>';
+  }).join('') : '<div class="empty">Belum ada. HOLD membeli otomatis saat koin tren naik turun ke support S1, atau beli manual di bawah ini.</div>';
   const SC = {'SIAP BELI': 'var(--green)', 'TUNGGU TURUN': 'var(--cyan)', 'TUNGGU': 'var(--gold)', 'TREN TURUN': 'var(--mute)', 'DATA': 'var(--mute)', 'DIPEGANG': 'var(--cyan)'};
   const sp = (x) => x >= 1e9 ? (x / 1e9).toFixed(2).replace('.', ',') + 'M' : x >= 1e6 ? (x / 1e6).toFixed(2).replace('.', ',') + 'jt' : wprice(x);
   const held = new Set(h.open.map((p) => p.pair));
   $('hCand').innerHTML = v && v.cands && v.cands.length ? v.cands.map((c) =>
-    '<div class="hc"><span><b>$' + esc(sym(c.pair)) + '</b><span class="hs" style="color:' + SC[held.has(c.pair) ? 'DIPEGANG' : c.status] + '">' + esc(held.has(c.pair) ? 'DIPEGANG' : c.status) + '</span><small>' + esc(held.has(c.pair) ? 'lihat tangga di atas' : (c.note || '')) +
+    '<div class="hc" data-koin="' + esc(sym(c.pair)) + '"><span><b>$' + esc(sym(c.pair)) + '</b><span class="hs" style="color:' + SC[held.has(c.pair) ? 'DIPEGANG' : c.status] + '">' + esc(held.has(c.pair) ? 'DIPEGANG' : c.status) + '</span><small>' + esc(held.has(c.pair) ? 'lihat tangga di atas' : (c.note || '')) +
     (c.S && c.S.length ? ' · S ' + c.S.map(sp).join(' / ') : '') + (c.R && c.R.length ? ' · R ' + c.R.map(sp).join(' / ') : '') + '</small></span>' +
     '<span>' + (c.S && c.S[0] ? sp(c.S[0]) : '–') + '</span>' +
     '<span class="' + (c.dist != null && c.dist <= h.cfg.NEAR && c.dist >= -0.02 ? 'up' : '') + '">' + (c.dist != null ? P(c.dist, 1) : '–') + '</span>' +
@@ -2949,6 +3020,32 @@ $('tgTest').onclick = tgTest;
 $('qTg').onclick = tgTest;
 $('hTog').onclick = async () => { if (await post('/api/hold/toggle')) load(); };
 $('hReset').onclick = async () => { if (confirm('Reset akun HOLD ke Rp10.000.000? Posisi & riwayat HOLD dihapus.')) { if (await post('/api/hold/reset')) load(); } };
+$('hCand').onclick = (ev) => {
+  const el = ev.target.closest('[data-koin]'); if (!el) return;
+  $('hbPair').value = el.dataset.koin;
+  $('hbPair').scrollIntoView({behavior: 'smooth', block: 'center'});
+};
+$('hbGo').onclick = async (ev) => {
+  const btn = ev.currentTarget;
+  const koin = $('hbPair').value.trim().toUpperCase(), nom = $('hbNom').value.trim();
+  if (!koin) { alert('Isi nama koin dulu, mis. SOL'); return; }
+  const k = getKey(); if (!k) return;
+  const c = ((S && S.hold && S.hold.view && S.hold.view.cands) || []).find((x) => sym(x.pair).toUpperCase() === koin);
+  const awas = c && c.status === 'TREN TURUN' ? '\\n\\nPerhatian: ' + koin + ' sedang TREN TURUN, HOLD otomatis tidak akan membelinya.' : '';
+  if (!confirm('Beli ' + koin + ' untuk HOLD (virtual), ' + (nom ? 'nominal Rp' + nom : 'bertahap otomatis') + '?' + awas)) return;
+  btn.disabled = true; btn.textContent = 'Membeli…';
+  try {
+    const r = await fetch('/api/hold/buy?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({pair: koin, nominal: nom})});
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { try { localStorage.removeItem('ak_key'); } catch(e) {} }
+    if (!r.ok || !j.ok) alert(j.error || 'gagal membeli');
+    else {
+      $('hbPair').value = ''; $('hbNom').value = ''; load();
+      alert(j.pair + ' dibeli @ ' + price(j.harga) + ' sebesar ' + idr(j.nominal) + '.\\nStop loss ' + price(j.sl) + ' (' + (j.sl_pct * 100).toFixed(1) + '%).\\nJual bertahap: ' + j.R.map((v) => price(v)).join(' / ') + '.');
+    }
+  } catch (e) { alert('Gagal: ' + e.message); }
+  finally { btn.disabled = false; btn.textContent = 'Beli untuk HOLD'; }
+};
 let mJenis = 'paper';
 document.querySelectorAll('.seg button').forEach((b) => b.onclick = () => {
   mJenis = b.dataset.j;
