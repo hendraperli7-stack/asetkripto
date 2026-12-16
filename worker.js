@@ -106,13 +106,27 @@ function cfgStmt(db, k, v) {
   return db.prepare("INSERT INTO config (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(k, String(v));
 }
 __name(cfgStmt, "cfgStmt");
-async function fetchGlobalTickers() {
-  let rate = 16e3;
+const tunggu = (ms) => new Promise((ok) => setTimeout(ok, ms));
+// Kurs USD -> IDR. Kalau gagal diambil, pakai kurs terakhir yang tersimpan, JANGAN angka tebakan:
+// kurs yang meleset membuat semua harga tampak anjlok dan memicu stop loss palsu.
+async function ambilKurs(db) {
+  const simpan = db ? await db.prepare("SELECT v FROM config WHERE k = 'kurs_usd'").first().catch(() => null) : null;
+  const lama = simpan && +simpan.v > 0 ? +simpan.v : null;
   try {
     const fx = await (await fetch("https://open.er-api.com/v6/latest/USD")).json();
-    if (fx && fx.rates && fx.rates.IDR > 0) rate = fx.rates.IDR;
+    const baru = fx && fx.rates ? +fx.rates.IDR : 0;
+    if (baru > 0) {
+      if (db && baru !== lama) await cfgStmt(db, "kurs_usd", baru).run().catch(() => null);
+      return baru;
+    }
   } catch (e) {
   }
+  if (lama) return lama;
+  throw new Error("kurs dolar belum bisa diambil");
+}
+__name(ambilKurs, "ambilKurs");
+async function fetchGlobalTickers(db, sabar) {
+  const rate = await ambilKurs(db);
   const H = { headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" } };
   const sources = [
     ["OKX", "https://www.okx.com/api/v5/market/tickers?instType=SPOT", (j) => (j.data || []).map((t) => ({
@@ -141,13 +155,14 @@ async function fetchGlobalTickers() {
     }))]
   ];
   const skip = /^(USDC|FDUSD|TUSD|USDP|DAI|BUSD|EUR|TRY|BRL|AEUR|USD1|PYUSD|USDE)-USDT$|(UP|DOWN|BULL|BEAR|3L|3S|5L|5S)-USDT$/;
-  const errs = [];
+  const gagal = {};
   const byEx = {};
-  await Promise.all(sources.map(async ([name, url, norm]) => {
+  const coba = (daftar) => Promise.all(daftar.map(async ([name, url, norm]) => {
     try {
       const r = await fetch(url, H);
       if (!r.ok) {
-        errs.push(name + " " + r.status);
+        gagal[name] = String(r.status);
+        if (r.body) await r.body.cancel().catch(() => null);
         return;
       }
       const out = {};
@@ -157,14 +172,25 @@ async function fetchGlobalTickers() {
         const pair = t.s.slice(0, -5).toLowerCase() + "_idr";
         out[pair] = { pair, last: t.last * rate, bid: t.bid * rate, ask: t.ask * rate, vol: t.vol * rate, p24: (t.open > 0 ? t.open : t.last) * rate };
       }
-      if (Object.keys(out).length > 30) byEx[name] = out;
-      else errs.push(name + " data kosong");
+      if (Object.keys(out).length > 30) { byEx[name] = out; delete gagal[name]; }
+      else gagal[name] = "data kosong";
     } catch (e) {
-      errs.push(name + " " + e.message);
+      gagal[name] = e.message;
     }
   }));
+  // Bursa sering membalas 429 karena alamat IP Cloudflare dipakai bersama. Jadi dicoba lagi setelah jeda, tidak langsung menyerah.
+  await coba(sources);
+  const jeda = sabar ? [2e3, 6e3, 15e3] : [1e3, 2500];
+  for (let i = 0; i < jeda.length; i++) {
+    const ada = Object.keys(byEx).length > 0;
+    // sudah ada harga: siklus otomatis mencoba sekali lagi bursa yang gagal, permintaan dari tombol langsung lanjut
+    if (ada && (!sabar || i > 0 || !gagal.OKX)) break;
+    await tunggu(jeda[i] + Math.random() * 500);
+    await coba(sources.filter(([n]) => !byEx[n] && n !== "KuCoin"));
+  }
+  const errs = Object.entries(gagal).map(([n, x]) => n + " " + x);
   const ex = ["OKX", "KuCoin", "Gate"].find((n) => byEx[n]);
-  if (!ex) throw new Error("semua sumber gagal: " + errs.join(", "));
+  if (!ex) throw new Error((Object.values(gagal).every((x) => x === "429") ? "bursa sedang membatasi permintaan harga" : "harga dari semua bursa gagal diambil") + " (" + errs.join(", ") + ")");
   // gabungkan: koin yang tidak ada di bursa utama tetap terbaca dari bursa lain (mis. EDEN hanya di Gate)
   const merged = {};
   for (const name of [ex, ...["OKX", "Gate", "KuCoin"].filter((n) => n !== ex)]) {
@@ -174,8 +200,8 @@ async function fetchGlobalTickers() {
 }
 __name(fetchGlobalTickers, "fetchGlobalTickers");
 // Harga hanya dari OKX -> KuCoin -> Gate (Indodax tidak dipakai lagi untuk harga)
-async function fetchTickers() {
-  const g = await fetchGlobalTickers();
+async function fetchTickers(db, sabar = false) {
+  const g = await fetchGlobalTickers(db, sabar);
   return { tickers: g.tickers, src: "GLOBAL", note: "", ex: g.ex, byEx: g.byEx };
 }
 __name(fetchTickers, "fetchTickers");
@@ -328,7 +354,7 @@ async function runCycle(env, source = "cron") {
   }, "L");
   let tickers, src = "INDODAX", srcNote = "", ex = "INDODAX", byEx = {};
   try {
-    ({ tickers, src, note: srcNote, ex, byEx } = await fetchTickers());
+    ({ tickers, src, note: srcNote, ex, byEx } = await fetchTickers(db, source === "cron"));
   } catch (e) {
     L("SCANNER", "ERROR", "-", "gagal ambil data pasar: " + e.message);
     await db.batch([...logs, cfgStmt(db, "last_error", e.message)]);
@@ -1021,7 +1047,7 @@ async function m3SetujuiData(env, data, o, cfg, opsi = {}) {
   const mode = m3Mode(env);
   if (o.sisi === 'BUY') {
     if (!cfg.aktif) throw m3Salah('Mode 3 sedang dimatikan');
-    const t = (opsi.tickers || (await fetchTickers()))[o.pair];
+    const t = (opsi.tickers || (await fetchTickers(env.DB)))[o.pair];
     if (t) {
       if (t.ask > o.harga_ref * (1 + M3.MAKS_NAIK)) {
         o.status = 'DIBATALKAN';
@@ -1186,7 +1212,7 @@ async function m3Status(env) {
   for (const o of data.order) if (o.status === 'MENUNGGU' && now > o.kedaluwarsa) { o.status = 'KEDALUWARSA'; ubah = true; }
   if (ubah) await m3Simpan(db, data);
   let harga = {};
-  try { harga = await fetchTickers(); } catch { harga = {}; }
+  try { harga = await fetchTickers(db); } catch { harga = {}; }
   const terpakai = m3RisikoTerpakai(data);
   const batas = cfg.modal_idr ? (cfg.modal_idr * cfg.risiko_persen) / 100 : null;
   const tutup = data.order.filter((o) => o.status === 'DITUTUP' && o.hasil_persen != null);
@@ -1416,7 +1442,7 @@ async function manualBuy(env, b) {
     return { ok: true };
   }
   let tk;
-  try { tk = (await fetchTickers()).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+  try { tk = (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
   const t = tk[pair];
   if (!t) return { ok: false, error: sym(pair) + " tidak ditemukan di sumber harga" };
   const cfg = await getCfg(db);
@@ -1715,7 +1741,7 @@ async function holdBuy(env, b) {
   pair += "_idr";
   const nama = sym(pair);
   let tk;
-  try { tk = (await fetchTickers()).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+  try { tk = (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
   const t = tk[pair];
   if (!t) return { ok: false, error: nama + " tidak ditemukan di OKX/KuCoin/Gate" };
   if ((t.ask - t.bid) / t.last > CFG.SLIP_CAP) return { ok: false, error: `selisih harga beli/jual ${nama} terlalu lebar (${pct((t.ask - t.bid) / t.last)})` };
@@ -2010,7 +2036,7 @@ async function perintahAksi(env, b) {
     const p = await posOf();
     if (!p) return { ok: false, error: sym(pair) + " tidak punya posisi terbuka" };
     let tk;
-    try { tk = (await fetchTickers()).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+    try { tk = (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
     const t = tk[pair];
     if (!t) return { ok: false, error: sym(pair) + " tidak ditemukan di sumber harga" };
     const bid = t.bid;
@@ -2888,7 +2914,7 @@ function render(s){
   $('pl').textContent = sidr(s.stats.pnl);
   $('pl').className = s.stats.pnl >= 0 ? 'up' : 'down';
   const err = $('err');
-  if (s.last_error) { err.style.display = 'block'; err.textContent = 'Error terakhir: ' + s.last_error; } else err.style.display = 'none';
+  if (s.last_error) { err.style.display = 'block'; err.textContent = 'Harga belum bisa diambil, bot mencoba lagi otomatis di siklus berikutnya (tiap 5 menit). Detail: ' + s.last_error; } else err.style.display = 'none';
 
   // KPI (data asli)
   const sa = (s.sig && s.sig.all) || {};
