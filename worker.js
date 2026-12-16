@@ -69,6 +69,10 @@ var CFG = {
   BTC_DROP_1H: -0.01,
   BTC_DROP_15M: -6e-3,
   // Filter pasar: jangan beli kalau BTC turun >= 1% dlm 1 jam atau >= 0,6% dlm 15 menit
+  TREN_TARGET: 0.02,
+  TREN_MIN_P: 0.6,
+  TREN_SIZE: 0.5,
+  // BTC harian turun: tetap boleh beli kalau peluang koin naik >= 2% (dari 10 sinyal lama paling mirip) >= 60%, ukuran setengah
   DAILY_LOSS: -0.03,
   // Rem harian: berhenti beli kalau ekuitas turun 3% sejak awal hari
   STREAK_N: 3,
@@ -412,10 +416,10 @@ async function runCycle(env, source = "cron") {
   }
   const btcTrendUp = btcDayOk === true && !!btcDay.trendUp;
   const regime = btcDayOk === false ? "TURUN" : btcDayOk == null ? "BELUM TAHU" : btcTrendUp ? "NAIK" : "DATAR";
-  let regimeSize = regime === "NAIK" ? 1 : regime === "DATAR" ? 0.6 : regime === "BELUM TAHU" ? 0.8 : 0;
+  let regimeSize = regime === "NAIK" ? 1 : regime === "DATAR" ? 0.6 : regime === "BELUM TAHU" ? 0.8 : CFG.TREN_SIZE;
   const fngHot = fng && fng.v >= 80;
   if (fngHot) regimeSize *= 0.6;
-  const regimeNote = regime === "TURUN" ? "BTC harian di bawah SMA20 \xB7 berhenti beli" : regime === "NAIK" ? "BTC harian tren naik \xB7 ukuran normal" : regime === "DATAR" ? "BTC di atas SMA20 tapi belum tren naik \xB7 ukuran 60%" : "data candle BTC belum ada \xB7 ukuran 80%";
+  const regimeNote = regime === "TURUN" ? "BTC harian di bawah SMA20 \xB7 hanya beli koin berpeluang naik 2%+ \xB7 ukuran 50%" : regime === "NAIK" ? "BTC harian tren naik \xB7 ukuran normal" : regime === "DATAR" ? "BTC di atas SMA20 tapi belum tren naik \xB7 ukuran 60%" : "data candle BTC belum ada \xB7 ukuran 80%";
   const marketBad = btc1h != null && btc1h <= CFG.BTC_DROP_1H || btc15 != null && btc15 <= CFG.BTC_DROP_15M;
   for (const c of cands) {
     c.score = scoreSignal(c, btc1h);
@@ -576,7 +580,7 @@ async function runCycle(env, source = "cron") {
     notif.push({ action: "NAIK", pair: h.pair, reason: why + " \xB7 info saja, bukan sinyal beli" });
   }
   // AI PREDICTION
-  const aiHist = (await db.prepare("SELECT mult, chg15, chg1h, chg24, max_gain, ret FROM signals WHERE status != 'PENDING' AND mult IS NOT NULL AND chg15 IS NOT NULL").all()).results.map((h) => ({ f: aiFeat(h), hit: (h.max_gain || 0) >= AI_PRED.TARGET, ret: h.ret || 0 }));
+  const aiHist = (await db.prepare("SELECT mult, chg15, chg1h, chg24, max_gain, ret FROM signals WHERE status != 'PENDING' AND mult IS NOT NULL AND chg15 IS NOT NULL").all()).results.map((h) => ({ f: aiFeat(h), hit: (h.max_gain || 0) >= AI_PRED.TARGET, gain: h.max_gain || 0, ret: h.ret || 0 }));
   const aiBase = aiHist.length ? aiHist.filter((h) => h.hit).length / aiHist.length : null;
   const predOf = {};
   const preds = [...flagged, ...earlyC, ...cands.filter((c) => c.mult != null && c.mult >= 1.5).sort((a, b) => b.mult - a.mult)].filter((c, i, a) => a.indexOf(c) === i).slice(0, 10).map((c) => {
@@ -585,6 +589,11 @@ async function runCycle(env, source = "cron") {
     return pr ? { pair: c.pair, p: pr.p, ret: pr.ret, n: pr.n, mult: c.mult, chg15: c.chg15 } : null;
   }).filter(Boolean).sort((a, b) => b.p - a.p);
   // ===================== DEWAN AI: 14 agen memberi suara bersama =====================
+  // BTC harian turun tidak lagi menahan semua pembelian: koin dengan peluang naik 2%+ yang cukup besar tetap boleh
+  const hist2 = btcDayOk === false ? aiHist.map((h) => ({ ...h, hit: h.gain >= CFG.TREN_TARGET })) : [];
+  const peluang2 = {};
+  if (btcDayOk === false) for (const c of flagged) { const x = aiPredict(c, hist2); peluang2[c.pair] = x ? x.p : null; }
+  const trenBoleh = (c) => btcDayOk !== false || peluang2[c.pair] != null && peluang2[c.pair] >= CFG.TREN_MIN_P;
   const learnAll = learn;
   const dewanBuy = (c) => {
     const v = [];
@@ -600,7 +609,7 @@ async function runCycle(env, source = "cron") {
     add("VOLUME EXPLOSION", c.mult >= 5 ? -2 : 0, c.mult >= 5 ? "volume meledak (pucuk?)" : "normal");
     const pp = predOf[c.pair];
     add("AI PREDICTION", pp == null ? 0 : pp >= 0.6 ? 2 : pp >= 0.5 ? 1 : pp < 0.4 ? -2 : 0, pp == null ? "belum cukup data" : "peluang " + Math.round(pp * 100) + "%");
-    add("MARKET REGIME", regime === "NAIK" ? 1 : regime === "TURUN" ? -3 : 0, regime.toLowerCase());
+    add("MARKET REGIME", regime === "NAIK" ? 1 : regime === "TURUN" && !trenBoleh(c) ? -3 : 0, regime === "TURUN" && trenBoleh(c) ? `turun, tapi peluang naik 2%+ ${Math.round(peluang2[c.pair] * 100)}%` : regime.toLowerCase());
     const lr = learnAll[c.lbl];
     add("EVALUATOR", lr && lr.n >= 10 ? (lr.exp > 0 ? 1 : -1) : 0, lr ? `${c.lbl} ${Math.round(lr.acc * 100)}% dari ${lr.n}` : "belum ada rapor");
     add("RUG CHECK", c.spread <= CFG.MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 ? 0 : -3, c.chg24 > CFG.MAX_CHG24 ? "kejar pucuk" : c.spread > CFG.MAX_SPREAD ? "spread lebar" : "aman");
@@ -701,6 +710,7 @@ async function runCycle(env, source = "cron") {
   let filtered = 0, skipped = 0, entered = 0;
   const lolos = [];
   for (const c of flagged) {
+    // usulan uang asli (Mode 3) tetap memakai aturan ketat: tidak ada usulan selama BTC harian turun
     if (c.spread <= CFG.MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 && (c.ask - c.last) / c.last <= CFG.SLIP_CAP && !marketBad && btcDayOk !== false && c.score >= CFG.MIN_SCORE && !(learn[c.lbl] && learn[c.lbl].blocked) && !(dewanOf[c.pair] && !dewanOf[c.pair].ok)) {
       lolos.push({ pair: c.pair, ask: c.ask, bid: c.bid, last: c.last, alasan: "skor " + c.score + " (" + c.lbl + ") \xB7 vol " + c.mult.toFixed(1) + "\xD7 \xB7 " + pct(c.chg15) + " dlm 15m \xB7 " + pct(c.chg1h) + " dlm 1j \xB7 spread " + pct(c.spread) });
     }
@@ -723,7 +733,7 @@ async function runCycle(env, source = "cron") {
     if (stillOpen.length >= CFG.MAX_OPEN) fails.push(`maks ${CFG.MAX_OPEN} posisi terbuka`);
     if (c.score < CFG.MIN_SCORE) fails.push(`skor ${c.score} < ${CFG.MIN_SCORE} (sinyal lemah)`);
     if (marketBad) fails.push(`pasar BTC turun (${btc15 != null ? pct(btc15) + " 15m" : ""}${btc1h != null ? " \xB7 " + pct(btc1h) + " 1j" : ""})`);
-    if (btcDayOk === false) fails.push(`Market Regime TURUN: BTC harian di bawah SMA20, bot menahan beli`);
+    if (!trenBoleh(c)) fails.push(`BTC harian turun dan peluang naik 2%+ ${peluang2[c.pair] == null ? "belum diketahui" : "hanya " + Math.round(peluang2[c.pair] * 100) + "%"} (syarat ${Math.round(CFG.TREN_MIN_P * 100)}%)`);
     if (dayHit) fails.push(`rem harian: ekuitas ${pct(dayPnl)} hari ini (batas ${pct(CFG.DAILY_LOSS, 0)})`);
     if (streakHit) fails.push(`istirahat: ${CFG.STREAK_N}x rugi beruntun, lanjut ${new Date(streakUntil + 7 * 36e5).toISOString().slice(11, 16)}`);
     if (learn[c.lbl] && learn[c.lbl].blocked) fails.push(`belajar: sinyal ${c.lbl} rugi rata-rata ${pct(learn[c.lbl].exp)} dari ${learn[c.lbl].n} sinyal`);
@@ -757,7 +767,7 @@ async function runCycle(env, source = "cron") {
       continue;
     }
     const qty = size * (1 - CFG.FEE) / c.ask;
-    const reason = `skor ${c.score} ${c.lbl} \xB7 vol ${c.mult.toFixed(1)}\xD7 \xB7 ${pct(c.chg15)} 15m \xB7 spread ${pct(c.spread)}` + (dw ? ` \xB7 Dewan AI ${dw.total} suara` : "");
+    const reason = `skor ${c.score} ${c.lbl} \xB7 vol ${c.mult.toFixed(1)}\xD7 \xB7 ${pct(c.chg15)} 15m \xB7 spread ${pct(c.spread)}` + (dw ? ` \xB7 Dewan AI ${dw.total} suara` : "") + (btcDayOk === false ? ` \xB7 BTC turun, peluang 2%+ ${Math.round(peluang2[c.pair] * 100)}%` : "");
     cash -= size;
     stmts.push(db.prepare(
       "INSERT INTO trades (pair, status, entry, qty, cost, slip_pct, peak, entry_reason, opened_at, sl_pct) VALUES (?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -2706,7 +2716,7 @@ function agentCards(s){
       'Baris #' + s.log_count + (s.log[0] ? ' · ' + s.log[0].action.charAt(0) + s.log[0].action.slice(1).toLowerCase() + ' ' + sym(s.log[0].pair) : ''), 'WRITE'],
     ['EQUITY','Saldo + kurva','Update tiap posisi ditutup',
       idr(s.equity) + ' · ' + s.stats.trades + ' penutupan', c.closes > 0 ? 'UPDATE' : 'IDLE'],
-    ['MARKET REGIME','Membaca kondisi pasar','Pasar turun = berhenti beli',
+    ['MARKET REGIME','Membaca kondisi pasar','Pasar turun = beli selektif, ukuran 50%',
       rg ? rg.note + ' · ukuran ×' + (rg.size || 0).toFixed(2) + (rg.fng ? ' · Fear&Greed ' + rg.fng.v + ' (' + rg.fng.cls + ')' : '') : 'Aktif setelah siklus berikutnya', rg ? rg.name : 'IDLE'],
     ['EXIT MANAGER','Jual separuh di +' + ((s.cfg.PART_TP || 0) * 100).toFixed(1).replace('.', ',') + '%, sisa dijaga impas','SL ' + ((s.cfg.SL_MIN || 0) * 100).toFixed(1).replace('.', ',') + '–' + ((s.cfg.SL_MAX || 0) * 100).toFixed(1).replace('.', ',') + '% sesuai gerak koin · trailing',
       s.open.length ? s.open.map((p) => sym(p.pair) + ' ' + pct(p.bid / p.entry - 1, 1) + (p.part ? ' ½✓ impas' : ' SL ' + pct(-(p.sl_pct || s.cfg.SL), 1))).join(' · ') : (lx ? 'Terakhir: ' + lx.action.toLowerCase() + ' ' + sym(lx.pair) : 'Tidak ada posisi dijaga'), s.open.length ? 'JAGA' : 'IDLE'],
@@ -2790,7 +2800,7 @@ function renderGuards(s){
   const add = (ico, ok, title, sub, st) => rows.push('<div class="grow" style="--g:' + (ok ? 'var(--green)' : 'var(--red)') + '"><span class="gi">' + ico + '</span><div class="gb"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></div><span class="gs">' + esc(st) + '</span></div>');
   add('₿', !g.marketBad, 'Filter pasar BTC', 'BTC ' + P(g.btc15) + ' 15m · ' + P(g.btc1h) + ' 1j · stop beli kalau turun ≥1%/1j', g.marketBad ? 'BAHAYA' : 'AMAN');
   add('◎', true, 'Skor sinyal min ' + g.minScore, 'v3: vol 2-5× + naik 1-3% 15m + tren 1j + rentang 4j ≥2,5% + BTC · dipotong bila naik >15% dlm 24j · KUAT 25% · SEDANG 15%', 'AKTIF');
-  add('📈', g.btcDayOk !== false, 'Tren BTC harian', g.btcDayOk == null ? 'menunggu data candle harian' : g.btcDayOk ? 'BTC di atas SMA20 harian' : 'BTC di bawah SMA20 harian · bot menahan beli', g.btcDayOk === false ? 'TAHAN' : 'AMAN');
+  add('📈', true, 'Tren BTC harian', g.btcDayOk == null ? 'menunggu data candle harian' : g.btcDayOk ? 'BTC di atas SMA20 harian' : 'BTC di bawah SMA20 harian · hanya beli koin dengan peluang naik 2%+ minimal ' + Math.round(s.cfg.TREN_MIN_P * 100) + '% · ukuran 50%', g.btcDayOk === false ? 'SELEKTIF' : 'AMAN');
   add('½', true, 'Ambil untung sebagian', 'Jual separuh di +' + ((s.cfg.PART_TP || 0) * 100).toFixed(1).replace('.', ',') + '%, sisa SL ke harga beli · SL awal ' + ((s.cfg.SL_MIN || 0) * 100).toFixed(1).replace('.', ',') + '–' + ((s.cfg.SL_MAX || 0) * 100).toFixed(1).replace('.', ',') + '% sesuai gerak koin', 'AKTIF');
   add('⛔', !g.dayHit, 'Rem harian ' + Math.round(g.dailyLoss * 100) + '%', 'Ekuitas hari ini ' + P(g.dayPnl), g.dayHit ? 'BERHENTI' : 'AMAN');
   add('☕', !g.streakHit, 'Istirahat setelah 3 rugi beruntun', g.streakHit ? 'Lanjut pukul ' + tm(g.streakUntil) : 'Tidak sedang rugi beruntun', g.streakHit ? 'ISTIRAHAT' : 'AMAN');
@@ -2799,9 +2809,9 @@ function renderGuards(s){
   const anyBlock = Object.values(L).some((x) => x.blocked);
   add('🧠', !anyBlock, 'Belajar dari akurasi', ln + ' (aktif setelah ' + s.cfg.SIG_MIN_N + ' sinyal)', anyBlock ? 'BLOKIR' : 'BELAJAR');
   $('guards').innerHTML = rows.join('');
-  const bad = g.marketBad || g.dayHit || g.streakHit || g.btcDayOk === false;
-  $('gStat').textContent = bad ? 'beli ditahan' : 'semua aman';
-  $('gStat').style.color = bad ? 'var(--red)' : 'var(--green)';
+  const bad = g.marketBad || g.dayHit || g.streakHit, sel = !bad && g.btcDayOk === false;
+  $('gStat').textContent = bad ? 'beli ditahan' : sel ? 'beli selektif' : 'semua aman';
+  $('gStat').style.color = bad ? 'var(--red)' : sel ? 'var(--gold)' : 'var(--green)';
 }
 
 function renderSig(s){
