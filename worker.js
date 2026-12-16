@@ -2634,6 +2634,10 @@ const pct = (x, d = 2) => x == null ? '–' : (x >= 0 ? '+' : '') + (x * 100).to
 const price = (x) => x >= 1 ? 'Rp' + Number(x).toLocaleString('id-ID', {maximumFractionDigits: x < 100 ? 4 : 0}) : 'Rp' + Number(x).toPrecision(4);
 const wprice = (x) => x >= 100 ? Math.round(x).toLocaleString('id-ID') : Number(x).toLocaleString('id-ID', {maximumSignificantDigits: 4});
 const sym = (p) => String(p || '').replace('_idr', '').toUpperCase();
+// tanggal + jam WIB, mis. "Rab, 16 Des 2026 · 12.49"
+const tgl = (ts) => ts ? new Date(ts).toLocaleDateString('id-ID', {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta'}) + ' · ' + tm(ts) : '–';
+const tglS = (ts) => ts ? new Date(ts).toLocaleDateString('id-ID', {day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta'}) + ' ' + tm(ts) : '–';
+const lama = (ms) => { const m = Math.max(0, Math.floor(ms / 6e4)), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? d + ' hari ' + h % 24 + ' jam' : h ? h + ' jam ' + m % 60 + ' mnt' : m + ' mnt'; };
 const tm = (ts) => new Date(ts).toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta'});
 const ACT_COLORS = {RAMAI:'#ff7a1a',VOTE:'#ffd23f',HOT:'#3d9bff',EARLY:'#ff7a1a',WHALE:'#2fc8ff',BOOM:'#ff3d6e',NAIK:'#19d3c5',TAKE:'var(--gold)',SET:'var(--cyan)',REPORT:'var(--green)',RESUME:'var(--green)',PAUSE:'var(--mute)',MANUAL:'var(--gold)',FILTER:'var(--gold)',SOURCE:'var(--cyan)',PASS:'var(--green)',ENTER:'var(--green)',EXIT:'var(--cyan)',BLOCK:'var(--red)',ERROR:'var(--red)',SKIP:'var(--mute)'};
 const COLORS = {SCANNER:'var(--scan)','RUG CHECK':'var(--rug)',SIZER:'var(--size)',EXECUTOR:'var(--exec)',LOGGER:'var(--logr)',EQUITY:'var(--eq)','MARKET REGIME':'#19d3c5','EXIT MANAGER':'#ff4fb8',EVALUATOR:'#c6e83a','BUY RADAR':'#3d9bff','DEWAN AI':'#ffd23f','EARLY PUMP':'#ff7a1a','WHALE DETECTOR':'#2fc8ff','VOLUME EXPLOSION':'#ff3d6e','AI PREDICTION':'#a66bff','PEMANTAU KENAIKAN':'#19d3c5',YOU:'var(--ink)'};
@@ -2749,15 +2753,14 @@ function renderHold(s){
   $('nHold').textContent = h.open.length; $('nHold').style.display = h.open.length ? 'block' : 'none';
   $('hOpen').innerHTML = h.open.length ? h.open.map((p) => {
     const g = p.avg > 0 ? p.bid / p.avg - 1 : 0;
-    const days = (Date.now() - p.opened_at) / 864e5;
     const bt = p.buys.map((b) => b.tag), st = p.sells.map((x) => x.tag);
     const S = p.plan.S || [], R = p.plan.R || [];
     const ladS = S.map((v, k) => { const tag = 'S' + (k + 1); const b = p.buys.find((x) => x.tag === tag);
-      return '<div class="' + (b ? 'ok' : '') + '" style="--g2:var(--green)"><b>' + tag + ' ' + (b ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (b ? 'beli ' + idr(b.cost) : (p.plan.sekali ? 'tidak dipakai' : st.length ? 'batal' : 'menunggu ' + Math.round(h.cfg.SPLIT[k] * 100) + '%')) + '</small></div>'; }).join('');
+      return '<div class="' + (b ? 'ok' : '') + '" style="--g2:var(--green)"><b>' + tag + ' ' + (b ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (b ? 'beli ' + idr(b.cost) + '<br>' + tglS(b.ts) : (p.plan.sekali ? 'tidak dipakai' : st.length ? 'batal' : 'menunggu ' + Math.round(h.cfg.SPLIT[k] * 100) + '%')) + '</small></div>'; }).join('');
     const ladR = R.map((v, k) => { const tag = 'R' + (k + 1); const x = p.sells.find((y) => y.tag === tag);
-      return '<div class="' + (x ? 'ok' : '') + '" style="--g2:var(--gold)"><b>' + tag + ' ' + (x ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (x ? 'jual ' + idr(x.proceeds) : 'jual ' + (k === R.length - 1 ? 'sisa' : '1/' + (R.length - k))) + '</small></div>'; }).join('');
+      return '<div class="' + (x ? 'ok' : '') + '" style="--g2:var(--gold)"><b>' + tag + ' ' + (x ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (x ? 'jual ' + idr(x.proceeds) + '<br>' + tglS(x.ts) : 'jual ' + (k === R.length - 1 ? 'sisa' : '1/' + (R.length - k))) + '</small></div>'; }).join('');
     return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="lbadge" style="color:var(--cyan);border-color:var(--cyan)">HOLD' + (p.plan.manual ? ' · MANUAL' : '') + '</span></b><span class="' + (g >= 0 ? 'up' : 'down') + '" style="font-weight:800">' + P(g) + '</span></div>' +
-      '<div class="kv"><span>rata-rata</span><span>' + price(p.avg) + ' · ' + days.toFixed(1) + ' hari</span><span>kini</span><span>' + price(p.bid) + '</span>' +
+      '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>jual</span><span><b>' + (p.sells.length ? 'sebagian, ' + tgl(p.sells[p.sells.length - 1].ts) : 'belum dijual') + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + '</span><span>rata-rata</span><span>' + price(p.avg) + '</span><span>kini</span><span>' + price(p.bid) + '</span>' +
       '<span>modal</span><span>' + idr(p.cost) + ' (anggaran ' + idr(p.plan.budget) + ')</span><span>SL</span><span class="down">' + price(p.sl) + (st.length ? ' (dikunci)' : '') + '</span>' +
       '<span>hasil</span><span class="' + (p.unreal >= 0 ? 'up' : 'down') + '">' + (p.unreal >= 0 ? '+' : '-') + idr(Math.abs(p.unreal)) + ' termasuk yg sudah dijual</span></div>' +
       '<div class="sh" style="margin-top:10px">Tangga beli (support)</div><div class="lad">' + (ladS || '<div>–</div>') + '</div>' +
@@ -2773,7 +2776,7 @@ function renderHold(s){
     '<span class="' + (c.dist != null && c.dist <= h.cfg.NEAR && c.dist >= -0.02 ? 'up' : '') + '">' + (c.dist != null ? P(c.dist, 1) : '–') + '</span>' +
     '<span>' + (c.R && c.R[0] ? sp(c.R[0]) : '–') + '</span></div>').join('') : '<div class="empty">Mengambil candle harian 25 koin teratas (10 koin per siklus)…</div>';
   $('hHist').innerHTML = h.closed.length ? h.closed.map((p) =>
-    '<div class="srow"><span><b>$' + esc(sym(p.pair)) + '</b> <span style="color:var(--mute);font-size:10.5px">' + ((p.closed_at - p.opened_at) / 864e5).toFixed(1) + ' hari · beli ' + (JSON.parse(p.buys || '[]').map((b) => b.tag).join('+') || '–') + ' · jual ' + (JSON.parse(p.sells || '[]').map((b) => b.tag).join('+') || '–') + ' · ' + esc(p.exit_reason) + '</span></span><span></span><span></span>' +
+    '<div class="srow"><span><b>$' + esc(sym(p.pair)) + '</b> <span style="color:var(--mute);font-size:10.5px">' + ((p.closed_at - p.opened_at) / 864e5).toFixed(1) + ' hari · beli ' + (JSON.parse(p.buys || '[]').map((b) => b.tag).join('+') || '–') + ' · jual ' + (JSON.parse(p.sells || '[]').map((b) => b.tag).join('+') || '–') + ' · ' + esc(p.exit_reason) + '<br>beli ' + tgl(p.opened_at) + '<br>jual ' + tgl(p.closed_at) + '</span></span><span></span><span></span>' +
     '<span class="' + (p.pnl >= 0 ? 'up' : 'down') + '">' + P(p.pnl_pct) + '</span></div>').join('') : '<div class="empty">Belum ada.</div>';
   $('hTog').textContent = h.running ? '❚❚ jeda HOLD' : '▶ jalankan HOLD';
   $('hNote').textContent = 'Aturan: koin & BTC tren naik (harga & SMA20 di atas SMA50) · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL ' + (h.cfg.SL_BELOW * 100) + '% di bawah support terdalam · jual 1/3 di R1 lalu SL naik ke modal · jual 1/3 di R2 lalu SL naik ke R1 · sisa di R3 · maks ' + h.cfg.MAX_DAYS + ' hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin.' + (h.error ? ' Error: ' + h.error : '');
@@ -2931,8 +2934,11 @@ function render(s){
     const laba = open ? hasil - p.cost : p.pnl;
     return '<div class="trade' + (open ? ' live' : '') + '"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="lbadge">LONG</span></b>' +
       '<span class="' + (g >= 0 ? 'up' : 'down') + '" style="font-weight:800">' + pct(g) + (open ? ' live' : '') + '</span></div>' +
-      '<div class="kv"><span>entry</span><span>' + price(p.entry) + ' · ' + tm(p.opened_at) + '</span>' +
-      '<span>exit</span><span>' + (open ? '<span class="up">open</span> · kini ' + price(now) : price(now) + ' · ' + tm(p.closed_at)) + '</span>' +
+      '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span>' +
+      '<span>jual</span><span><b>' + (open ? 'belum dijual' : tgl(p.closed_at)) + '</b></span>' +
+      '<span>lama</span><span>' + lama((open ? Date.now() : p.closed_at) - p.opened_at) + '</span>' +
+      '<span>entry</span><span>' + price(p.entry) + '</span>' +
+      '<span>exit</span><span>' + (open ? '<span class="up">open</span> · kini ' + price(now) : price(now)) + '</span>' +
       '<span>slip</span><span>' + pct(p.slip_pct) + '</span>' +
       '<span>modal</span><span>' + idr(p.cost) + '</span>' +
       '<span>jumlah</span><span><b>' + koin(beli) + '</b>' + (p.part ? (open ? ' · sisa ' + koin(p.qty) : '') + ' (separuh dijual lebih dulu)' : '') + '</span>' +
