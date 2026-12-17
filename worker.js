@@ -2651,6 +2651,28 @@ button{font-family:var(--font)}
 .kdaftar summary{cursor:pointer;font-size:13.5px;font-weight:700;padding:11px 12px;border:1.5px solid #2c3d85;border-radius:12px;background:#0a1026;margin-bottom:10px}
 @media(prefers-reduced-motion:reduce){.kantor *{animation:none !important}}
 
+/* ===== KANTOR 3D ===== */
+.k3{border-radius:14px;overflow:hidden;background:#070b1a;margin-bottom:12px;border:1.5px solid #2c3d85}
+.k3[hidden]{display:none}
+#k3v{position:relative;height:min(126vw,570px);overflow:hidden}
+#k3c{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:pan-y;cursor:grab}
+#k3l{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.k3t,.k3b{position:absolute;left:0;top:0;white-space:nowrap}
+.k3t{font-size:9.5px;font-weight:700;color:#15232f;background:#ffffffe8;border-radius:5px;padding:0 4px}
+.k3b{font-size:11.5px;font-weight:700;color:#fff;background:#0b7a4b;border-radius:9px;padding:4px 8px;opacity:0;transition:opacity .25s;max-width:230px;overflow:hidden;text-overflow:ellipsis}
+#k3Beli{position:absolute;left:12px;right:12px;top:12px;background:#0b7a4b;color:#fff;border:2px solid #5dffa5;border-radius:14px;padding:10px 14px;text-align:center;opacity:0;transform:translateY(-130%);transition:.4s;pointer-events:none}
+#k3Beli.on{opacity:1;transform:none}
+#k3Beli b{display:block;font-size:20px}#k3Beli span{font-size:12px}
+#k3Info{padding:11px 13px 4px;min-height:76px;box-sizing:border-box}
+#k3Info b{display:flex;align-items:center;gap:8px;font-size:15px}#k3Info span{font-size:12px;color:var(--mute)}
+#k3Info em{font-style:normal;font-size:10.5px;color:#fff;border-radius:99px;padding:2px 8px}
+#k3Info p{margin:3px 0 0;font-size:13px;line-height:1.4;overflow-wrap:anywhere}
+.k3r{display:flex;gap:6px;padding:8px 10px 10px}
+.k3r button{flex:1;font:700 12px var(--font);color:#fff;background:#14204c;border:1.5px solid #2c3d85;border-radius:10px;padding:10px 4px;white-space:nowrap;cursor:pointer}
+.k3.penuh{position:fixed;inset:0;z-index:60;margin:0;border:0;border-radius:0;display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
+.k3.penuh #k3v{flex:1;height:auto;min-height:0}.k3.penuh #k3c{touch-action:none}
+.kantor[hidden],.note[hidden]{display:none}
+
 /* ===== FLOW / TRADE / LOG ===== */
 .flow{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
 .chip{border:1.5px solid #2c3d85;border-radius:12px;padding:9px;background:#0a1026}
@@ -2882,6 +2904,11 @@ button{font-family:var(--font)}
     </div>
     <div class="card" data-tab="home">
       <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#38e1ff" stroke-width="2"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M2 12h3M19 12h3"/></svg>KANTOR AI</span><span>15 karyawan</span></div>
+      <div class="k3" id="k3" hidden>
+        <div id="k3v"><canvas id="k3c" role="img" aria-label="Kantor 3D berisi 15 karyawan robot AI"></canvas><div id="k3l"></div><div id="k3Beli"></div></div>
+        <div id="k3Info"></div>
+        <div class="k3r"><button id="k3Penuh">⛶ Layar penuh</button><button id="k3Demo">▶ Contoh BUY</button><button id="k3Reset">↺ Kamera</button></div>
+      </div>
       <div class="kantor" id="kantor">
         <svg viewBox="0 0 360 88" aria-hidden="true"><defs><linearGradient id="kHd" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#cfd8de"/></linearGradient><linearGradient id="kBd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#c4ced6"/></linearGradient></defs>
           <rect x="12" y="9" width="88" height="54" rx="3" fill="#bfe0ee"/><path d="M14 15h84" stroke="#fff" stroke-width="2.5"/><path d="M14 21h84" stroke="#fff" stroke-width="2.5"/><path d="M14 27h84" stroke="#fff" stroke-width="2.5"/><path d="M14 33h84" stroke="#fff" stroke-width="2.5"/><path d="M14 39h84" stroke="#fff" stroke-width="2.5"/><path d="M14 45h84" stroke="#fff" stroke-width="2.5"/><path d="M14 51h84" stroke="#fff" stroke-width="2.5"/><path d="M14 57h84" stroke="#fff" stroke-width="2.5"/><rect x="12" y="9" width="88" height="54" rx="3" fill="none" stroke="#a5adab" stroke-width="3"/>
@@ -2894,7 +2921,7 @@ button{font-family:var(--font)}
       </div>
       <div class="note" style="margin:-4px 0 12px"><span id="kInfo"></span> · ketuk karyawan untuk melihat pekerjaannya</div>
       <div id="dewan"></div>
-      <details class="kdaftar"><summary>Daftar lengkap 15 karyawan</summary><div id="agents"></div></details>
+      <details class="kdaftar"><summary>Rincian kerja semua agen</summary><div id="agents"></div></details>
     </div>
 
     <div class="card holdc" data-tab="hold">
@@ -3046,6 +3073,405 @@ button{font-family:var(--font)}
   <button data-go="log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/></svg>Log</button>
 </nav>
 
+<script>
+// ===================== KANTOR AI 3D (WebGL2, tanpa pustaka luar) =====================
+// 15 karyawan = 14 agen bot + CEO AI. Laporan & BUY dipicu catatan log asli; data disuapkan oleh K3.update(s).
+window.K3 = (() => {
+  const $ = (i) => document.getElementById(i), PI = Math.PI, sin = Math.sin, cos = Math.cos;
+  const HX = (h) => [1, 3, 5].map((i) => Math.pow(parseInt(h.substr(i, 2), 16) / 255, 2.2));
+  // [kunci agen, emoji, nama, papan nama, tugas, warna]
+  const ORANG = [
+    ['CEO', '👨‍💼', 'CEO AI', 'CEO AI', 'Menerima laporan dan memimpin Dewan AI', '#f2b632'],
+    ['SCANNER', '🔎', 'Market Scanner', 'Scanner', 'Mencari koin yang mulai ramai', '#ffb21c'],
+    ['WHALE DETECTOR', '🐋', 'Whale Hunter', 'Whale', 'Memburu transaksi besar', '#1e9be0'],
+    ['BUY RADAR', '📊', 'Buyer Analyst', 'Buyer', 'Menganalisis pembeli', '#3d6fff'],
+    ['VOLUME EXPLOSION', '📈', 'Volume Analyst', 'Volume', 'Memantau lonjakan volume', '#ff3d6e'],
+    ['MARKET REGIME', '🌦️', 'Market Analyst', 'Market', 'Membaca cuaca pasar', '#19c3b5'],
+    ['EARLY PUMP', '🔭', 'Early Scout', 'Scout', 'Mencari koin yang diam-diam diborong', '#ff7a1a'],
+    ['PRE-PUMP BUYER', '🤖', 'Pre-Pump Predictor', 'Pre-Pump', 'Mencari sinyal sebelum naik 3%', '#25c45a'],
+    ['AI PREDICTION', '🔮', 'AI Forecaster', 'Forecast', 'Meramal peluang dari sinyal lama', '#9b5cff'],
+    ['RUG CHECK', '🛡️', 'Risk Manager', 'Risk', 'Menjaga modal dari koin berisiko', '#e0364a'],
+    ['SIZER', '💰', 'Money Manager', 'Money', 'Menentukan besar pembelian', '#c79a1e'],
+    ['EXECUTOR', '💹', 'AI Trader', 'Trader', 'Melakukan transaksi', '#16a34a'],
+    ['EXIT MANAGER', '🚪', 'Exit Manager', 'Exit', 'Menjaga target dan stop loss', '#f04fb0'],
+    ['LOGGER', '🕵️', 'AI Auditor', 'Auditor', 'Memeriksa dan mencatat transaksi', '#8a6a4a'],
+    ['EVALUATOR', '📋', 'AI Reporter', 'Reporter', 'Membuat laporan harian', '#7fb800']
+  ];
+  const BARIS = [-2.9, 0.6, 4.1, 7.6], KOL = [-4.7, -1.8, 1.8, 4.7];
+  const R = ORANG.map(([k, emoji, nama, papan, tugas, w], i) => {
+    const b = i ? Math.floor((i - 1) / 4) : -1, x = i ? (b < 3 ? KOL[(i - 1) % 4] : [-1.8, 1.8][(i - 1) % 4]) : 0, d = i ? BARIS[b] : -7.9;
+    return { i, k, emoji, nama, papan, tugas, w: HX(w), hex: w, x: x - (i ? 0.35 : 0), z: d - 0.95, dx: x, dz: d, yaw: i ? 0.18 : 0, st: 'duduk', f: i * 1.7, aktif: true, kata: '', cap: '', baca: 0, senang: 0, duduk: 1 };
+  });
+  for (const r of R) { r.sx = r.x; r.sz = r.z; r.syaw = r.yaw; }
+  const cari = (k) => R.find((r) => r.k === k);
+  let gl, P, PS, box, cv, L3, tags = [], siap = false, data = null, malam = false, demo = 0, lastId = null, fokus = null, antre = [], pesta = null, koin = [], terbang = [], rutin = 0, jeda = 2, T = 0, tampak = true, fs = false;
+  const kam = { yaw: 0, pitch: 0.93, zum: 1, tx: 0, ty: 0.4, tz: 0.1, mx: 0, mz: 0 }, VP = new Float32Array(16), eye = [0, 0, 0];
+  let W = 1, H = 1;
+
+  // ---------- matriks ----------
+  const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 16; c += 4) for (let r = 0; r < 4; r++) o[c + r] = a[r] * b[c] + a[4 + r] * b[c + 1] + a[8 + r] * b[c + 2] + a[12 + r] * b[c + 3]; return o; };
+  const trs = (x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx) => {
+    const a = cos(rx), b = sin(rx), c = cos(ry), d = sin(ry), e = cos(rz), f = sin(rz);
+    return new Float32Array([(c * e + d * b * f) * sx, a * f * sx, (c * b * f - d * e) * sx, 0, (d * b * e - c * f) * sy, a * e * sy, (d * f + c * b * e) * sy, 0, d * a * sz, -b * sz, c * a * sz, 0, x, y, z, 1]);
+  };
+  const norm = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const look = (e, c) => { const z = norm([e[0] - c[0], e[1] - c[1], e[2] - c[2]]), x = norm(cross([0, 1, 0], z)), y = cross(z, x); return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]); };
+  // ---------- bentuk dasar ----------
+  const putar = (prof, n) => { // benda putar: prof = [r, y, nr, ny]
+    const v = [], ix = [], m = prof.length;
+    for (let j = 0; j <= n; j++) { const a = j / n * 2 * PI; for (const [r, y, nr, ny] of prof) v.push(r * cos(a), y, r * sin(a), nr * cos(a), ny, nr * sin(a)); }
+    for (let j = 0; j < n; j++) for (let i = 0; i < m - 1; i++) { const a = j * m + i, b = a + m; ix.push(a, a + 1, b, b, a + 1, b + 1); }
+    return [v, ix];
+  };
+  const bola = (m, n) => putar(Array.from({ length: m + 1 }, (_, i) => { const a = -PI / 2 + i / m * PI; return [cos(a) / 2, sin(a) / 2, cos(a), sin(a)]; }), n);
+  const kapsul = () => putar(Array.from({ length: 14 }, (_, i) => { const h = i > 6, a = h ? (i - 7) / 6 * PI / 2 : -PI / 2 + i / 6 * PI / 2; return [cos(a) / 2, (h ? .28 : -.28) + sin(a) * .22, cos(a), sin(a)]; }), 14);
+  const tabung = (at) => putar([[0, -.5, 0, -1], [.5, -.5, 0, -1], [.5, -.5, 1, 0], [at, .5, 1, 0], [at, .5, 0, 1], [0, .5, 0, 1]], 22);
+  const cincin = () => putar(Array.from({ length: 11 }, (_, i) => { const a = i / 10 * 2 * PI; return [.44 + cos(a) * .06, sin(a) * .06, cos(a), sin(a)]; }), 26);
+  const kotak = () => {
+    const g = [-.5, -.485, -.45, .45, .485, .5], v = [], ix = [], r = .05;
+    for (const [u, w, n, s] of [[0, 1, 2, 1], [1, 0, 2, -1], [1, 2, 0, 1], [2, 1, 0, -1], [2, 0, 1, 1], [0, 2, 1, -1]]) {
+      const o = v.length / 6;
+      for (const a of g) for (const b of g) { const p = [0, 0, 0]; p[u] = a; p[w] = b; p[n] = s / 2; const q = p.map((x) => Math.max(-.5 + r, Math.min(.5 - r, x))), m = norm(p.map((x, i) => x - q[i])); v.push(...q.map((x, i) => x + m[i] * r), ...m); }
+      for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) { const a = o + i * 6 + j; ix.push(a, a + 6, a + 1, a + 1, a + 6, a + 7); }
+    }
+    return [v, ix];
+  };
+  const bidang = () => [[-.5, -.5, 0, 0, 0, 1, .5, -.5, 0, 0, 0, 1, .5, .5, 0, 0, 0, 1, -.5, .5, 0, 0, 0, 1], [0, 1, 2, 0, 2, 3]];
+  let MESH = {};
+  class Daftar { // instans per bentuk
+    constructor(tetap) { this.t = tetap; this.l = {}; }
+    add(m, M, c, e = 0) { const q = this.l[m] || (this.l[m] = { a: new Float32Array(20 * 64), n: 0 }); if ((q.n + 1) * 20 > q.a.length) { const b = new Float32Array(q.a.length * 2); b.set(q.a); q.a = b; } q.a.set(M, q.n * 20); q.a.set([c[0], c[1], c[2], e], q.n * 20 + 16); q.n++; }
+    nol() { for (const m in this.l) this.l[m].n = 0; }
+    kirim() { for (const m in this.l) { const q = this.l[m]; if (!q.vao) {
+        const g = MESH[m]; q.vao = gl.createVertexArray(); gl.bindVertexArray(q.vao); gl.bindBuffer(gl.ARRAY_BUFFER, g.v); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.i);
+        q.b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, q.b); for (let i = 0; i < 5; i++) { gl.enableVertexAttribArray(2 + i); gl.vertexAttribPointer(2 + i, 4, gl.FLOAT, false, 80, i * 16); gl.vertexAttribDivisor(2 + i, 1); } gl.bindVertexArray(null); }
+      gl.bindBuffer(gl.ARRAY_BUFFER, q.b); gl.bufferData(gl.ARRAY_BUFFER, q.a.subarray(0, q.n * 20), this.t ? gl.STATIC_DRAW : gl.DYNAMIC_DRAW); } }
+    gambar() { for (const m in this.l) { const q = this.l[m]; if (!q.n) continue; gl.bindVertexArray(q.vao); gl.drawElementsInstanced(gl.TRIANGLES, MESH[m].n, gl.UNSIGNED_SHORT, 0, q.n); } }
+  }
+  const diam = new Daftar(true), gerak = new Daftar(false), kaca = new Daftar(true), layar = new Daftar(true);
+  const VS = \`#version 300 es
+  layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec4 a; layout(location=3) in vec4 b; layout(location=4) in vec4 c; layout(location=5) in vec4 d; layout(location=6) in vec4 w;
+  uniform mat4 vp, lvp; out vec3 N, X; out vec4 C, S; out vec2 uv;
+  void main(){ mat4 M=mat4(a,b,c,d); vec4 q=M*vec4(p,1.); X=q.xyz; mat3 m=mat3(M); N=m*(n/vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]))); C=w; S=lvp*q; uv=w.xy+(vec2(p.x,-p.y)+.5)*w.zw; gl_Position=vp*q; }\`;
+  const FS = \`#version 300 es
+  precision highp float; precision highp sampler2DShadow; in vec3 N, X; in vec4 C, S; in vec2 uv; uniform sampler2DShadow sh; uniform sampler2D tx; uniform vec3 mata; uniform float mode, terang; uniform vec4 pesta; out vec4 o;
+  void main(){
+    if(mode>1.5){ vec3 t=texture(tx,uv).rgb; o=vec4(t*(.35+.65*terang),1.); return; }
+    vec3 n=normalize(N), L=normalize(vec3(-.5,1.,.55)), V=normalize(mata-X), h=normalize(L+V);
+    vec3 s=S.xyz/S.w*.5+.5; float k=0.; for(int i=0;i<9;i++) k+=texture(sh,vec3(s.xy+(vec2(i%3,i/3)-1.)/1400., s.z-.0022)); k/=9.;
+    float d=max(dot(n,L),0.)*k;
+    vec3 am=mix(vec3(.30,.29,.31),vec3(.62,.70,.80),n.y*.5+.5);
+    vec3 c=C.rgb*(am*mix(.22,1.,terang)+vec3(1.25,1.16,1.0)*d*terang+vec3(.02,.05,.14)*(1.-terang));
+    c+=(pow(max(dot(n,h),0.),42.)*.32*k+pow(1.-max(dot(n,V),0.),4.)*.14)*mix(.25,1.,terang);
+    float g=pesta.w*exp(-.12*dot(X-pesta.xyz,X-pesta.xyz)); c+=vec3(.05,.75,.25)*g*(.35+.65*max(n.y,0.))*(C.rgb*.7+.3);
+    c=mix(c,C.rgb*1.25,C.w);
+    if(mode>.5){ o=vec4(pow(c,vec3(.4545)),.2+.5*pow(1.-abs(dot(n,V)),2.)); return; }
+    c=c/(1.+c*.18)*1.06; o=vec4(pow(c,vec3(.4545)),1.); }\`;
+  const prog = (v, f) => { const p = gl.createProgram(); for (const [t, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); gl.attachShader(p, x); } gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return new Proxy({ p, u: {} }, { get: (t, k) => k === 'p' ? p : k in t.u ? t.u[k] : (t.u[k] = gl.getUniformLocation(p, k)) }); };
+
+  // ---------- perabot ----------
+  const PUTIH = HX('#f4f7fa'), GELAP = HX('#2b3845'), KAYU = HX('#d9ac72'), KAYU2 = HX('#a87845'), EMAS = HX('#f2b632'), CYAN = HX('#66e6ff'), HIJAU = HX('#2fe36b'), MERAH = HX('#ff3d4f'), DAUN = HX('#3f9a55'), ABU = HX('#9fb0be');
+  const D = (L, m, x, y, z, sx, sy, sz, c, e = 0, rx = 0, ry = 0, rz = 0) => L.add(m, trs(x, y, z, rx, ry, rz, sx, sy, sz), c, e);
+  const U = (i) => [(i % 4) * .25, Math.floor(i / 4) * 160 / 1024, .25, 160 / 1024];
+  function tanaman(x, z, s = 1) { D(diam, 'tabung', x, .28 * s, z, .5 * s, .56 * s, .5 * s, HX('#e9ecee')); for (let i = 0; i < 9; i++) { const a = i * 2.4; D(diam, 'bola', x + cos(a) * .2 * s, (.85 + i * .06) * s, z + sin(a) * .2 * s, .2 * s, .75 * s, .2 * s, i % 2 ? DAUN : HX('#57b36b'), 0, sin(a) * .5, 0, -cos(a) * .5); } }
+  function perabot() {
+    const B = (...a) => D(diam, 'kotak', ...a);
+    B(0, -.15, -.1, 13, .3, 20.8, HX('#6f8ea6')); B(0, .012, 2.2, 1.5, .03, 13.4, HX('#8fb0c8')); // karpet & lorong
+    B(0, .015, -8.1, 6.4, .03, 4.7, HX('#b98d5a'));
+    B(0, 1.7, -10.55, 13, 3.4, .2, HX('#e6e3dc')); B(-6.55, .55, -.1, .16, 1.1, 20.8, HX('#dcd9d1')); B(6.55, .55, -.1, .16, 1.1, 20.8, HX('#dcd9d1'));
+    for (const x of [-4.95, 4.95]) { B(x, 1.95, -10.42, 2.5, 1.9, .08, HX('#ffffff')); B(x, 1.95, -10.39, 2.3, 1.7, .08, HX('#bfe3f5'), .55); for (let i = 0; i < 7; i++) B(x, 1.25 + i * .24, -10.32, 2.3, .05, .05, HX('#ffffff')); }
+    B(0, 2.4, -10.4, 5.3, 1.95, .12, GELAP); layar.add('bidang', trs(0, 2.4, -10.32, 0, 0, 0, 5.1, 1.75, 1), [0, 640 / 1024, 1], 384 / 1024);
+    // dinding kaca ruang direktur
+    for (const s of [-1, 1]) { D(kaca, 'kotak', s * 2.15, 1, -5.65, 2.3, 2, .06, HX('#bfe6f5')); D(kaca, 'kotak', s * 3.3, 1, -8.05, .06, 2, 4.8, HX('#bfe6f5')); B(s * 2.15, 2.02, -5.65, 2.4, .07, .1, GELAP); B(s * 3.3, 2.02, -8.05, .1, .07, 4.8, GELAP); B(s * 1, 1, -5.65, .08, 2.05, .1, GELAP); B(s * 3.3, 1, -5.65, .1, 2.05, .1, GELAP); }
+    // server (kanan) & pojok kopi (kiri)
+    for (let i = 0; i < 3; i++) { B(4.15 + i * .85, .95, -8.9, .76, 1.9, .9, GELAP); for (let j = 0; j < 5; j++) B(4.15 + i * .85, .35 + j * .32, -8.44, .6, .2, .04, HX('#41525f')); }
+    B(-4.95, .45, -9.4, 2.4, .9, .8, KAYU2); B(-4.95, .93, -9.4, 2.5, .07, .9, HX('#eef1f3')); B(-5.6, 1.3, -9.45, .55, .7, .5, GELAP); B(-5.6, 1.12, -9.18, .3, .1, .05, MERAH, .8); for (let i = 0; i < 3; i++) D(diam, 'tabung', -4.8 + i * .28, 1.06, -9.3, .17, .2, .17, PUTIH);
+    B(-5.2, .3, -6.9, 1.9, .42, .95, HX('#4f7fb0')); B(-5.2, .68, -7.32, 1.9, .75, .26, HX('#5b8dc0')); for (const x of [-6.1, -4.3]) B(x, .48, -6.9, .22, .55, .95, HX('#5b8dc0'));
+    for (const [x, z, s] of [[-2.8, -9.8, 1.05], [2.8, -9.8, 1.05], [6, -6.4, 1], [-5.9, 7.2, 1.3], [5.9, 7.2, 1.3], [-4.7, 8.9, .9], [4.7, 8.9, .9]]) tanaman(x, z, s);
+    for (const s of [-1, 1]) { B(s * 4.6, .3, 7.1, 1.5, .4, .8, HX('#e0a24a')); B(s * 4.6, .6, 6.78, 1.5, .6, .22, HX('#ecb461')); }
+    for (const r of R) meja(r);
+  }
+  function meja(r) {
+    const x = r.dx, z = r.dz, ceo = !r.i, w = ceo ? 2.9 : 2.25, c = ceo ? HX('#7a4a26') : KAYU, B = (...a) => D(diam, 'kotak', ...a);
+    B(x, .84, z, w, .1, 1.02, c); B(x, .46, z + .42, w - .16, .66, .07, ceo ? HX('#69401f') : HX('#eef1f3')); for (const s of [-1, 1]) B(x + s * (w / 2 - .09), .42, z, .1, .8, .9, ceo ? HX('#69401f') : HX('#eef1f3'));
+    B(x, .6, z + .47, w - .5, .1, .02, r.w, .25);
+    const sx = r.sx, sz = r.sz - .12; B(sx, .5, sz, .78, .14, .72, HX('#3f6790')); B(sx, 1.02, sz - .36, .78, .95, .14, HX('#4b77a5')); D(diam, 'tabung', sx, .25, sz, .12, .46, .12, GELAP); D(diam, 'tabung', sx, .06, sz, .75, .07, .75, GELAP);
+    const mx = x + (ceo ? .95 : .62), y = 1.3, ry = -.2; B(mx, .93, z - .1, .42, .04, .28, GELAP); D(diam, 'tabung', mx, 1.02, z - .12, .08, .25, .08, GELAP); diam.add('kotak', trs(mx, y + .08, z - .08, -.12, ry, 0, 1.02, .68, .07), GELAP);
+    layar.add('bidang', mul(trs(mx, y + .08, z - .08, -.12, ry), trs(0, 0, .041, 0, 0, 0, .94, .6, 1)), U(r.i).slice(0, 3), U(r.i)[3]);
+    B(sx, .905, z + .02, .66, .035, .22, HX('#dfe5ea')); B(sx, .93, z + .02, .58, .012, .15, HX('#b5c2cc'));
+    const px = x - w / 2 + .28; // benda khas di meja
+    if (r.k === 'SIZER') for (let i = 0; i < 5; i++) D(diam, 'tabung', px + (i % 2) * .02, .92 + i * .05, z + .2, .26, .045, .26, EMAS);
+    else if (r.k === 'EARLY PUMP') { D(diam, 'tabung', px, .98, z + .2, .22, .2, .22, HX('#b5643a')); D(diam, 'bola', px - .08, 1.2, z + .2, .2, .07, .12, HIJAU, .1, 0, 0, -.5); D(diam, 'bola', px + .08, 1.23, z + .2, .2, .07, .12, HIJAU, .1, 0, 0, .5); D(diam, 'tabung', px, 1.13, z + .2, .03, .16, .03, DAUN); }
+    else if (r.k === 'EVALUATOR' || r.k === 'LOGGER') for (let i = 0; i < 6; i++) B(px, .91 + i * .035, z + .12, .36, .03, .46, i % 3 ? PUTIH : r.w, 0, 0, i * .09 - .2);
+    else if (ceo) { B(x - .95, .93, z + .28, .75, .1, .13, EMAS, .15); D(diam, 'tabung', x - 1.15, .98, z - .15, .17, .2, .17, PUTIH); }
+    else if (r.k === 'SCANNER' || r.k === 'BUY RADAR' || r.k === 'EXECUTOR') D(diam, 'tabung', px, .99, z + .22, .17, .2, .17, r.w);
+  }
+
+  // ---------- robot ----------
+  function robot(r, t) {
+    const s = !r.i ? 1.34 : 1.27, jalan = r.st === 'jalan', f = t * 8.5 + r.f, tidur = malam, L = gerak, w = r.w, ceo = !r.i;
+    const pesta1 = r.senang > 0, loncat = pesta1 ? Math.abs(sin(t * 7 + r.f)) * .22 * Math.min(1, r.senang) : 0;
+    const B = mul(trs(r.x, r.duduk * .02 + loncat + (jalan ? Math.abs(sin(f)) * .05 : 0), r.z, 0, r.yaw, jalan ? sin(f) * .045 : 0, s), trs(0, 0, 0, r.duduk * .07));
+    const a = (M, m, x, y, z, sx, sy, sz, c, e = 0, rx = 0, ry = 0, rz = 0) => L.add(m, mul(M, trs(x, y, z, rx, ry, rz, sx, sy, sz)), c, e);
+    const fase = (t + r.f * 2.1) % 13, khas = !tidur && r.st === 'duduk' && !r.baca && fase > 8, ketik = !tidur && r.st === 'duduk' && !khas && r.aktif && !r.baca, bawa = r.kertas;
+    // kaki
+    for (const q of [-1, 1]) { const th = jalan ? sin(f + (q > 0 ? PI : 0)) * .62 : -1.45 * r.duduk, K = mul(B, trs(q * .15, .5, 0, th)); a(K, 'kapsul', 0, -.2, 0, .18, .46, .18, GELAP); a(K, 'kotak', 0, -.42, .06, .21, .14, .33, ceo ? HX('#1a1a22') : w); }
+    // badan
+    a(B, 'bola', 0, .82, 0, .7, .8, .56, ceo ? HX('#1f2a44') : PUTIH); a(B, 'tabung', 0, .58, 0, .64, .09, .52, w);
+    if (ceo) { a(B, 'kotak', 0, .93, .25, .2, .34, .07, PUTIH, 0, -.12); a(B, 'kerucut', 0, .85, .3, .12, .34, .06, MERAH, .1, PI); }
+    else { a(B, 'kotak', 0, .86, .255, .34, .24, .07, GELAP, 0, -.1); const g = .35 + .65 * (tidur ? 0 : .5 + .5 * sin(t * 3 + r.f)); for (let i = 0; i < 4; i++) { const h = .05 + .11 * (tidur ? .2 : .5 + .5 * sin(t * 2.4 + i * 1.8 + r.f)); a(B, 'kotak', -.1 + i * .067, .78 + h / 2, .3, .042, h, .02, w, g); } }
+    a(B, 'tabung', 0, 1.2, 0, .2, .12, .2, GELAP);
+    // kepala
+    let hx = 0, hy = 0, hz = 0;
+    if (tidur) { hx = .38 + sin(t * 1.3 + r.f) * .03; hz = .1; }
+    else if (r.baca > 0) { hx = .28 + sin(t * 7) * .1; }
+    else if (ketik) { hx = .1 + sin(t * 2 + r.f) * .03; hy = sin(t * .8 + r.f) * .22; }
+    else if (khas) { if (r.k === 'SCANNER' || r.k === 'EARLY PUMP' || r.k === 'WHALE DETECTOR') hy = sin(t * 1.7) * .8; else if (r.k === 'VOLUME EXPLOSION') { hx = sin(t * 8) * .13; } else if (r.k === 'LOGGER') { hx = .35; hy = sin(t * 2) * .35; } else { hy = sin(t * 1.2 + r.f) * .45; hz = sin(t * 1.6) * .1; } }
+    else if (!jalan) { hy = sin(t * .6 + r.f) * .5; }
+    if (!tidur && !fokus && !jalan) hx -= .34;
+    const Hh = mul(B, trs(0, 1.23, 0, hx, hy, hz));
+    a(Hh, 'kepala', 0, .31, 0, .86, .74, .76, PUTIH); a(Hh, 'kepala', 0, .3, .16, .7, .5, .52, HX('#0c1826'));
+    for (const q of [-1, 1]) a(Hh, 'tabung', q * .42, .3, 0, .27, .12, .27, w, .12, 0, 0, PI / 2);
+    const kd = (t * .9 + r.f) % 4 < .13 || tidur ? .12 : 1, gb = pesta1 ? 1.25 : 1;
+    for (const q of [-1, 1]) a(Hh, 'bola', q * .155, .335, .395, .13 * gb, .17 * kd * gb, .06, CYAN, 1);
+    if (!tidur) for (let i = -2; i <= 2; i++) a(Hh, 'butir', i * .038, .175 + i * i * .0085 + (pesta1 ? -.01 : 0), .39, .042, .036, .04, CYAN, 1);
+    topi(r, Hh, a, t);
+    // lengan
+    const lengan = (q, sx, ex, sz = .16, alat) => { const A = mul(B, trs(q * .35, 1.02, .02, sx, 0, q * sz)); a(A, 'kapsul', 0, -.15, 0, .17, .4, .17, ceo ? HX('#1f2a44') : GELAP); const E = mul(A, trs(0, -.31, 0, ex)); a(E, 'kapsul', 0, -.14, 0, .18, .38, .18, ceo ? HX('#1f2a44') : PUTIH); a(E, 'butir', 0, -.34, 0, .18, .18, .18, w); if (alat) alat(mul(E, trs(0, -.38, 0))); };
+    if (pesta1) { const g = sin(t * 11 + r.f) * .25; lengan(-1, -2.75 + g, -.25, .3); lengan(1, -2.75 - g, -.25, .3); }
+    else if (bawa || r.baca > 0) { lengan(-1, -.75, -.85, -.12); lengan(1, -.75, -.85, -.12); a(B, 'kotak', 0, .95, .62, .42, .03, .54, PUTIH, .15, r.baca ? .9 : .5); a(B, 'kotak', 0, .99, .6, .3, .02, .07, w, .2, r.baca ? .9 : .5); }
+    else if (tidur) { lengan(-1, -.55, -.9); lengan(1, -.55, -.9); }
+    else if (jalan) { lengan(-1, sin(f + PI) * .6, -.35); lengan(1, sin(f) * .6, -.35); }
+    else if (khas) {
+      const teropong = (M) => { a(M, 'tabung', 0, -.12, 0, .13, .42, .13, w); a(M, 'tabung', 0, -.36, 0, .18, .12, .18, GELAP); };
+      const lup = (M) => { a(M, 'tabung', 0, -.1, 0, .05, .26, .05, KAYU2); a(M, 'cincin', 0, -.36, 0, .36, .5, .36, GELAP, 0, PI / 2); a(M, 'bola', 0, -.36, 0, .28, .28, .05, CYAN, .5); };
+      if (r.k === 'WHALE DETECTOR' || r.k === 'EARLY PUMP') { lengan(1, -1.75, -.35, -.35, teropong); lengan(-1, -1.4, -.7, -.3); }
+      else if (r.k === 'SCANNER' || r.k === 'LOGGER') { lengan(1, -1.25 + sin(t * 2) * .15, -.5, -.1, lup); lengan(-1, -.7, -.7); }
+      else if (r.k === 'RUG CHECK') { lengan(1, -1.1, -.4, .1, (M) => { a(M, 'bola', 0, -.05, .1, .55, .66, .13, w, .05); a(M, 'bola', 0, -.05, .16, .32, .4, .1, PUTIH); }); lengan(-1, -.4, -1.2, .3); }
+      else if (r.k === 'VOLUME EXPLOSION' || r.k === 'BUY RADAR') { const g = sin(t * 4); lengan(1, -2 + g * .35, -.3, .1); lengan(-1, -2 - g * .35, -.3, .1); }
+      else if (r.k === 'AI PREDICTION') { const g = sin(t * 2.5) * .2; lengan(1, -1.15 + g, -.5, -.05); lengan(-1, -1.15 - g, -.5, -.05); }
+      else { lengan(1, -1.35, -1.25 + sin(t * 1.5) * .25, -.05, (M) => a(M, 'tabung', 0, -.06, .05, .16, .2, .16, w)); lengan(-1, -.6, -.75); }
+    }
+    else if (ketik) { const g = t * (r.k === 'EXECUTOR' ? 17 : 11) + r.f; lengan(-1, -.72 + sin(g) * .07, -.72 - sin(g) * .16, -.08); lengan(1, -.72 + sin(g + 2) * .07, -.72 - sin(g + 2) * .16, -.08); }
+    else { lengan(-1, -.6, -.75); lengan(1, -.6, -.75); }
+  }
+  function topi(r, M, a, t) {
+    const w = r.w;
+    switch (r.k) {
+      case 'CEO': a(M, 'cincin', 0, .67, 0, .5, .9, .5, EMAS, .12); for (let i = 0; i < 6; i++) { const g = i / 6 * 2 * PI; a(M, 'kerucut', cos(g) * .22, .78, sin(g) * .22, .11, .2, .11, EMAS, .12); } break;
+      case 'SCANNER': { const R2 = mul(M, trs(0, .78, 0, 0, t * 2.2)); a(M, 'tabung', 0, .72, 0, .05, .2, .05, GELAP); L3x(a, R2, w); break; }
+      case 'WHALE DETECTOR': a(M, 'tabung', 0, .68, 0, .64, .14, .64, PUTIH); a(M, 'tabung', 0, .62, 0, .68, .07, .68, HX('#12365e')); a(M, 'bola', 0, .61, .32, .5, .05, .3, HX('#12365e')); a(M, 'bola', 0, .7, .31, .12, .12, .05, EMAS, .2); break;
+      case 'BUY RADAR': for (const q of [-1, 1]) a(M, 'cincin', q * .16, .335, .42, .3, .4, .3, w, .1, PI / 2); a(M, 'kotak', 0, .35, .44, .08, .03, .03, w); break;
+      case 'VOLUME EXPLOSION': a(M, 'cincin', 0, .36, 0, .98, .9, .86, GELAP, 0, PI / 2); for (const q of [-1, 1]) a(M, 'tabung', q * .47, .3, 0, .36, .14, .36, w, .1, 0, 0, PI / 2); break;
+      case 'MARKET REGIME': { const n = data && data.cycle && data.cycle.regime ? data.cycle.regime.name : ''; const y = .95 + sin(t * 1.6) * .05; if (n !== 'TURUN') a(M, 'bola', .12, y + .07, -.05, .3, .3, .3, EMAS, .9); const c = n === 'TURUN' ? HX('#7c8ea0') : PUTIH; a(M, 'bola', 0, y, .05, .34, .24, .26, c, .15); a(M, 'bola', -.17, y - .03, .05, .24, .18, .22, c, .15); a(M, 'bola', .17, y - .03, .07, .24, .18, .22, c, .15); break; }
+      case 'EARLY PUMP': a(M, 'tabung', 0, .6, 0, 1, .045, .95, HX('#c9a062')); a(M, 'bola', 0, .62, 0, .62, .42, .6, HX('#d9b377')); a(M, 'tabung', 0, .645, 0, .63, .07, .61, w); break;
+      case 'PRE-PUMP BUYER': { const y = .86 + sin(t * 2.6) * .06; a(M, 'kapsul', 0, y, 0, .17, .38, .17, PUTIH); a(M, 'kerucut', 0, y + .2, 0, .15, .16, .15, MERAH); for (let i = 0; i < 3; i++) { const g = i * 2.1; a(M, 'kotak', cos(g) * .1, y - .12, sin(g) * .1, .1, .12, .03, w, 0, 0, -g); } if (!malam) a(M, 'kerucut', 0, y - .27, 0, .11, .16 + .07 * sin(t * 30), .11, HX('#ffb02e'), 1, PI); break; }
+      case 'AI PREDICTION': a(M, 'tabung', 0, .6, 0, .9, .04, .86, HX('#4a2a8a')); a(M, 'kerucut', 0, .9, -.03, .56, .62, .54, HX('#5d36ad'), 0, -.12); a(M, 'bola', .02, .82, .2, .11, .11, .04, EMAS, .9); break;
+      case 'RUG CHECK': a(M, 'bola', 0, .47, -.03, .94, .7, .88, w); a(M, 'bola', 0, .3, .17, .72, .52, .56, HX('#0c1826')); a(M, 'kotak', 0, .82, -.03, .1, .12, .62, PUTIH); break;
+      case 'SIZER': a(M, 'tabung', 0, .63, 0, .8, .05, .76, HX('#1b1b22')); a(M, 'tabung', 0, .83, 0, .5, .4, .48, HX('#1b1b22')); a(M, 'tabung', 0, .69, 0, .52, .09, .5, w); break;
+      case 'EXECUTOR': a(M, 'cincin', 0, .56, 0, .86, .9, .8, w, .1); a(M, 'bola', 0, .55, .34, .62, .05, .42, HX('#39d774'), .35, .12); break;
+      case 'EXIT MANAGER': a(M, 'bola', 0, .52, -.02, .84, .46, .78, w); a(M, 'bola', 0, .55, .34, .5, .06, .4, w); break;
+      case 'LOGGER': a(M, 'tabung', 0, .6, 0, 1, .045, .94, HX('#5e4630')); a(M, 'tabung', 0, .75, 0, .58, .3, .54, HX('#6f5439')); a(M, 'tabung', 0, .655, 0, .6, .08, .56, HX('#2a1f15')); break;
+      case 'EVALUATOR': a(M, 'bola', .05, .63, 0, .8, .24, .74, w, 0, 0, 0, -.14); a(M, 'bola', .08, .76, 0, .08, .08, .08, w); break;
+    }
+  }
+  const L3x = (a, M, w) => { a(M, 'kerucut', 0, .1, .05, .38, .16, .38, w, .15, -PI / 2 - .5); a(M, 'bola', 0, .16, .18, .09, .09, .09, MERAH, 1); };
+  function hiasan(t) { // benda bergerak di meja & ruangan
+    const G = (...a) => D(gerak, ...a), m = malam;
+    let r = cari('WHALE DETECTOR'), x = r.dx - .82, z = r.dz + .22, y = 1.06 + (m ? 0 : sin(t * 2) * .05); G('bola', x, y, z, .42, .24, .24, r.w); G('bola', x + .02, y - .04, z + .03, .36, .16, .2, PUTIH); G('bola', x - .25, y + .06, z, .1, .05, .26, r.w, 0, 0, 0, .6); if (!m && t % 3 < 1.2) for (let i = 0; i < 3; i++) G('bola', x + .08 + (i - 1) * .05, y + .18 + (t % 3) * .12, z, .05, .08, .05, CYAN, .8);
+    r = cari('AI PREDICTION'); x = r.dx - .82; z = r.dz + .2; const g = m ? .1 : .55 + .35 * sin(t * 2.4); G('tabung', x, .93, z, .26, .1, .26, GELAP); G('bola', x, 1.14, z, .36, .36, .36, HX('#b58cff'), g);
+    r = cari('VOLUME EXPLOSION'); for (let i = 0; i < 4; i++) { const h = .1 + .32 * (m ? .2 : Math.abs(sin(t * 1.6 + i * 1.1))); G('kotak', r.dx - .98 + i * .13, .89 + h / 2, r.dz + .25, .1, h, .1, i % 2 ? r.w : HIJAU, .3); }
+    r = cari('EXIT MANAGER'); x = r.dx - .85; z = r.dz + .22; G('kotak', x, 1.13, z, .2, .48, .16, GELAP); const lampu = data && data.open && data.open.length ? 1 : 0; [MERAH, EMAS, HIJAU].forEach((c, i) => G('bola', x, 1.28 - i * .145, z + .08, .12, .12, .06, c, !m && i === (lampu ? 1 : 2) ? 1 : .05));
+    r = cari('PRE-PUMP BUYER'); x = r.dx - .85; z = r.dz + .22; for (let i = 0; i < 3; i++) { const p = m ? 0 : (t * .6 + i / 3) % 1; G('kerucut', x, .98 + p * .5, z, .2 * (1 - p * .5), .13, .2 * (1 - p * .5), HIJAU, .9 * (1 - p)); }
+    r = cari('MARKET REGIME'); G('bola', r.dx - .85, 1.1, r.dz + .22, .34, .34, .34, HX('#2c8fd6'), .1); G('cincin', r.dx - .85, 1.1, r.dz + .22, .46, .4, .46, EMAS, .1, .4, t * .8); 
+    r = cari('RUG CHECK'); G('kotak', r.dx - .85, 1.06, r.dz + .2, .4, .34, .3, ABU); G('cincin', r.dx - .85, 1.06, r.dz + .36, .24, .5, .24, GELAP, 0, PI / 2);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 5; j++) G('butir', 3.95 + i * .85 + (j % 3) * .1, .35 + j * .32, -8.4, .06, .06, .04, m ? MERAH : HIJAU, m ? .4 : sin(t * 5 + i * 3 + j * 2) > 0 ? 1 : .1);
+    for (const p of terbang) { const k = p.u, a = p.dari, b = p.ke, e = k * k * (3 - 2 * k); G('kotak', a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e + sin(k * PI) * .55, a[2] + (b[2] - a[2]) * e, .42, .03, .54, PUTIH, .3, k * 6.28, k * 2); }
+    for (const c of koin) c.j ? G('kotak', c.x, c.y, c.z, .13, .02, .09, c.c, .5, c.r, c.r * 1.3) : G('tabung', c.x, c.y, c.z, .24, .05, .24, EMAS, .3, c.r, 0, c.r * .7);
+    if (pesta && pesta.beli) { const q = pesta.r, k = pesta.u, yy = 1.6 + Math.pow(k, 2.2) * 1.4; const px = q.dx - .85; if (k < 2.2) { G('kapsul', px, yy, q.dz, .34, .8, .34, PUTIH); G('kerucut', px, yy + .46, q.dz, .3, .36, .3, MERAH); for (let i = 0; i < 3; i++) G('kotak', px + cos(i * 2.1) * .2, yy - .28, q.dz + sin(i * 2.1) * .2, .2, .24, .05, HIJAU, .2, 0, -i * 2.1); G('kerucut', px, yy - .62, q.dz, .24, .5 + .15 * sin(t * 40), .24, HX('#ffb02e'), 1, PI); } }
+  }
+
+  // ---------- layar monitor: nama, harga, % 24 jam asli; bentuk lilin hanya hiasan ----------
+  let c2, x2, tex, acak = Array.from({ length: 15 }, (_, i) => Array.from({ length: 40 }, (_, j) => sin(j * .55 + i * 2) * .25 + sin(j * 1.7 + i) * .16 + ((j * 37 + i * 91) % 23) / 60));
+  function gambarLayar(t) {
+    const wt = (data && data.cycle && data.cycle.watch) || [];
+    x2.textBaseline = 'alphabetic';
+    for (let i = 0; i < 15; i++) {
+      const X = (i % 4) * 256, Y = Math.floor(i / 4) * 160, q = wt.length ? wt[i % wt.length] : null, g = (n) => acak[i][((n % 40) + 40) % 40];
+      x2.save(); x2.beginPath(); x2.rect(X, Y, 256, 160); x2.clip(); x2.fillStyle = malam ? '#050a12' : '#081a2b'; x2.fillRect(X, Y, 256, 160);
+      if (!malam) {
+        x2.strokeStyle = '#17344d'; x2.lineWidth = 2; for (let k = 1; k < 4; k++) { x2.beginPath(); x2.moveTo(X, Y + 40 * k); x2.lineTo(X + 256, Y + 40 * k); x2.stroke(); }
+        const g0 = t * .8, n0 = Math.floor(g0); for (let k = 0; k < 15; k++) { const a = g(n0 + k), b = g(n0 + k + 1), px = X + (k - (g0 - n0)) * 19, y = (v) => Y + 118 - v * 62, up = b >= a; x2.fillStyle = up ? '#2fe36b' : '#ff4d5e'; x2.fillRect(px + 8, Math.min(y(a), y(b)) - 9, 3, Math.abs(y(a) - y(b)) + 18); x2.fillRect(px + 3, Math.min(y(a), y(b)), 13, Math.max(5, Math.abs(y(a) - y(b)))); }
+        if (q) { x2.fillStyle = '#081a2bd0'; x2.fillRect(X, Y, 256, 44); x2.fillStyle = '#fff'; x2.font = '800 30px sans-serif'; x2.textAlign = 'left'; x2.fillText(String(q.pair).replace('_idr', '').toUpperCase(), X + 10, Y + 33); x2.textAlign = 'right'; x2.fillStyle = q.chg24 >= 0 ? '#5dffa5' : '#ff8a96'; x2.fillText((q.chg24 >= 0 ? '+' : '') + (q.chg24 * 100).toFixed(1) + '%', X + 246, Y + 33); }
+      }
+      x2.restore();
+    }
+    x2.fillStyle = '#06131f'; x2.fillRect(0, 640, 1024, 384); x2.textAlign = 'left';
+    if (data) {
+      const e = data.equity_curve.map((v) => v.equity).concat(data.equity).slice(-120), lo = Math.min(...e), hi = Math.max(...e), p = data.equity / data.start_equity - 1, col = p >= 0 ? '#2fe36b' : '#ff4d5e';
+      x2.fillStyle = '#9fc3dc'; x2.font = '700 40px sans-serif'; x2.fillText('SALDO VIRTUAL', 36, 702); x2.fillStyle = '#fff'; x2.font = '800 78px sans-serif'; x2.fillText('Rp' + Math.round(data.equity).toLocaleString('id-ID'), 36, 782); x2.textAlign = 'right'; x2.fillStyle = col; x2.fillText((p >= 0 ? '+' : '') + (p * 100).toFixed(2) + '%', 990, 782);
+      x2.strokeStyle = col; x2.lineWidth = 7; x2.lineJoin = 'round'; x2.beginPath(); e.forEach((v, i) => x2.lineTo(36 + i / Math.max(1, e.length - 1) * 952, hi > lo ? 990 - (v - lo) / (hi - lo) * 165 : 900)); x2.stroke();
+    }
+    gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c2); gl.generateMipmap(gl.TEXTURE_2D);
+  }
+
+  // ---------- perilaku ----------
+  const depan = (r) => r.i ? [r.dx - .3, r.dz + 1.05] : [0, -6.75];
+  function jalur(r, ke, pulang) {
+    const naik = (ke.i ? ke.dz : -9) < r.dz, l = naik !== !!pulang ? .36 : -.36, c0 = r.sz - .82, d = depan(ke), c1 = ke.i ? ke.dz + 1.75 : -4.6, p = [[r.sx, r.sz], [r.sx, c0], [l, c0], [l, c1]];
+    if (ke.i) p.push([d[0], c1]); else p.push([0, -5.4]);
+    p.push(d); return pulang ? p.reverse() : p;
+  }
+  function kirim(a, b, teks, contoh) {
+    if (!a || !b || a === b || a.st !== 'duduk' || a.senang > 0 || b.st !== 'duduk') return false;
+    Object.assign(a, { st: 'jalan', ke: b, p: jalur(a, b), n: 1, kertas: true, pesan: (contoh ? 'CONTOH · ' : '') + teks, pulang: false }); return true;
+  }
+  function langkah(r, dt) {
+    r.baca = Math.max(0, r.baca - dt); r.senang = Math.max(0, r.senang - dt);
+    if (r.st === 'jalan') {
+      r.duduk = Math.max(0, r.duduk - dt * 4);
+      const q = r.p[r.n]; let dx = q[0] - r.x, dz = q[1] - r.z; const j = Math.hypot(dx, dz), v = 2.5 * dt;
+      if (j <= v) { r.x = q[0]; r.z = q[1]; r.n++; } else { r.x += dx / j * v; r.z += dz / j * v; let d = Math.atan2(dx, dz) - r.yaw; d = Math.atan2(sin(d), cos(d)); r.yaw += d * Math.min(1, dt * 10); }
+      if (r.n >= r.p.length) { if (r.pulang) { r.st = 'duduk'; r.yaw = r.syaw; r.pesan = ''; } else { r.st = 'serah'; r.w0 = 0; } }
+    } else if (r.st === 'serah') {
+      r.w0 += dt; let d = PI - r.yaw; d = Math.atan2(sin(d), cos(d)); r.yaw += d * Math.min(1, dt * 10);
+      if (r.w0 > .5 && r.kertas) { r.kertas = false; terbang.push({ u: 0, dari: [r.x, 1.15, r.z - .5], ke: [r.ke.x, 1.2, r.ke.z + .6], r: r.ke }); }
+      if (r.w0 > 1.9) { r.st = 'jalan'; r.p = jalur(r, r.ke, true); r.n = 1; r.pulang = true; r.pesan = ''; }
+    } else r.duduk = Math.min(1, r.duduk + dt * 4);
+  }
+  const TEKS = (l) => { const k = l.pair && l.pair !== '-' ? sym(l.pair) : ''; return { FLAG: k + ' mulai ramai', PASS: k + ' lolos cek risiko', BLOCK: k + ' ditolak', SIZE: 'Modal ' + k + ' siap', EXIT: k + ' sudah dijual', TAKE: k + ' dijual sebagian', WHALE: 'Ada paus di ' + k, HOT: k + ' sedang diborong', RAMAI: k + ' ramai pembeli', EARLY: k + ' berpotensi pump', BOOM: 'Volume ' + k + ' meledak', NAIK: k + ' sedang naik', REPORT: 'Rapor harian selesai', SET: 'Cuaca pasar berubah', VOTE: 'Dewan setuju beli ' + k }[l.action]; };
+  const RUTE = { FLAG: ['SCANNER', 'RUG CHECK'], PASS: ['RUG CHECK', 'CEO'], BLOCK: ['RUG CHECK', 'CEO'], SIZE: ['SIZER', 'EXECUTOR'], EXIT: ['EXIT MANAGER', 'CEO'], TAKE: ['EXIT MANAGER', 'CEO'], WHALE: ['WHALE DETECTOR', 'BUY RADAR'], HOT: ['BUY RADAR', 'CEO'], RAMAI: ['BUY RADAR', 'CEO'], EARLY: ['EARLY PUMP', 'PRE-PUMP BUYER'], BOOM: ['VOLUME EXPLOSION', 'RUG CHECK'], NAIK: ['SCANNER', 'BUY RADAR'], REPORT: ['EVALUATOR', 'CEO'], SET: ['MARKET REGIME', 'CEO'], VOTE: ['LOGGER', 'EXECUTOR'] };
+  const RUTIN = [['EVALUATOR', 'CEO'], ['VOLUME EXPLOSION', 'BUY RADAR'], ['LOGGER', 'EVALUATOR'], ['SCANNER', 'PRE-PUMP BUYER'], ['MARKET REGIME', 'CEO'], ['WHALE DETECTOR', 'RUG CHECK'], ['AI PREDICTION', 'EXECUTOR'], ['SIZER', 'CEO'], ['BUY RADAR', 'AI PREDICTION'], ['EXIT MANAGER', 'LOGGER'], ['PRE-PUMP BUYER', 'CEO'], ['EARLY PUMP', 'SCANNER']];
+  function kejadian(l, contoh) {
+    if (l.action === 'ENTER' || l.action === 'ADD') antre.unshift({ beli: true, l, contoh });
+    else if (RUTE[l.action]) antre.push({ a: RUTE[l.action][0], b: RUTE[l.action][1], teks: TEKS(l) + (contoh ? '' : ' · ' + tm(l.ts)), contoh });
+  }
+  function rayakan(o) {
+    const r = cari(o.l.agent === 'PRE-PUMP BUYER' ? 'PRE-PUMP BUYER' : 'EXECUTOR'); pesta = { u: 0, beli: true, r, teks: o }; fokus = null;
+    for (const q of R) if (q.st === 'duduk') q.senang = q === r ? 6.5 : !q.i ? 5.5 : 3.6 + (q.i % 4) * .4;
+    for (let i = 0; i < 90; i++) { const a = i * 2.4, v = 1 + (i % 9) * .35; koin.push({ x: r.dx, y: 1.4, z: r.dz, vx: cos(a) * v, vy: 5 + (i % 7) * .6, vz: sin(a) * v, r: i, j: i % 3 > 0, c: [HIJAU, CYAN, MERAH, EMAS, r.w][i % 5], d: (i % 6) * .25 }); }
+    const b = $('k3Beli'); b.innerHTML = '<b>🚀 ' + (o.contoh ? 'CONTOH BUY' : 'BUY ' + esc(sym(o.l.pair))) + '</b><span>' + esc(o.contoh ? 'Hanya contoh animasi, bukan transaksi' : tm(o.l.ts) + ' · ' + String(o.l.reason).slice(0, 90)) + '</span>'; b.classList.add('on');
+  }
+  function urus(dt) {
+    for (const r of R) langkah(r, dt);
+    terbang = terbang.filter((p) => { p.u += dt * 1.5; if (p.u < 1) return true; p.r.baca = 2.6; return false; });
+    koin = koin.filter((c) => { if ((c.d -= dt) > 0) return true; c.vy -= 9.5 * dt; c.x += c.vx * dt; c.y += c.vy * dt; c.z += c.vz * dt; c.r += dt * 6; return c.y > 0; });
+    if (pesta && (pesta.u += dt) > 6.5) { pesta = null; $('k3Beli').classList.remove('on'); }
+    if (malam) return;
+    jeda -= dt;
+    if (jeda > 0 || pesta) return;
+    const jalan = R.filter((r) => r.st !== 'duduk').length;
+    if (antre.length) { const o = antre[0]; if (o.beli) { antre.shift(); rayakan(o); jeda = 4; return; } if (jalan < 4) { if (kirim(cari(o.a), cari(o.b), o.teks, o.contoh)) antre.shift(); else if ((o.c = (o.c || 0) + 1) > 12) antre.shift(); else antre.push(antre.shift()); } jeda = 1.4; return; }
+    if (jalan < 2 && !tenang) { const [a, b] = RUTIN[rutin++ % RUTIN.length]; kirim(cari(a), cari(b), 'Laporan rutin ' + cari(a).papan); }
+    jeda = 3;
+  }
+
+  // ---------- kamera & gambar ----------
+  function kamera(dt) {
+    const f = fokus, k = Math.min(1, dt * 4), asp = W / H, fov = .48, tn = Math.tan(fov / 2);
+    const jauh = Math.max(7.2 / (tn * asp), 8.4 / tn) + 2;
+    const g = f ? { x: f.x + .15, y: 1.3, z: f.z + .3, d: 10.5 / Math.min(1, asp * 1.25) } : { x: kam.mx, y: .4, z: -.15 + kam.mz, d: jauh / kam.zum };
+    kam.d = kam.d ? kam.d + (g.d - kam.d) * k : g.d; kam.tx += (g.x - kam.tx) * k; kam.ty += (g.y - kam.ty) * k; kam.tz += (g.z - kam.tz) * k;
+    const p = f ? .64 : kam.pitch; kam.p = (kam.p ?? p) + (p - (kam.p ?? p)) * k;
+    eye[0] = kam.tx + sin(kam.yaw) * cos(kam.p) * kam.d; eye[1] = kam.ty + sin(kam.p) * kam.d; eye[2] = kam.tz + cos(kam.yaw) * cos(kam.p) * kam.d;
+    const n = Math.max(1, kam.d - 20), z = kam.d + 24, pr = new Float32Array([1 / (tn * asp), 0, 0, 0, 0, 1 / tn, 0, 0, 0, 0, (z + n) / (n - z), -1, 0, 0, 2 * z * n / (n - z), 0]);
+    VP.set(mul(pr, look(eye, [kam.tx, kam.ty, kam.tz])));
+  }
+  const proj = (x, y, z) => { const w = VP[3] * x + VP[7] * y + VP[11] * z + VP[15]; return [(VP[0] * x + VP[4] * y + VP[8] * z + VP[12]) / w * .5 * W + W / 2, H / 2 - (VP[1] * x + VP[5] * y + VP[9] * z + VP[13]) / w * .5 * H]; };
+  let fb, dt2, lvp, terang = 1, tl = 0, lalu = 0, hit = 0, rata = 33, mutu = 1.8;
+  const tenang = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function bingkai(now) {
+    requestAnimationFrame(bingkai);
+    if (document.hidden || !tampak || !box.offsetParent && !fs) { lalu = now; return; }
+    if (now - lalu < 30) return;
+    const sela = now - lalu, dt = Math.min(.06, sela / 1000); lalu = now;
+    if (sela < 400 && ++hit > 0) { rata += (sela - rata) * .05; if (hit > 60 && rata > 55 && mutu > .9) { mutu = mutu > 1.3 ? 1.2 : .9; hit = -20; rata = 33; W = 0; } }
+    gambar(dt);
+  }
+  function gambar(dt) {
+    T += dt;
+    const w = L3.clientWidth, h = L3.clientHeight, pr = Math.min(mutu, devicePixelRatio || 1);
+    if (w !== W || h !== H) { W = w; H = h; cv.width = Math.round(w * pr); cv.height = Math.round(h * pr); kam.d = 0; }
+    const m = demo > 0 ? false : (data ? data._malam : false); if (demo > 0 && (demo -= dt) <= 0) { antre = []; status(); }
+    if (m !== malam) { malam = m; tl = 0; if (m) for (const r of R) { if (r.st !== 'duduk') Object.assign(r, { st: 'duduk', x: r.sx, z: r.sz, yaw: r.syaw, kertas: false, pesan: '' }); } }
+    terang += ((malam ? .16 : 1) - terang) * Math.min(1, dt * 3);
+    urus(dt); kamera(dt);
+    if ((tl -= dt) <= 0) { gambarLayar(T); tl = malam ? 5 : .3; }
+    gerak.nol(); for (const r of R) robot(r, T); hiasan(T); gerak.kirim();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(0, 0, 2048, 2048); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(PS.p); gl.uniformMatrix4fv(PS.vp, false, lvp); gl.uniformMatrix4fv(PS.lvp, false, lvp); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2, 3); diam.gambar(); gerak.gambar(); gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height); gl.clearColor(.027, .043, .1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(P.p); gl.uniformMatrix4fv(P.vp, false, VP); gl.uniformMatrix4fv(P.lvp, false, lvp); gl.uniform3fv(P.mata, eye); gl.uniform1f(P.terang, terang); gl.uniform1i(P.sh, 0); gl.uniform1i(P.tx, 1);
+    const g = pesta ? Math.min(1, pesta.u * 2, (6.5 - pesta.u)) * (.6 + .4 * sin(T * 9)) : 0; gl.uniform4f(P.pesta, pesta ? pesta.r.dx : 0, 1.2, pesta ? pesta.r.dz : 0, Math.max(0, g));
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, dt2); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1f(P.mode, 0); diam.gambar(); gerak.gambar(); gl.uniform1f(P.mode, 2); layar.gambar();
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.uniform1f(P.mode, 1); kaca.gambar(); gl.depthMask(true); gl.disable(gl.BLEND);
+    const isi = [];
+    for (const r of R) {
+      const a = proj(r.dx, .3, r.dz + .56), e = tags[r.i]; e.t.style.transform = 'translate(' + a[0].toFixed(1) + 'px,' + a[1].toFixed(1) + 'px) translate(-50%,-50%)';
+      const q = r.pesan && r.st !== 'duduk'; e.b.style.opacity = q ? 1 : 0;
+      if (q) { if (e.b.textContent !== r.pesan) e.b.textContent = r.pesan; const c = proj(r.x, 2.75, r.z), bw = e.b.offsetWidth / 2 + 4, bh = e.b.offsetHeight + 4, X = Math.max(bw, Math.min(W - bw, c[0])); let Y = Math.max(bh, c[1]); for (const o of isi) if (Math.abs(o[0] - X) < o[2] + bw && Math.abs(o[1] - Y) < bh) Y = o[1] + (Y > o[1] ? bh : -bh); isi.push([X, Y, bw]); e.b.style.transform = 'translate(' + X.toFixed(1) + 'px,' + Y.toFixed(1) + 'px) translate(-50%,-100%)'; }
+    }
+  }
+  function status() {
+    if (!data) return; const i = $('k3Info'), f = fokus;
+    if (f) { i.innerHTML = '<b>' + f.emoji + ' ' + esc(f.nama) + '<em style="background:' + (malam || !f.aktif ? '#5b6c7d' : '#0b7a4b') + '">' + esc(malam ? 'ISTIRAHAT' : f.cap) + '</em></b><span>' + esc(f.tugas) + '</span><p>' + esc(f.kata) + '</p>'; return; }
+    const c = data.cycle, n = R.filter((r) => r.aktif).length;
+    i.innerHTML = demo > 0 ? '<b>🎬 Mode contoh</b><p>Semua kejadian ini hanya contoh animasi, bukan transaksi.</p>' : data._malam ? '<b>🌙 ' + (data._telat ? 'Bot belum melapor' : 'Bot dijeda') + '</b><p>' + (data._telat && c ? 'Laporan terakhir ' + tglS(c.ts) + '. ' : '') + 'Semua karyawan istirahat.</p>' : '<b>🏢 ' + n + ' sibuk · ' + (15 - n) + ' siaga</b><p>Ketuk karyawan untuk melihat pekerjaannya. Geser untuk memutar, cubit untuk memperbesar.</p>';
+  }
+  function update(s) {
+    if (!siap) return; const c = s.cycle; data = s; s._telat = !c || Date.now() - c.ts > 16 * 6e4; s._malam = s._telat || !s.running;
+    for (const r of R) {
+      const a = AG.find((x) => x[0] === r.k);
+      if (a) { r.kata = a[3]; r.cap = a[4] === 'IDLE' ? 'SIAGA' : a[4]; r.aktif = a[4] !== 'IDLE'; }
+      else { const d = ((c && c.dewan) || [])[0]; r.kata = 'Saldo virtual ' + idr(s.equity) + ' · ' + (d ? 'Dewan AI ' + (d.ok ? 'setuju beli ' : 'menolak ') + sym(d.pair) + ' (suara ' + d.total + ')' : 'menunggu usulan dari tim'); r.cap = d ? 'RAPAT' : 'MEMIMPIN'; r.aktif = true; }
+    }
+    const L = s.log.slice().reverse(), baru = lastId == null ? L.filter((l) => Date.now() - l.ts < 30 * 6e4).slice(-8) : L.filter((l) => l.id > lastId);
+    if (L.length) lastId = L[L.length - 1].id;
+    if (!s._malam) for (const l of baru.slice(-12)) kejadian(l);
+    tl = 0; status();
+  }
+  function contoh() {
+    demo = 45; antre = []; fokus = null; jeda = .8; const l = (agent, action) => ({ agent, action, pair: 'KOIN_idr', reason: '', ts: Date.now() });
+    for (const x of [l('EARLY PUMP', 'EARLY'), l('SCANNER', 'FLAG'), l('RUG CHECK', 'PASS'), l('SIZER', 'SIZE')]) kejadian(x, true);
+    antre.push({ beli: true, l: l('EXECUTOR', 'ENTER'), contoh: true }, { a: 'EVALUATOR', b: 'CEO', teks: 'Laporan pembelian', contoh: true }); status();
+  }
+  function sentuh() {
+    const p = new Map(); let j0 = 0, gs = 0, x0 = 0, y0 = 0;
+    const jarak = () => { const [a, b] = [...p.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+    cv.onpointerdown = (e) => { p.set(e.pointerId, [e.clientX, e.clientY]); if (p.size === 1) { gs = 0; x0 = e.clientX; y0 = e.clientY; } else if (p.size === 2) { j0 = jarak(); gs = 99; } };
+    cv.onpointermove = (e) => { const q = p.get(e.pointerId); if (!q) return; const dx = e.clientX - q[0], dy = e.clientY - q[1]; gs = Math.max(gs, Math.hypot(e.clientX - x0, e.clientY - y0)); p.set(e.pointerId, [e.clientX, e.clientY]);
+      if (p.size === 2) { const j = jarak(); kam.zum = Math.max(.8, Math.min(3, kam.zum * j / j0)); j0 = j; }
+      else if (gs > 6) { cv.setPointerCapture(e.pointerId); kam.yaw = Math.max(-.75, Math.min(.75, kam.yaw - dx * .006)); if (fs) kam.pitch = Math.max(.45, Math.min(1.25, kam.pitch + dy * .005)); } };
+    const lepas = (e) => { if (!p.delete(e.pointerId) || e.type === 'pointercancel' || gs > 6) return; const b = cv.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top; let m = null, d = 34; for (const r of R) { const c = proj(r.x, 1.7, r.z), k = Math.hypot(c[0] - x, c[1] - y); if (k < Math.max(d, fokus ? 60 : 0)) { d = k; m = r; } } fokus = m === fokus ? null : m; status(); };
+    cv.onpointerup = lepas; cv.onpointercancel = lepas;
+    cv.onwheel = (e) => { if (!fs) return; e.preventDefault(); kam.zum = Math.max(.8, Math.min(3, kam.zum * (1 - e.deltaY * .001))); };
+  }
+  function mulai() {
+    box = $('k3'); cv = $('k3c'); L3 = $('k3v');
+    try {
+      gl = cv.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'low-power' }); if (!gl) throw new Error('WebGL2 tidak ada');
+      P = prog(VS, FS); PS = prog(VS, '#version 300 es\\nprecision mediump float; void main(){}');
+      for (const [n, [v, ix]] of Object.entries({ bola: bola(12, 20), kepala: bola(40, 56), butir: bola(6, 10), kapsul: kapsul(), tabung: tabung(.5), kerucut: tabung(.01), cincin: cincin(), kotak: kotak(), bidang: bidang() })) { const a = gl.createBuffer(), b = gl.createBuffer(); gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, a); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(ix), gl.STATIC_DRAW); MESH[n] = { v: a, i: b, n: ix.length }; }
+      perabot(); diam.kirim(); kaca.kirim(); layar.kirim();
+      dt2 = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, dt2); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 2048, 2048); for (const [k, v] of [[gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dt2, 0); gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE); if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('bayangan gagal');
+      const q = norm([-.5, 1, .55]), o = new Float32Array([1 / 13, 0, 0, 0, 0, 1 / 13, 0, 0, 0, 0, -1 / 22, 0, 0, 0, -1, 1]); lvp = mul(o, look(q.map((x) => x * 22), [0, 0, 0]));
+      c2 = document.createElement('canvas'); c2.width = c2.height = 1024; x2 = c2.getContext('2d'); tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    } catch (e) { console.warn('Kantor 3D:', e.message); return; }
+    for (const r of R) { const t = document.createElement('div'), b = document.createElement('div'); t.className = 'k3t'; t.textContent = r.emoji + ' ' + r.papan; b.className = 'k3b'; $('k3l').append(t, b); tags.push({ t, b }); }
+    box.hidden = false; $('kantor').hidden = true; $('kInfo').parentNode.hidden = true; siap = true; sentuh();
+    cv.addEventListener('webglcontextlost', () => { siap = false; box.hidden = true; $('kantor').hidden = false; $('kInfo').parentNode.hidden = false; layarPenuh(false); });
+    new IntersectionObserver((e) => { tampak = e[0].isIntersecting; }).observe(box);
+    $('k3Demo').onclick = contoh; $('k3Penuh').onclick = () => layarPenuh(!fs); $('k3Reset').onclick = () => { Object.assign(kam, { yaw: 0, pitch: .93, zum: 1 }); fokus = null; status(); };
+    requestAnimationFrame(bingkai);
+  }
+  function layarPenuh(v) { fs = v; box.classList.toggle('penuh', v); document.body.style.overflow = v ? 'hidden' : ''; $('k3Penuh').textContent = v ? '✕ Tutup' : '⛶ Layar penuh'; if (!v) kam.pitch = .93; }
+  mulai();
+  return { update, uji: { R, gambar, contoh, kam, pilih: (i) => { fokus = i == null ? null : R[i]; status(); }, get pesta() { return pesta; }, get antre() { return antre; }, get malam() { return malam; } } };
+})();
+<\/script>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -3212,6 +3638,7 @@ function agentCards(s){
   ];
   AG = A;
   try { renderKantor(s); } catch (e) { $('kInfo').textContent = 'Kantor gagal dimuat: ' + e.message; }
+  try { K3.update(s); } catch (e) { console.error(e); }
   $('agents').innerHTML = A.map(([n, d, r, now, b]) =>
     '<div class="agent" style="--a:' + COLORS[n] + '">' +
       '<div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[n] + '</svg></div>' +
