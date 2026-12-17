@@ -262,8 +262,8 @@ async function ensureSchema(db) {
   await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS signals (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, ts INTEGER, entry REAL, mult REAL, chg15 REAL, chg1h REAL, chg24 REAL, spread REAL, grp TEXT, rug INTEGER, taken INTEGER DEFAULT 0, status TEXT DEFAULT 'PENDING', max_gain REAL DEFAULT 0, max_dd REAL DEFAULT 0, ret1h REAL, ret4h REAL, ret REAL, resolved_at INTEGER)"),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_signals_status ON signals (status, ts)"),
-    db.prepare("CREATE TABLE IF NOT EXISTS snap2 (pair TEXT, ts INTEGER, ex TEXT, last REAL, bid REAL, ask REAL, vol_idr REAL, PRIMARY KEY (pair, ts, ex))"),
-    db.prepare("CREATE INDEX IF NOT EXISTS idx_snap2_ts ON snap2 (ts)")
+    // riwayat harga: 1 baris per siklus (dulu ~100 baris per siklus di snap2, menghabiskan jatah baca harian D1)
+    db.prepare("CREATE TABLE IF NOT EXISTS snap3 (ts INTEGER PRIMARY KEY, d TEXT)")
   ]);
   try { await db.prepare("ALTER TABLE signals ADD COLUMN src TEXT").run(); } catch (e) {}
   try { await db.prepare("DELETE FROM snapshots").run(); } catch (e) {}
@@ -400,7 +400,7 @@ function aiPredict(c, hist) {
   return { p: hit / w, ret: ret / w, n: d.length, dist: d.reduce((a, x) => a + x.d, 0) / d.length };
 }
 __name(aiPredict, "aiPredict");
-// ===================== PUMP DETECTOR: INFO SAJA, tidak ikut suara Dewan dan tidak membeli =====================
+// ===================== PUMP DETECTOR: tidak ikut suara Dewan. Kandidatnya dipakai PRE-PUMP BUYER 3% (akun virtual terpisah) =====================
 // Memindai sampai 150 koin teramai di Gate (satu bursa supaya riwayatnya sebanding). Riwayat disimpan 1 baris per siklus agar hemat.
 var PUMP = { MAX: 150, MIN_VOL: 5e9, MAX_SPREAD: 0.01, MIN_TITIK: 12, LAMA: 4 * 36e5, TARGET: 0.03, TAMPIL: 10 };
 var pumpNum = (x) => Number(x.toPrecision(7));
@@ -418,10 +418,11 @@ function pumpStatus(a) {
   return null;
 }
 __name(pumpStatus, "pumpStatus");
-async function pumpScan(db, gate, now) {
+async function pumpScan(db, gate, now, cfg) {
   await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS pump_snap (ts INTEGER PRIMARY KEY, d TEXT)"),
-    db.prepare("CREATE TABLE IF NOT EXISTS pump_log (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, ts INTEGER, status TEXT, score INTEGER, entry REAL, naik REAL DEFAULT 0, turun REAL DEFAULT 0, akhir REAL, selesai INTEGER DEFAULT 0)")
+    db.prepare("CREATE TABLE IF NOT EXISTS pump_log (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, ts INTEGER, status TEXT, score INTEGER, entry REAL, naik REAL DEFAULT 0, turun REAL DEFAULT 0, akhir REAL, selesai INTEGER DEFAULT 0)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_pump_selesai ON pump_log (selesai)")
   ]);
   const koin = Object.values(gate).filter((t) => t.vol >= PUMP.MIN_VOL && (t.ask - t.bid) / t.last <= PUMP.MAX_SPREAD && !holdStable.test(t.pair) && !/^(usd|rlusd|eurc|eur)[a-z0-9]{0,3}_idr$/.test(t.pair)).sort((a, b) => b.vol - a.vol).slice(0, PUMP.MAX);
   const lama = (await db.prepare("SELECT ts, d FROM pump_snap WHERE ts > ? AND ts < ? ORDER BY ts").bind(now - PUMP.LAMA - 10 * 6e4, now - 6e4).all()).results.map((x) => ({ ts: x.ts, d: JSON.parse(x.d) }));
@@ -444,8 +445,7 @@ async function pumpScan(db, gate, now) {
   // catat hasil nyata tiap sinyal selama 4 jam, supaya ketepatannya bisa dilihat
   const st = [
     db.prepare("INSERT OR REPLACE INTO pump_snap (ts, d) VALUES (?, ?)").bind(now, JSON.stringify(Object.fromEntries(koin.map((t) => [t.pair, [pumpNum(t.last), pumpNum(t.vol)]])))),
-    db.prepare("DELETE FROM pump_snap WHERE ts < ?").bind(now - 5 * 36e5),
-    db.prepare("DELETE FROM pump_log WHERE ts < ?").bind(now - 30 * 864e5)
+    db.prepare("DELETE FROM pump_snap WHERE ts < ?").bind(now - 5 * 36e5)
   ];
   const jalan = (await db.prepare("SELECT * FROM pump_log WHERE selesai = 0").all()).results;
   for (const g of jalan) {
@@ -457,9 +457,16 @@ async function pumpScan(db, gate, now) {
   const dipantau = new Set(jalan.map((g) => g.pair));
   for (const k of hasil) if (k.status !== "PANTAU" && !dipantau.has(k.pair)) st.push(db.prepare("INSERT INTO pump_log (pair, ts, status, score, entry) VALUES (?, ?, ?, ?, ?)").bind(k.pair, now, k.status, k.score, k.harga));
   await db.batch(st);
-  const stat = (await db.prepare("SELECT status, COUNT(*) AS n, SUM(CASE WHEN naik >= " + PUMP.TARGET + " THEN 1 ELSE 0 END) AS kena, AVG(akhir) AS rata FROM pump_log WHERE selesai = 1 GROUP BY status").all()).results;
+  // statistik dihitung ulang tiap 1 jam saja (tabelnya terus tumbuh)
+  let rekap = holdJ(cfg.pump_rekap || "null", null);
+  if (!rekap || now - rekap.ts > 36e5) {
+    const [x, y] = await db.batch([db.prepare("SELECT status, COUNT(*) AS n, SUM(CASE WHEN naik >= " + PUMP.TARGET + " THEN 1 ELSE 0 END) AS kena, AVG(akhir) AS rata FROM pump_log WHERE selesai = 1 GROUP BY status"), db.prepare(ppbBelajarSql)]);
+    rekap = { ts: now, stat: x.results, belajar: y.results };
+    await cfgStmt(db, "pump_rekap", JSON.stringify(rekap)).run();
+  }
+  const { stat, belajar } = rekap;
   const n = (x) => hasil.filter((k) => k.status === x).length;
-  return { ts: now, dipindai: koin.length, prepump: n("PRE-PUMP"), breakout: n("BREAKOUT"), akumulasi: n("AKUMULASI"), menit: lama.length ? Math.round((now - lama[0].ts) / 6e4) : 0, stat, list: hasil.slice(0, PUMP.TAMPIL) };
+  return { ts: now, dipindai: koin.length, prepump: n("PRE-PUMP"), breakout: n("BREAKOUT"), akumulasi: n("AKUMULASI"), menit: lama.length ? Math.round((now - lama[0].ts) / 6e4) : 0, stat, belajar, list: hasil.slice(0, PUMP.TAMPIL), semua: hasil };
 }
 __name(pumpScan, "pumpScan");
 async function runCycle(env, source = "cron") {
@@ -485,7 +492,7 @@ async function runCycle(env, source = "cron") {
   }
   const srcLabel = src === "INDODAX" ? "Indodax" : "OKX/KuCoin/Gate";
   if (cfg.src !== src) {
-    await db.prepare("DELETE FROM snap2").run();
+    await db.prepare("DELETE FROM snap3").run();
     L("SCANNER", "SOURCE", "-", "sumber harga: " + srcLabel + " \xB7 data scanner dimulai ulang (pemanasan 60 menit)");
   }
   if ((srcNote || "") !== (cfg.src_note || "")) {
@@ -502,19 +509,18 @@ async function runCycle(env, source = "cron") {
   const snapMap = new Map(universe.map((t) => [t.pair, t]));
   for (const p of open) if (tickers[p.pair]) snapMap.set(p.pair, tickers[p.pair]);
   if (tickers.btc_idr) snapMap.set("btc_idr", tickers.btc_idr);
-  const snapStmt = db.prepare("INSERT OR REPLACE INTO snap2 (pair, ts, ex, last, bid, ask, vol_idr) VALUES (?, ?, ?, ?, ?, ?, ?)");
   if (snapMap.size) {
-    const rows = [];
+    const d = {};
     for (const [exName, tk] of Object.entries(byEx || {})) {
-      for (const pair of snapMap.keys()) {
-        const t = tk[pair];
-        if (t) rows.push(snapStmt.bind(pair, now, exName, t.last, t.bid, t.ask, t.vol));
-      }
+      d[exName] = {};
+      for (const pair of snapMap.keys()) if (tk[pair]) d[exName][pair] = [tk[pair].last, tk[pair].vol];
     }
-    await db.batch(rows);
+    await db.prepare("INSERT OR REPLACE INTO snap3 (ts, d) VALUES (?, ?)").bind(now, JSON.stringify(d)).run();
   }
   // bandingkan hanya dengan data dari bursa yang SAMA (volume tiap bursa berbeda jauh)
-  const hist = (await db.prepare("SELECT pair, ts, ex, last, vol_idr FROM snap2 WHERE ts BETWEEN ? AND ?").bind(now - 260 * 6e4, now - 10 * 6e4).all()).results;
+  const hist = [];
+  for (const row of (await db.prepare("SELECT ts, d FROM snap3 WHERE ts BETWEEN ? AND ? ORDER BY ts").bind(now - 260 * 6e4, now - 10 * 6e4).all()).results)
+    for (const [exName, m] of Object.entries(JSON.parse(row.d))) for (const pair of Object.keys(m)) hist.push({ pair, ts: row.ts, ex: exName, last: m[pair][0], vol_idr: m[pair][1] });
   const byPair = {};
   for (const s of hist) if (s.ex === ((tickers[s.pair] && tickers[s.pair].ex) || ex)) (byPair[s.pair] ||= []).push(s);
   const pick = /* @__PURE__ */ __name((pair, target, tol) => {
@@ -808,7 +814,7 @@ async function runCycle(env, source = "cron") {
     stmts.push(cfgStmt(db, "buy_alert", JSON.stringify(alertMap)));
   }
   const cool = new Set((await db.prepare("SELECT DISTINCT pair FROM trades WHERE closed_at > ?").bind(now - CFG.COOLDOWN_MS).all()).results.map((r) => r.pair));
-  const muted = new Set((await db.prepare("SELECT DISTINCT pair FROM log WHERE action = 'BLOCK' AND ts > ? AND reason NOT LIKE 'maks % posisi terbuka'").bind(now - CFG.BLOCK_MUTE_MS).all()).results.map((r) => r.pair));
+  const muted = new Set((await db.prepare("SELECT DISTINCT pair FROM log WHERE id > (SELECT COALESCE(MAX(id), 0) FROM log) - 1500 AND action = 'BLOCK' AND ts > ? AND reason NOT LIKE 'maks % posisi terbuka'").bind(now - CFG.BLOCK_MUTE_MS).all()).results.map((r) => r.pair));
   const pending = (await db.prepare("SELECT * FROM signals WHERE status = 'PENDING'").all()).results;
   let sigResolved = 0;
   for (const g of pending) {
@@ -918,7 +924,8 @@ async function runCycle(env, source = "cron") {
   }
   let pump = null;
   try { pump = JSON.parse(cfg.cycle || "{}").pump || null; } catch (e) {}
-  if (byEx && byEx.Gate) try { pump = await pumpScan(db, byEx.Gate, now); } catch (e) { pump = { ...(pump || {}), error: e.message }; }
+  let pumpSemua = [];
+  if (byEx && byEx.Gate) try { pump = await pumpScan(db, byEx.Gate, now, cfg); pumpSemua = pump.semua; delete pump.semua; } catch (e) { pump = { ...(pump || {}), error: e.message }; }
   const cycle = {
     ts: now,
     pump,
@@ -944,6 +951,7 @@ async function runCycle(env, source = "cron") {
     closes,
     equityBefore,
     equityNow,
+    bids: Object.fromEntries(stillOpen.map((p) => [p.pair, (tickers[p.pair] || {}).bid || null])),
     watch: ["btc", "eth", "sol", "pepe", "doge", "pol", "vet", "xrp"].map((k) => tickers[k + "_idr"]).filter(Boolean).map((t) => ({ pair: t.pair, last: t.last, chg24: t.p24 > 0 ? t.last / t.p24 - 1 : 0 })),
     top: cands.filter((c) => c.mult !== null).sort((a, b) => b.score - a.score || b.mult - a.mult).slice(0, 8).map((c) => ({ pair: c.pair, mult: c.mult, chg15: c.chg15, chg1h: c.chg1h, chg4h: c.chg4h, spread: c.spread, score: c.score, lbl: c.lbl, flag: flagged.includes(c) }))
   };
@@ -961,15 +969,23 @@ async function runCycle(env, source = "cron") {
   stmts.push(cfgStmt(db, "src_note", srcNote || ""));
   stmts.push(cfgStmt(db, "cycle", JSON.stringify(cycle)));
   stmts.push(cfgStmt(db, "last_error", ""));
-  stmts.push(db.prepare("DELETE FROM snap2 WHERE ts < ?").bind(now - 26 * 36e5));
-  stmts.push(db.prepare("DELETE FROM log WHERE ts < ?").bind(now - 14 * 864e5));
-  stmts.push(db.prepare("DELETE FROM signals WHERE ts < ?").bind(now - 60 * 864e5));
+  stmts.push(db.prepare("DELETE FROM snap3 WHERE ts < ?").bind(now - 6 * 36e5));
+  if (cfg.day_key !== dayKey) { // bersih-bersih cukup sekali sehari
+    stmts.push(db.prepare("DELETE FROM log WHERE ts < ?").bind(now - 14 * 864e5));
+    stmts.push(db.prepare("DELETE FROM signals WHERE ts < ?").bind(now - 60 * 864e5));
+    stmts.push(db.prepare("DELETE FROM pump_log WHERE ts < ?").bind(now - 30 * 864e5));
+  }
   await db.batch([...stmts, ...logs]);
   try {
     await holdCycle(env, (byEx && byEx[ex]) || tickers, notif, tickers);
     if (cfg.hold_error) await cfgStmt(db, "hold_error", "").run();
   } catch (e) {
     try { await cfgStmt(db, "hold_error", e.message).run(); } catch (e2) {}
+  }
+  try {
+    await ppbCycle(env, { now, gate: byEx && byEx.Gate, tickers, pump: pumpSemua, belajar: pump && pump.belajar, menit: pump && pump.menit, btc1h, marketBad, notif });
+  } catch (e) {
+    try { await cfgStmt(db, "ppb_error", e.message).run(); } catch (e2) {}
   }
   try { await evaluatorRun(env, db, now, cfg); } catch (e) {}
   if (ramaiBaru.length) {
@@ -1927,6 +1943,168 @@ async function holdReset(env) {
 }
 __name(holdReset, "holdReset");
 
+// ===================== PRE-PUMP BUYER 3%: beli otomatis SEBELUM pump, jual di +3% (uang virtual) =====================
+// Akun virtual TERPISAH. Sumber kandidat: Pump Detector (status PRE-PUMP & AKUMULASI, harga Gate).
+// BREAKOUT sengaja tidak dibeli (harga sudah lari). Order uang asli tidak pernah dikirim dari sini.
+var PPB = {
+  START: 1e7,
+  TP: 0.03,             // target jual +3% dari harga beli
+  SL: 0.015,            // stop loss -1,5%
+  KUNCI: 0.02,          // sempat +2% -> SL naik ke titik impas (harga beli + fee)
+  MAX_MS: 4 * 36e5,     // maks tahan 4 jam
+  MAX_OPEN: 3,
+  PORSI: 0.25,          // 25% ekuitas per koin
+  PORSI_UJI: 0.1,       // 10% kalau riwayat pola itu masih rugi
+  MIN_SKOR: 60,
+  MIN_BELI: 0.55,       // minimal 55% transaksi adalah pembelian
+  MIN_TRADES: 20,
+  MAX_SCAN: 6,
+  MAX_SPREAD: 5e-3,
+  MAX_CHG24: 0.15,      // sudah naik > 15% dlm 24 jam = rawan pucuk
+  MIN_RNG: 0.015,       // rentang 4 jam terlalu sempit = sulit mencapai +3%
+  MAX_RNG: 0.12,        // rentang 4 jam terlalu liar = stop loss mudah terlewati
+  COOLDOWN_MS: 2 * 36e5,
+  RUGI_HARI: -0.03,
+  BELAJAR_N: 20
+};
+var SQL_KAS_PPB = "(SELECT " + PPB.START + " + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE -cost END), 0) FROM ppb_pos)";
+async function ppbSchema(db) {
+  await db.prepare("CREATE TABLE IF NOT EXISTS ppb_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, tipe TEXT, skor INTEGER, uji INTEGER DEFAULT 0, entry REAL, qty REAL, cost REAL, sl REAL, peak REAL, alasan TEXT, opened_at INTEGER, closed_at INTEGER, exit REAL, pnl REAL, pnl_pct REAL, exit_reason TEXT)").run();
+}
+// Skor 0-100: pola volume (40) + pembeli dominan (30) + paus (10) + jenis pola (10) + BTC (10)
+function ppbSkor(k, r, btc1h) {
+  const net = r.wB - r.wS;
+  return Math.round(k.score * 0.4 + clamp01((r.ratio - 0.5) / 0.2) * 30 + (net > 0 ? 10 : 0) + (k.status === "PRE-PUMP" ? 10 : 5) + (btc1h == null ? 5 : btc1h >= 0 ? 10 : clamp01(1 + btc1h / 0.01) * 10));
+}
+// Belajar: hasil nyata setiap pola di pump_log, dihitung memakai aturan TP/SL/4 jam dan fee yang sama.
+// Kalau harga sempat menyentuh SL dan TP sekaligus, dianggap rugi (urutannya tidak diketahui).
+var ppbBelajarSql = "SELECT status, COUNT(*) AS n, SUM(CASE WHEN naik >= " + PPB.TP + " AND turun > -" + PPB.SL + " THEN 1 ELSE 0 END) AS menang, AVG(CASE WHEN turun <= -" + PPB.SL + " THEN -" + PPB.SL + " WHEN naik >= " + PPB.TP + " THEN " + PPB.TP + " ELSE akhir END) - " + 2 * CFG.FEE + " AS hasil FROM pump_log WHERE selesai = 1 GROUP BY status";
+async function ppbCycle(env, o) {
+  const db = env.DB, now = o.now;
+  await ppbSchema(db);
+  const cfg = await getCfg(db);
+  const harga = (pair) => o.gate && o.gate[pair] || o.tickers[pair];
+  const [qOpen, qKas, qBaru] = await db.batch([
+    db.prepare("SELECT * FROM ppb_pos WHERE status = 'OPEN'"),
+    db.prepare("SELECT " + SQL_KAS_PPB + " AS kas"),
+    db.prepare("SELECT DISTINCT pair FROM ppb_pos WHERE closed_at > ?").bind(now - PPB.COOLDOWN_MS)
+  ]);
+  let kas = qKas.results[0].kas;
+  const jeda = new Set(qBaru.results.map((r) => r.pair));
+  const stmts = [], sisa = [];
+  const L = (action, pair, reason) => {
+    stmts.push(db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'PRE-PUMP BUYER', ?, ?, ?)").bind(now, action, pair, reason));
+    if (action === "ENTER" || action === "EXIT") o.notif.push({ action, pair, reason: "[PRE-PUMP 3%] " + reason });
+  };
+  // ---- JUAL ----
+  for (const p of qOpen.results) {
+    const t = harga(p.pair);
+    if (!t) { sisa.push(p); continue; }
+    const bid = t.bid, g = bid / p.entry - 1;
+    const peak = Math.max(p.peak, bid);
+    let why = null;
+    if (g >= PPB.TP) why = `target tercapai ${pct(g)}`;
+    else if (bid <= p.sl) why = p.sl > p.entry ? `SL impas terkunci ${pct(g)}` : `stop loss ${pct(g)}`;
+    else if (now - p.opened_at >= PPB.MAX_MS) why = `4 jam tanpa pump ${pct(g)}`;
+    if (why) {
+      const pnl = p.qty * bid * (1 - CFG.FEE) - p.cost;
+      kas += p.cost + pnl;
+      jeda.add(p.pair);
+      stmts.push(db.prepare("UPDATE ppb_pos SET status = 'CLOSED', exit = ?, peak = ?, pnl = ?, pnl_pct = ?, exit_reason = ?, closed_at = ? WHERE id = ? AND status = 'OPEN'").bind(bid, peak, pnl, pnl / p.cost, why, now, p.id));
+      L("EXIT", p.pair, `${why} \xB7 bersih ${pnl >= 0 ? "+" : "-"}${idr(Math.abs(pnl))} (${pct(pnl / p.cost)})`);
+      continue;
+    }
+    const sl = peak / p.entry - 1 >= PPB.KUNCI ? Math.max(p.sl, p.entry * (1 + 2 * CFG.FEE)) : p.sl;
+    if (peak > p.peak || sl > p.sl) stmts.push(db.prepare("UPDATE ppb_pos SET peak = ?, sl = ? WHERE id = ?").bind(peak, sl, p.id));
+    sisa.push({ ...p, peak, sl });
+  }
+  const nilai = () => kas + sisa.reduce((s, p) => s + p.qty * ((harga(p.pair) || {}).bid || p.entry), 0);
+  // ---- REM HARIAN ----
+  const hari = new Date(now + 7 * 36e5).toISOString().slice(0, 10);
+  const h0 = holdJ(cfg.ppb_hari || "null", null);
+  const awal = h0 && h0.hari === hari ? h0.eq : nilai();
+  if (!h0 || h0.hari !== hari) stmts.push(cfgStmt(db, "ppb_hari", JSON.stringify({ hari, eq: awal })));
+  const pnlHari = awal > 0 ? nilai() / awal - 1 : 0;
+  const rem = pnlHari <= PPB.RUGI_HARI;
+  const jalan = cfg.ppb_run !== "0";
+  // ---- BELI ----
+  const belajar = o.belajar || [];
+  const daftar = (o.pump || []).filter((k) => k.status === "PRE-PUMP" || k.status === "AKUMULASI").map((k) => {
+    const t = o.gate && o.gate[k.pair];
+    const c = { pair: k.pair, tipe: k.status, harga: k.harga, mult: k.mult, chg1h: k.chg1h, pola: k.score, skor: null, beli: null, note: "", k, t };
+    const spread = t ? (t.ask - t.bid) / t.last : 1;
+    if (!t) c.note = "harga Gate tidak ada";
+    else if (sisa.some((p) => p.pair === k.pair)) c.note = "sudah dipegang";
+    else if (jeda.has(k.pair)) c.note = "jeda 2 jam setelah jual";
+    else if (spread > PPB.MAX_SPREAD) c.note = `selisih harga ${pct(spread)} terlalu lebar`;
+    else if (k.chg24 > PPB.MAX_CHG24) c.note = `sudah ${pct(k.chg24, 0)} dlm 24 jam, rawan pucuk`;
+    else if (k.rng < PPB.MIN_RNG) c.note = "gerak terlalu kecil untuk +3%";
+    else if (k.rng > PPB.MAX_RNG) c.note = "gerak terlalu liar";
+    else c.ok = true;
+    return c;
+  });
+  const uji = daftar.filter((c) => c.ok).sort((a, b) => (a.tipe === "PRE-PUMP" ? 0 : 1) - (b.tipe === "PRE-PUMP" ? 0 : 1) || b.pola - a.pola).slice(0, PPB.MAX_SCAN);
+  for (const c of daftar) if (c.ok && !uji.includes(c)) c.note = "antre dicek";
+  let radar = {};
+  if (uji.length) try { radar = await buyRadarScan(uji.map((c) => c.k), { Gate: o.gate }, now); } catch (e) {}
+  for (const c of uji) {
+    const r = radar[c.pair];
+    if (!r || r.ratio == null || r.n < PPB.MIN_TRADES) { c.note = "transaksi terlalu sepi"; continue; }
+    c.beli = r.ratio;
+    c.skor = ppbSkor(c.k, r, o.btc1h);
+    if (r.ratio < PPB.MIN_BELI) c.note = `pembeli baru ${Math.round(r.ratio * 100)}% (syarat ${Math.round(PPB.MIN_BELI * 100)}%)`;
+    else if (c.skor < PPB.MIN_SKOR) c.note = `skor ${c.skor} < ${PPB.MIN_SKOR}`;
+    else c.siap = true;
+  }
+  for (const c of uji.filter((x) => x.siap).sort((a, b) => b.skor - a.skor)) {
+    if (!jalan) { c.note = "pembeli dijeda"; continue; }
+    if (o.marketBad) { c.note = "ditahan: BTC turun tajam"; continue; }
+    if (rem) { c.note = "rem harian -3% aktif"; continue; }
+    if (sisa.length >= PPB.MAX_OPEN) { c.note = `maks ${PPB.MAX_OPEN} koin`; continue; }
+    const b = belajar.find((x) => x.status === c.tipe);
+    const kecil = !!(b && b.n >= PPB.BELAJAR_N && b.hasil < 0);
+    const size = Math.min(nilai() * (kecil ? PPB.PORSI_UJI : PPB.PORSI), kas);
+    if (size < CFG.MIN_ORDER) { c.note = "kas tidak cukup"; continue; }
+    const ask = c.t.ask, qty = size * (1 - CFG.FEE) / ask, sl = ask * (1 - PPB.SL);
+    const alasan = `${c.tipe} \xB7 skor ${c.skor} \xB7 volume ${c.mult.toFixed(1)}\xD7 \xB7 ${Math.round(c.beli * 100)}% pembeli \xB7 1 jam ${pct(c.chg1h)}` + (kecil ? " \xB7 ukuran uji" : "");
+    stmts.push(db.prepare("INSERT INTO ppb_pos (pair, status, tipe, skor, uji, entry, qty, cost, sl, peak, alasan, opened_at) SELECT ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM ppb_pos WHERE status = 'OPEN' AND pair = ?)")
+      .bind(c.pair, c.tipe, c.skor, kecil ? 1 : 0, ask, qty, size, sl, c.t.bid, alasan, now, c.pair));
+    kas -= size;
+    sisa.push({ pair: c.pair, entry: ask, qty, cost: size, sl, peak: c.t.bid, opened_at: now });
+    c.note = "DIBELI";
+    L("ENTER", c.pair, `beli @ ${price(ask)} \xB7 ${idr(size)} \xB7 target ${price(ask * (1 + PPB.TP))} \xB7 SL ${price(sl)} \xB7 ${alasan}`);
+  }
+  const view = {
+    ts: now, rem, pnlHari, btcBuruk: !!o.marketBad, gate: !!o.gate, menit: o.menit || 0, belajar,
+    bids: Object.fromEntries(sisa.map((p) => [p.pair, (harga(p.pair) || {}).bid || null])),
+    kandidat: daftar.sort((a, b) => (b.skor ?? -1) - (a.skor ?? -1) || b.pola - a.pola).slice(0, 8).map((c) => ({ pair: c.pair, tipe: c.tipe, harga: c.harga, mult: c.mult, chg1h: c.chg1h, skor: c.skor, beli: c.beli, note: c.note }))
+  };
+  stmts.push(cfgStmt(db, "ppb_view", JSON.stringify(view)));
+  if (cfg.ppb_error) stmts.push(cfgStmt(db, "ppb_error", ""));
+  await db.batch(stmts);
+}
+async function ppbState(db, cfg) {
+  await ppbSchema(db);
+  const [o, c, s, k] = await db.batch([
+    db.prepare("SELECT * FROM ppb_pos WHERE status = 'OPEN' ORDER BY opened_at DESC"),
+    db.prepare("SELECT * FROM ppb_pos WHERE status = 'CLOSED' ORDER BY id DESC LIMIT 6"),
+    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(pnl > 0), 0) AS menang, COALESCE(SUM(exit >= entry * " + (1 + PPB.TP) + "), 0) AS kena, COALESCE(SUM(pnl), 0) AS pnl FROM ppb_pos WHERE status = 'CLOSED'"),
+    db.prepare("SELECT " + SQL_KAS_PPB + " AS kas")
+  ]);
+  const view = holdJ(cfg.ppb_view || "null", null);
+  const open = o.results.map((p) => ({ ...p, bid: view && view.bids && view.bids[p.pair] || p.entry }));
+  const kas = k.results[0].kas;
+  return { start: PPB.START, kas, equity: kas + open.reduce((a, p) => a + p.qty * p.bid, 0), running: cfg.ppb_run !== "0", open, closed: c.results, stats: s.results[0], view, cfg: PPB, error: cfg.ppb_error || "" };
+}
+async function ppbReset(db) {
+  await ppbSchema(db);
+  await db.batch([
+    db.prepare("DELETE FROM ppb_pos"),
+    cfgStmt(db, "ppb_hari", ""),
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'PRE-PUMP BUYER', 'RESET', '-', ?)").bind(Date.now(), "akun Pre-Pump Buyer direset ke " + idr(PPB.START))
+  ]);
+}
+
 // ===================== AGEN EVALUATOR: rapor harian ke Telegram (sekitar pukul 21.00 WIB) =====================
 async function evaluatorRun(env, db, now, cfg, force = false) {
   const wib = new Date(now + 7 * 36e5);
@@ -2001,26 +2179,31 @@ async function getState(env) {
   const db = env.DB;
   await ensureSchema(db);
   const cfg = await getCfg(db);
-  const sig = await signalStats(db);
+  let cycle = null;
+  try { cycle = cfg.cycle ? JSON.parse(cfg.cycle) : null; } catch { cycle = null; }
+  // statistik sinyal hanya berubah tiap siklus: hitung sekali per siklus, lalu pakai simpanannya
+  const cts = cycle ? cycle.ts : 0;
+  let sig = holdJ(cfg.sig_cache || "null", null);
+  if (sig && cts && sig.cts === cts) sig = sig.v;
+  else {
+    sig = await signalStats(db);
+    if (cts) await cfgStmt(db, "sig_cache", JSON.stringify({ cts, v: sig })).run();
+  }
+  let ppb = null;
+  try { ppb = await ppbState(db, cfg); } catch (e) { ppb = { error: e.message }; }
   let hold = null;
   try { hold = await holdState(env); hold.error = cfg.hold_error || ""; } catch (e) { hold = { error: e.message }; }
   const [stats, open, closed, logs, eq, logCount] = await Promise.all([
     db.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) AS wins, SUM(CASE WHEN pnl <= 0 THEN 1 ELSE 0 END) AS losses, COALESCE(SUM(pnl),0) AS pnl FROM trades WHERE status = 'CLOSED'").first(),
-    db.prepare("SELECT t.*, (SELECT bid FROM snap2 s WHERE s.pair = t.pair ORDER BY ts DESC LIMIT 1) AS bid FROM trades t WHERE status = 'OPEN' ORDER BY opened_at DESC").all(),
+    db.prepare("SELECT t.* FROM trades t WHERE status = 'OPEN' ORDER BY opened_at DESC").all(),
     db.prepare("SELECT * FROM trades WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT 5").all(),
     db.prepare("SELECT * FROM log ORDER BY id DESC LIMIT 60").all(),
     db.prepare("SELECT ts, equity FROM equity ORDER BY id DESC LIMIT 300").all(),
-    db.prepare("SELECT COUNT(*) AS n FROM log").first()
+    db.prepare("SELECT COALESCE((SELECT MAX(id) FROM log) - (SELECT MIN(id) FROM log) + 1, 0) AS n").first()
   ]);
   const cash = await hitungKas(db);
-  const openRows = open.results.map((p) => ({ ...p, bid: p.bid ?? p.entry }));
+  const openRows = open.results.map((p) => ({ ...p, bid: (cycle && cycle.bids && cycle.bids[p.pair]) || p.entry }));
   const equity = cash + openRows.reduce((s, p) => s + p.qty * p.bid, 0);
-  let cycle = null;
-  try {
-    cycle = cfg.cycle ? JSON.parse(cfg.cycle) : null;
-  } catch {
-    cycle = null;
-  }
   return {
     running: cfg.running === "1",
     started_at: +cfg.started_at * 1e3,
@@ -2037,6 +2220,7 @@ async function getState(env) {
     last_error: cfg.last_error || "",
     sig,
     hold,
+    ppb,
     src_note: cfg.src_note || "",
     eval_brief: cfg.eval_brief || "",
     acc_min: +cfg.acc_min || 0,
@@ -2202,7 +2386,12 @@ var worker_default = {
     if (url.pathname === "/" || url.pathname === "/dashboard") {
       return new Response(DASHBOARD_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
-    if (url.pathname === "/api/state") return json(await getState(env));
+    if (url.pathname === "/api/state") {
+      try { return json(await getState(env)); } catch (e) {
+        const habis = /daily row|exceeded D1|free tier/i.test(e.message);
+        return json({ error: habis ? "Jatah harian database Cloudflare (D1 gratis) habis. Bot berhenti dan lanjut sendiri pukul 07.00 WIB." : e.message }, 503);
+      }
+    }
     if (request.method === "POST" && url.pathname.startsWith("/api/")) {
       if (!authed(request, env)) return json({ error: "kunci salah atau ADMIN_KEY belum dipasang" }, 401);
       if (url.pathname === "/api/toggle") {
@@ -2242,6 +2431,12 @@ var worker_default = {
         const c = await getCfg(env.DB);
         const next = c.hold_run === "0" ? "1" : "0";
         await env.DB.batch([cfgStmt(env.DB, "hold_run", next), env.DB.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(Date.now(), "HOLD", next === "1" ? "RESUME" : "PAUSE", "-", next === "1" ? "HOLD dijalankan" : "HOLD dijeda (tidak beli baru, posisi tetap dipantau)")]);
+        return json({ running: next === "1" });
+      }
+      if (url.pathname === "/api/ppb/reset") { await ppbReset(env.DB); return json({ ok: true }); }
+      if (url.pathname === "/api/ppb/toggle") {
+        const next = (await getCfg(env.DB)).ppb_run === "0" ? "1" : "0";
+        await env.DB.batch([cfgStmt(env.DB, "ppb_run", next), env.DB.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'PRE-PUMP BUYER', ?, '-', ?)").bind(Date.now(), next === "1" ? "RESUME" : "PAUSE", next === "1" ? "pembeli dijalankan" : "pembeli dijeda (tidak beli baru, posisi tetap dijaga)")]);
         return json({ running: next === "1" });
       }
       if (url.pathname === "/api/manual") return json(await manualBuy(env, await request.json().catch(() => ({}))));
@@ -2595,7 +2790,7 @@ button{font-family:var(--font)}
   <div class="brand">
     <h1>Bot Kripto <b>Brain</b></h1>
     <div class="s1"><i><u style="height:5px"></u><u style="height:8px"></u><u style="height:12px"></u></i>Trading AI Otomatis</div>
-    <div class="s2">Analisis · Sinyal · Eksekusi · 14 Agen AI</div>
+    <div class="s2">Analisis · Sinyal · Eksekusi · 15 Agen AI</div>
   </div>
   <div class="tright">
   <div class="coins" aria-hidden="true">
@@ -2654,7 +2849,7 @@ button{font-family:var(--font)}
       <div class="note">Dicek tiap 5 menit: naik 1–3% (15 menit / 1 jam), pembeli ≥ 60%, volume di atas rata-rata. Info saja, bukan perintah beli.</div>
     </div>
     <div class="card" data-tab="home">
-      <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#38e1ff" stroke-width="2"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M2 12h3M19 12h3"/></svg>AGEN AI</span><span>14 online</span></div>
+      <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#38e1ff" stroke-width="2"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M2 12h3M19 12h3"/></svg>AGEN AI</span><span>15 online</span></div>
       <div id="dewan"></div>
       <div id="agents"></div>
     </div>
@@ -2680,6 +2875,17 @@ button{font-family:var(--font)}
       <div class="note" id="hNote"></div>
     </div>
 
+    <div class="card" data-tab="flow" style="border-color:var(--green)">
+      <div class="phead"><div><b>PRE-PUMP BUYER 3%</b><small>BELI OTOMATIS · UANG VIRTUAL</small></div><span id="ppOn" class="pdon off"></span></div>
+      <div class="sbig" style="margin-top:12px"><div style="border-color:var(--green);background:#0c2418;box-shadow:none"><b id="ppEq" style="font-size:19px;line-height:31px">–</b><small>ekuitas · <span id="ppPnl"></span></small></div><div><b id="ppKena">–</b><small id="ppKenaN">kena target +3%</small></div></div>
+      <div class="note" id="ppInfo"></div>
+      <div class="sh">Posisi dipegang (<span id="ppN">0</span>)</div><div id="ppOpen"></div>
+      <div class="sh">Kandidat sebelum pump</div><div id="ppCand"></div>
+      <div class="sh">Belajar dari hasil nyata</div><div id="ppBel"></div>
+      <div class="sh">Riwayat</div><div id="ppHist"></div>
+      <div class="btns"><button id="ppTog">jeda pembeli</button><button id="ppReset">↺ reset akun ini</button></div>
+      <div class="note" id="ppNote"></div>
+    </div>
     <div class="card" data-tab="flow">
       <div class="phead"><div><b>PUMP DETECTOR</b><small>HARGA RUPIAH · DATA GATE</small></div><span id="pdOn" class="pdon"></span></div>
       <div class="pdk">
@@ -2691,7 +2897,7 @@ button{font-family:var(--font)}
       <div id="pdList"></div>
       <div class="sh">Hasil nyata setelah 4 jam</div>
       <div id="pdStat"></div>
-      <div class="note"><b>PRE-PUMP</b>: volume melonjak, harga mulai naik dekat puncak 4 jam. <b>BREAKOUT</b>: menembus puncak 4 jam. <b>AKUMULASI</b>: volume naik, harga masih diam. <b>PANTAU</b>: baru mulai ramai. Skor bukan persen peluang untung. Panel ini info saja, bot tidak membeli dari sini.</div>
+      <div class="note"><b>PRE-PUMP</b>: volume melonjak, harga mulai naik dekat puncak 4 jam. <b>BREAKOUT</b>: menembus puncak 4 jam. <b>AKUMULASI</b>: volume naik, harga masih diam. <b>PANTAU</b>: baru mulai ramai. Skor bukan persen peluang untung. PRE-PUMP dan AKUMULASI menjadi kandidat Pre-Pump Buyer 3% di atas.</div>
     </div>
     <div class="card" data-tab="flow">
       <div class="sec"><span>Screener · Live Flow</span><span id="age"></span></div>
@@ -2812,7 +3018,7 @@ const tglS = (ts) => ts ? new Date(ts).toLocaleDateString('id-ID', {day: 'numeri
 const lama = (ms) => { const m = Math.max(0, Math.floor(ms / 6e4)), h = Math.floor(m / 60), d = Math.floor(h / 24); return d ? d + ' hari ' + h % 24 + ' jam' : h ? h + ' jam ' + m % 60 + ' mnt' : m + ' mnt'; };
 const tm = (ts) => new Date(ts).toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta'});
 const ACT_COLORS = {RAMAI:'#ff7a1a',VOTE:'#ffd23f',HOT:'#3d9bff',EARLY:'#ff7a1a',WHALE:'#2fc8ff',BOOM:'#ff3d6e',NAIK:'#19d3c5',TAKE:'var(--gold)',SET:'var(--cyan)',REPORT:'var(--green)',RESUME:'var(--green)',PAUSE:'var(--mute)',MANUAL:'var(--gold)',FILTER:'var(--gold)',SOURCE:'var(--cyan)',PASS:'var(--green)',ENTER:'var(--green)',EXIT:'var(--cyan)',BLOCK:'var(--red)',ERROR:'var(--red)',SKIP:'var(--mute)'};
-const COLORS = {SCANNER:'var(--scan)','RUG CHECK':'var(--rug)',SIZER:'var(--size)',EXECUTOR:'var(--exec)',LOGGER:'var(--logr)',EQUITY:'var(--eq)','MARKET REGIME':'#19d3c5','EXIT MANAGER':'#ff4fb8',EVALUATOR:'#c6e83a','BUY RADAR':'#3d9bff','DEWAN AI':'#ffd23f','EARLY PUMP':'#ff7a1a','WHALE DETECTOR':'#2fc8ff','VOLUME EXPLOSION':'#ff3d6e','AI PREDICTION':'#a66bff','PEMANTAU KENAIKAN':'#19d3c5',YOU:'var(--ink)'};
+const COLORS = {SCANNER:'var(--scan)','RUG CHECK':'var(--rug)',SIZER:'var(--size)',EXECUTOR:'var(--exec)',LOGGER:'var(--logr)',EQUITY:'var(--eq)','MARKET REGIME':'#19d3c5','EXIT MANAGER':'#ff4fb8',EVALUATOR:'#c6e83a','BUY RADAR':'#3d9bff','DEWAN AI':'#ffd23f','EARLY PUMP':'#ff7a1a','WHALE DETECTOR':'#2fc8ff','VOLUME EXPLOSION':'#ff3d6e','AI PREDICTION':'#a66bff','PRE-PUMP BUYER':'#2fe36b','PEMANTAU KENAIKAN':'#19d3c5',YOU:'var(--ink)'};
 const COIN = {BTC:'#f7931a',ETH:'#6c7cff',SOL:'#14b88f',PEPE:'#3c9a3c',DOGE:'#c9a227',POL:'#8247e5',VET:'#2a5bd7',XRP:'#3b4a63',BNB:'#d9a400',TRX:'#d32f2f',ADA:'#2a6bd1',LTC:'#7d8ea8'};
 const ICONS = {
   SCANNER:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',
@@ -2828,6 +3034,7 @@ const ICONS = {
   'WHALE DETECTOR':'<path d="M3 13c2-4 7-5 11-3 2 1 3 3 5 2l2-2v4c-1 3-4 5-8 5H8c-3 0-5-2-5-6z"/><path d="M16 6c0-2 2-3 3-2M19 4c1-1 2 0 2 1"/>',
   'VOLUME EXPLOSION':'<path d="M12 2l2 6 6-2-4 5 5 3-6 1 1 6-4-4-4 4 1-6-6-1 5-3-4-5 6 2z"/>',
   'AI PREDICTION':'<rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 7V4M9 12h.01M15 12h.01M9 15h6M3 11v3M21 11v3"/>',
+  'PRE-PUMP BUYER':'<path d="M4 17l5-5 4 3 7-9M15 6h5v5"/><path d="M4 21h16"/>',
   EVALUATOR:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16l2 2 4-4"/>'
 };
 
@@ -2892,6 +3099,8 @@ function agentCards(s){
       vx.length ? vx.slice(0, 3).map((v) => sym(v.pair) + ' ' + v.mult.toFixed(1) + '× ' + pct(v.chg15 || 0, 1)).join(' · ') : 'Tidak ada volume meledak', vx.length ? 'BOOM' : 'IDLE'],
     ['AI PREDICTION','Peluang naik +1,5% (12 jam)','Belajar dari ' + (c.aiN || 0) + ' sinyal lama yang mirip',
       pd.length ? pd.slice(0, 3).map((p) => sym(p.pair) + ' ' + Math.round(p.p * 100) + '%').join(' · ') + (c.aiBase != null ? ' · rata-rata ' + Math.round(c.aiBase * 100) + '%' : '') : ((c.aiN || 0) < 15 ? 'Butuh minimal 15 sinyal selesai' : 'Belum ada kandidat'), pd.length ? 'PREDICT' : 'IDLE'],
+    ['PRE-PUMP BUYER','Beli sebelum pump, jual di +3%','Akun virtual terpisah · SL 1,5% · maks 4 jam',
+      s.ppb && s.ppb.open ? (s.ppb.open.length ? s.ppb.open.map((p) => sym(p.pair) + ' ' + pct(p.bid / p.entry - 1, 1)).join(' · ') : s.ppb.stats.n + ' trade selesai · lihat tab Screener') : 'Aktif setelah siklus berikutnya', s.ppb && s.ppb.open && s.ppb.open.length ? 'LIVE' : 'SCAN'],
     ['EVALUATOR','Rapor harian ke Telegram','Tiap malam ±21.00 WIB',
       s.eval_brief || 'Rapor pertama malam ini pukul 21.00', s.eval_brief ? 'REPORT' : 'IDLE'],
   ];
@@ -2952,6 +3161,41 @@ function renderHold(s){
     '<span class="' + (p.pnl >= 0 ? 'up' : 'down') + '">' + P(p.pnl_pct) + '</span></div>').join('') : '<div class="empty">Belum ada.</div>';
   $('hTog').textContent = h.running ? '❚❚ jeda HOLD' : '▶ jalankan HOLD';
   $('hNote').textContent = 'Aturan: koin & BTC tren naik (harga & SMA20 di atas SMA50) · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL ' + (h.cfg.SL_BELOW * 100) + '% di bawah support terdalam · jual 1/3 di R1 lalu SL naik ke modal · jual 1/3 di R2 lalu SL naik ke R1 · sisa di R3 · maks ' + h.cfg.MAX_DAYS + ' hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin.' + (h.error ? ' Error: ' + h.error : '');
+}
+
+function renderPpb(b){
+  const on = $('ppOn');
+  if (!b || !b.open) { on.className = 'pdon off'; on.textContent = 'MENUNGGU'; $('ppNote').textContent = b && b.error ? 'Error: ' + b.error : ''; return; }
+  const v = b.view, c = b.cfg, st = b.stats;
+  const telat = !v || Date.now() - v.ts > 16 * 6e4, panas = v && v.menit < 50;
+  on.className = 'pdon' + (telat || panas || !b.running ? ' off' : '');
+  on.textContent = !b.running ? 'DIJEDA' : !v ? 'MENUNGGU' : telat ? 'DATA ' + tm(v.ts) : panas ? 'PEMANASAN ' + v.menit + '/50 mnt' : 'ONLINE · ' + tm(v.ts);
+  const warna = (x) => x >= 0 ? 'up' : 'down';
+  const tot = b.equity / b.start - 1;
+  $('ppEq').textContent = idr(b.equity);
+  $('ppPnl').innerHTML = '<span class="' + warna(tot) + '">' + pct(tot) + '</span>';
+  $('ppKena').textContent = st.n ? Math.round(st.kena / st.n * 100) + '%' : '–';
+  $('ppKenaN').textContent = st.n ? 'kena +3%: ' + st.kena + ' dari ' + st.n + (st.n < 20 ? ' (belum cukup)' : '') : 'kena target +3%: belum ada trade';
+  $('ppInfo').textContent = !v ? 'Aktif setelah siklus berikutnya.' : v.btcBuruk ? 'BTC sedang turun tajam, pembelian ditahan.' : v.rem ? 'Rem harian aktif: rugi hari ini ' + pct(v.pnlHari) + '.' : !v.gate ? 'Harga Gate gagal diambil di siklus terakhir, tidak ada pembelian baru.' : 'Hari ini ' + pct(v.pnlHari) + ' · kas ' + idr(b.kas);
+  $('ppN').textContent = b.open.length;
+  $('ppOpen').innerHTML = b.open.map((p) => {
+    const g = p.bid / p.entry - 1, laba = p.qty * p.bid * (1 - S.cfg.FEE) - p.cost;
+    return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + '</b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
+      '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + '</span>' +
+      '<span>harga</span><span>' + price(p.entry) + ' · kini ' + price(p.bid) + '</span><span>target</span><span class="up">' + price(p.entry * (1 + c.TP)) + '</span>' +
+      '<span>SL</span><span class="down">' + price(p.sl) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div></div>';
+  }).join('') || '<div class="empty">Belum ada posisi.</div>';
+  $('ppCand').innerHTML = v && v.kandidat.length ? v.kandidat.map((k) =>
+    '<div class="pdc" style="--b:' + (k.tipe === 'PRE-PUMP' ? 'var(--green)' : 'var(--cyan)') + '"><div class="r"><b>' + esc(sym(k.pair)) + '/IDR</b><span class="bd">' + k.tipe + '</span></div>' +
+    '<div class="r"><span>Volume ' + k.mult.toFixed(1) + '× · 1 jam ' + pct(k.chg1h, 1) + (k.beli != null ? ' · pembeli ' + Math.round(k.beli * 100) + '%' : '') + '</span><b>' + (k.skor != null ? k.skor + '/100' : '–') + '</b></div>' +
+    '<div class="r"><span class="' + (k.note === 'DIBELI' ? 'up' : '') + '">' + esc(k.note) + '</span></div></div>').join('') : '<div class="empty">Belum ada kandidat di siklus terakhir.</div>';
+  const bel = ((v && v.belajar) || []).filter((x) => x.status !== 'BREAKOUT');
+  $('ppBel').innerHTML = bel.length ? bel.map((x) => '<div class="pdc"><div class="r"><span>' + esc(x.status) + ' · ' + x.n + ' sinyal · kena +3% ' + Math.round(x.menang / x.n * 100) + '%</span><span class="' + warna(x.hasil) + '">' + pct(x.hasil) + ' / sinyal</span></div>' +
+    '<div class="r"><span>' + (x.n < c.BELAJAR_N ? 'data belum cukup (' + x.n + '/' + c.BELAJAR_N + ')' : x.hasil < 0 ? 'masih rugi, beli ukuran uji ' + c.PORSI_UJI * 100 + '%' : 'untung, ukuran normal ' + c.PORSI * 100 + '%') + '</span></div></div>').join('') : '<div class="empty">Belum ada data.</div>';
+  $('ppHist').innerHTML = b.closed.map((p) => '<div class="pdc"><div class="r"><b>$' + esc(sym(p.pair)) + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
+  $('ppTog').textContent = b.running ? '❚❚ jeda pembeli' : '▶ jalankan pembeli';
+  $('ppNote').textContent = 'Aturan: beli bila skor ≥ ' + c.MIN_SKOR + ' dan pembeli ≥ ' + Math.round(c.MIN_BELI * 100) + '% · jual di +3% (bersih sekitar +2,4% setelah fee) · SL 1,5% · sempat +2% maka SL naik ke impas · maks 4 jam · maks ' + c.MAX_OPEN + ' koin · berhenti beli bila rugi 3% sehari. Harga dicek tiap 5 menit, jadi rugi bisa lebih dari 1,5% saat harga jatuh cepat.' + (b.error ? ' Error: ' + b.error : '');
 }
 
 function renderPump(p){
@@ -3100,6 +3344,7 @@ function render(s){
   $('wage').textContent = c.ts ? tm(c.ts) : '';
 
   renderPump(c.pump);
+  renderPpb(s.ppb);
   $('flow').innerHTML = (c.top || []).map((t) =>
     '<div class="chip' + (t.flag ? ' flag' : '') + '"><b>$' + esc(sym(t.pair)) + '</b>' + (t.lbl ? '<span class="sc ' + t.lbl + '">' + t.score + '</span>' : '') +
     '<small>vol ' + (t.mult != null ? t.mult.toFixed(1) + '×' : '–') + ' · 15m ' + pct(t.chg15) + '</small>' +
@@ -3198,7 +3443,9 @@ function tick(){
 async function load(){
   try {
     const r = await fetch('/api/state', {cache: 'no-store'});
-    render(await r.json());
+    const j = await r.json();
+    if (!r.ok || j.error) throw new Error(j.error || 'HTTP ' + r.status);
+    render(j);
   } catch (e) {
     $('err').style.display = 'block'; $('err').textContent = 'Gagal memuat: ' + e.message;
   }
@@ -3220,6 +3467,8 @@ $('tgTest').onclick = tgTest;
 $('qTg').onclick = tgTest;
 $('hTog').onclick = async () => { if (await post('/api/hold/toggle')) load(); };
 $('hReset').onclick = async () => { if (confirm('Reset akun HOLD ke Rp10.000.000? Posisi & riwayat HOLD dihapus.')) { if (await post('/api/hold/reset')) load(); } };
+$('ppTog').onclick = async () => { if (await post('/api/ppb/toggle')) load(); };
+$('ppReset').onclick = async () => { if (confirm('Reset akun Pre-Pump Buyer ke Rp10.000.000? Posisi & riwayatnya dihapus.')) { if (await post('/api/ppb/reset')) load(); } };
 $('hCand').onclick = (ev) => {
   const el = ev.target.closest('[data-koin]'); if (!el) return;
   $('hbPair').value = el.dataset.koin;
@@ -3294,7 +3543,9 @@ addEventListener('appinstalled', () => { $('install').style.display = 'none'; })
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 load();
-setInterval(load, 15000);
+// bot baru punya data tiap 5 menit: cukup muat ulang tiap 1 menit, dan hanya saat layar dibuka (hemat jatah database)
+setInterval(() => { if (!document.hidden) load(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 setInterval(tick, 1000);
 <\/script>
 </body>
