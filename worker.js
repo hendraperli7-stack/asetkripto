@@ -125,6 +125,26 @@ async function ambilKurs(db) {
   throw new Error("kurs dolar belum bisa diambil");
 }
 __name(ambilKurs, "ambilKurs");
+// Nama sama belum tentu koin yang sama (mis. EDGE di OKX Rp3.500, di Gate Rp1.100).
+// Kalau harga antar bursa beda > 15%, koin itu dikunci ke satu bursa saja (OKX, lalu Gate, lalu KuCoin) dan daftarnya disimpan,
+// supaya saat bursa itu gagal, harga koin lain tidak terpakai dan memicu stop loss palsu.
+async function pisahkanKoinKembar(db, byEx) {
+  const urut = ["OKX", "Gate", "KuCoin"];
+  let kunci = {};
+  if (db) try { const x = await db.prepare("SELECT v FROM config WHERE k = 'koin_kembar'").first(); kunci = x ? JSON.parse(x.v) || {} : {}; } catch (e) {}
+  let baru = false;
+  const ada = urut.filter((n) => byEx[n]);
+  for (let i = 0; i < ada.length; i++) for (const [pair, a] of Object.entries(byEx[ada[i]])) {
+    if (kunci[pair]) continue;
+    for (const n of ada.slice(i + 1)) {
+      const b = byEx[n][pair];
+      if (b && Math.abs(b.last / a.last - 1) > 0.15) { kunci[pair] = ada[i]; baru = true; break; }
+    }
+  }
+  if (baru && db) await cfgStmt(db, "koin_kembar", JSON.stringify(kunci)).run().catch(() => null);
+  for (const [pair, n] of Object.entries(kunci)) for (const m of ada) if (m !== n) delete byEx[m][pair];
+}
+__name(pisahkanKoinKembar, "pisahkanKoinKembar");
 async function fetchGlobalTickers(db, sabar) {
   const rate = await ambilKurs(db);
   const H = { headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" } };
@@ -188,6 +208,7 @@ async function fetchGlobalTickers(db, sabar) {
     await tunggu(jeda[i] + Math.random() * 500);
     await coba(sources.filter(([n]) => !byEx[n] && n !== "KuCoin"));
   }
+  await pisahkanKoinKembar(db, byEx);
   const errs = Object.entries(gagal).map(([n, x]) => n + " " + x);
   const ex = ["OKX", "KuCoin", "Gate"].find((n) => byEx[n]);
   if (!ex) throw new Error((Object.values(gagal).every((x) => x === "429") ? "bursa sedang membatasi permintaan harga" : "harga dari semua bursa gagal diambil") + " (" + errs.join(", ") + ")");
@@ -339,6 +360,68 @@ function aiPredict(c, hist) {
   return { p: hit / w, ret: ret / w, n: d.length, dist: d.reduce((a, x) => a + x.d, 0) / d.length };
 }
 __name(aiPredict, "aiPredict");
+// ===================== PUMP DETECTOR: INFO SAJA, tidak ikut suara Dewan dan tidak membeli =====================
+// Memindai sampai 150 koin teramai di Gate (satu bursa supaya riwayatnya sebanding). Riwayat disimpan 1 baris per siklus agar hemat.
+var PUMP = { MAX: 150, MIN_VOL: 5e9, MAX_SPREAD: 0.01, MIN_TITIK: 12, LAMA: 4 * 36e5, TARGET: 0.03, TAMPIL: 10 };
+var pumpNum = (x) => Number(x.toPrecision(7));
+function pumpNilai(a) {
+  const s = clamp01((a.mult - 1) / 3) * 45 + clamp01(1 + a.jarak / 0.02) * 25 + clamp01(a.chg1h / 0.02) * 15 + clamp01(a.rng / 0.05) * 15;
+  // sudah naik > 20% dlm 24 jam = rawan pucuk; volume > 6x sering justru puncak keramaian
+  return Math.round(Math.max(0, Math.min(100, s - clamp01((a.chg24 - 0.2) / 0.2) * 30 - (a.mult > 6 ? 15 : 0))));
+}
+__name(pumpNilai, "pumpNilai");
+function pumpStatus(a) {
+  if (a.mult >= 2 && a.jarak >= 3e-3 && a.chg1h > 5e-3) return "BREAKOUT";
+  if (a.mult >= 2.5 && a.jarak >= -0.01 && a.chg1h >= 5e-3 && a.chg1h < 0.03) return "PRE-PUMP";
+  if (a.mult >= 2 && Math.abs(a.chg1h) < 0.01) return "AKUMULASI";
+  if (a.mult >= 1.5 && a.chg1h > -0.01) return "PANTAU";
+  return null;
+}
+__name(pumpStatus, "pumpStatus");
+async function pumpScan(db, gate, now) {
+  await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS pump_snap (ts INTEGER PRIMARY KEY, d TEXT)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS pump_log (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, ts INTEGER, status TEXT, score INTEGER, entry REAL, naik REAL DEFAULT 0, turun REAL DEFAULT 0, akhir REAL, selesai INTEGER DEFAULT 0)")
+  ]);
+  const koin = Object.values(gate).filter((t) => t.vol >= PUMP.MIN_VOL && (t.ask - t.bid) / t.last <= PUMP.MAX_SPREAD && !holdStable.test(t.pair) && !/^(usd|rlusd|eurc|eur)[a-z0-9]{0,3}_idr$/.test(t.pair)).sort((a, b) => b.vol - a.vol).slice(0, PUMP.MAX);
+  const lama = (await db.prepare("SELECT ts, d FROM pump_snap WHERE ts > ? AND ts < ? ORDER BY ts").bind(now - PUMP.LAMA - 10 * 6e4, now - 6e4).all()).results.map((x) => ({ ts: x.ts, d: JSON.parse(x.d) }));
+  const cari = (pair, umur, tol) => {
+    let b = null, bd = tol;
+    for (const x of lama) { const j = Math.abs(now - umur - x.ts); if (x.d[pair] && j <= bd) { b = x.d[pair]; bd = j; } }
+    return b;
+  };
+  const hasil = [];
+  for (const t of koin) {
+    const a = cari(t.pair, 15 * 6e4, 6 * 6e4), b = cari(t.pair, 60 * 6e4, 12 * 6e4);
+    const h = lama.filter((x) => x.d[t.pair]).map((x) => x.d[t.pair][0]);
+    if (!a || !b || !(b[1] > 0) || h.length < PUMP.MIN_TITIK) continue;
+    const hi = Math.max(...h), lo = Math.min(...h);
+    const k = { pair: t.pair, harga: t.last, mult: Math.max(0, 1 + 24 * (t.vol - b[1]) / b[1]), chg15: t.last / a[0] - 1, chg1h: t.last / b[0] - 1, chg24: t.p24 > 0 ? t.last / t.p24 - 1 : 0, jarak: t.last / hi - 1, rng: hi / lo - 1 };
+    k.status = pumpStatus(k);
+    if (k.status) { k.score = pumpNilai(k); hasil.push(k); }
+  }
+  hasil.sort((x, y) => y.score - x.score);
+  // catat hasil nyata tiap sinyal selama 4 jam, supaya ketepatannya bisa dilihat
+  const st = [
+    db.prepare("INSERT OR REPLACE INTO pump_snap (ts, d) VALUES (?, ?)").bind(now, JSON.stringify(Object.fromEntries(koin.map((t) => [t.pair, [pumpNum(t.last), pumpNum(t.vol)]])))),
+    db.prepare("DELETE FROM pump_snap WHERE ts < ?").bind(now - 5 * 36e5),
+    db.prepare("DELETE FROM pump_log WHERE ts < ?").bind(now - 30 * 864e5)
+  ];
+  const jalan = (await db.prepare("SELECT * FROM pump_log WHERE selesai = 0").all()).results;
+  for (const g of jalan) {
+    const t = gate[g.pair], umur = now - g.ts;
+    if (!t) { if (umur > 2 * PUMP.LAMA) st.push(db.prepare("DELETE FROM pump_log WHERE id = ?").bind(g.id)); continue; }
+    const x = t.last / g.entry - 1;
+    st.push(db.prepare("UPDATE pump_log SET naik = ?, turun = ?, akhir = ?, selesai = ? WHERE id = ?").bind(Math.max(g.naik, x), Math.min(g.turun, x), x, umur >= PUMP.LAMA ? 1 : 0, g.id));
+  }
+  const dipantau = new Set(jalan.map((g) => g.pair));
+  for (const k of hasil) if (k.status !== "PANTAU" && !dipantau.has(k.pair)) st.push(db.prepare("INSERT INTO pump_log (pair, ts, status, score, entry) VALUES (?, ?, ?, ?, ?)").bind(k.pair, now, k.status, k.score, k.harga));
+  await db.batch(st);
+  const stat = (await db.prepare("SELECT status, COUNT(*) AS n, SUM(CASE WHEN naik >= " + PUMP.TARGET + " THEN 1 ELSE 0 END) AS kena, AVG(akhir) AS rata FROM pump_log WHERE selesai = 1 GROUP BY status").all()).results;
+  const n = (x) => hasil.filter((k) => k.status === x).length;
+  return { ts: now, dipindai: koin.length, prepump: n("PRE-PUMP"), breakout: n("BREAKOUT"), akumulasi: n("AKUMULASI"), menit: lama.length ? Math.round((now - lama[0].ts) / 6e4) : 0, stat, list: hasil.slice(0, PUMP.TAMPIL) };
+}
+__name(pumpScan, "pumpScan");
 async function runCycle(env, source = "cron") {
   const db = env.DB;
   const now = Date.now();
@@ -809,8 +892,12 @@ async function runCycle(env, source = "cron") {
   if (closes > 0 || !lastEq || now - lastEq.ts >= 30 * 6e4) {
     stmts.push(db.prepare("INSERT INTO equity (ts, equity) VALUES (?, ?)").bind(now, equityNow));
   }
+  let pump = null;
+  try { pump = JSON.parse(cfg.cycle || "{}").pump || null; } catch (e) {}
+  if (byEx && byEx.Gate) try { pump = await pumpScan(db, byEx.Gate, now); } catch (e) { pump = { ...(pump || {}), error: e.message }; }
   const cycle = {
     ts: now,
+    pump,
     source,
     running,
     src,
@@ -2355,6 +2442,17 @@ button{font-family:var(--font)}
 .grow .gs{font-size:10.5px;font-weight:800;color:var(--g);border:1.5px solid var(--g);border-radius:7px;padding:1px 7px;flex:none}
 .sc{font-weight:800;font-size:11px;border-radius:6px;padding:0 5px;margin-left:4px}
 .sc.KUAT{color:#04210e;background:var(--green)}.sc.SEDANG{color:#2a1d00;background:var(--gold)}.sc.LEMAH{color:#fff;background:#4a5380}
+.phead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.phead b{display:block;font-size:20px;font-weight:800;letter-spacing:.3px}.phead small{color:var(--mute);font-size:11px}
+.pdon{font-size:11px;font-weight:700;border-radius:999px;padding:4px 10px;background:#0f3a24;color:var(--green);white-space:nowrap}
+.pdon.off{background:#3a2c0f;color:var(--gold)}
+.pdk{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.pdk div{background:#16224a;border-radius:12px;padding:10px}.pdk b{display:block;font-size:24px}.pdk small{color:#c5cbe6;font-size:11.5px}
+.pdc{background:#16224a;border-radius:12px;padding:11px 12px;margin-top:8px}
+.pdc .r{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px;color:#c5cbe6}
+.pdc .r+.r{margin-top:6px}.pdc .r>b{font-size:16px;color:#fff}.pdc .sk{font-size:20px !important}
+.pdc .bd{font-size:11px;font-weight:800;border-radius:999px;padding:3px 10px;color:var(--b);background:color-mix(in srgb,var(--b) 18%,transparent)}
+.pdc .bar{height:7px;border-radius:4px;background:#33406e;margin:7px 0;overflow:hidden}.pdc .bar i{display:block;height:100%;background:var(--green);border-radius:4px}
 .mform{display:grid;gap:8px;margin-top:6px}
 .holdc{border-color:#2a7fa8;box-shadow:0 0 22px #38e1ff33}
 .holdc .sbig b{font-size:22px}
@@ -2557,6 +2655,19 @@ button{font-family:var(--font)}
       <div class="note" id="hNote"></div>
     </div>
 
+    <div class="card" data-tab="flow">
+      <div class="phead"><div><b>PUMP DETECTOR</b><small>HARGA RUPIAH · DATA GATE</small></div><span id="pdOn" class="pdon"></span></div>
+      <div class="pdk">
+        <div><b id="pdN">–</b><small>Koin dipindai</small></div>
+        <div><b id="pdP" style="color:var(--green)">–</b><small>Pre-pump</small></div>
+        <div><b id="pdB" style="color:var(--gold)">–</b><small>Breakout</small></div>
+      </div>
+      <div class="sh">Kandidat pump teratas</div>
+      <div id="pdList"></div>
+      <div class="sh">Hasil nyata setelah 4 jam</div>
+      <div id="pdStat"></div>
+      <div class="note"><b>PRE-PUMP</b>: volume melonjak, harga mulai naik dekat puncak 4 jam. <b>BREAKOUT</b>: menembus puncak 4 jam. <b>AKUMULASI</b>: volume naik, harga masih diam. <b>PANTAU</b>: baru mulai ramai. Skor bukan persen peluang untung. Panel ini info saja, bot tidak membeli dari sini.</div>
+    </div>
     <div class="card" data-tab="flow">
       <div class="sec"><span>Screener · Live Flow</span><span id="age"></span></div>
       <div class="flow" id="flow"></div>
@@ -2818,6 +2929,27 @@ function renderHold(s){
   $('hNote').textContent = 'Aturan: koin & BTC tren naik (harga & SMA20 di atas SMA50) · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL ' + (h.cfg.SL_BELOW * 100) + '% di bawah support terdalam · jual 1/3 di R1 lalu SL naik ke modal · jual 1/3 di R2 lalu SL naik ke R1 · sisa di R3 · maks ' + h.cfg.MAX_DAYS + ' hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin.' + (h.error ? ' Error: ' + h.error : '');
 }
 
+function renderPump(p){
+  const on = $('pdOn');
+  if (!p || !p.ts) { on.className = 'pdon off'; on.textContent = 'MENUNGGU'; $('pdList').innerHTML = '<div class="empty">' + (p && p.error ? 'Gagal memindai: ' + esc(p.error) : 'Aktif setelah siklus berikutnya.') + '</div>'; $('pdStat').innerHTML = ''; return; }
+  const telat = Date.now() - p.ts > 16 * 6e4, panas = p.menit < 50;
+  on.className = 'pdon' + (telat || panas ? ' off' : '');
+  on.textContent = telat ? 'DATA ' + tm(p.ts) : panas ? 'PEMANASAN ' + p.menit + '/50 mnt' : 'ONLINE · ' + tm(p.ts);
+  const d2 = (n) => String(n).padStart(2, '0');
+  $('pdN').textContent = p.dipindai; $('pdP').textContent = d2(p.prepump); $('pdB').textContent = d2(p.breakout);
+  const W = {'PRE-PUMP': 'var(--green)', BREAKOUT: 'var(--gold)', AKUMULASI: 'var(--cyan)', PANTAU: '#ff7a1a'};
+  const naik = (x) => '<span class="' + (x >= 0 ? 'up' : 'down') + '">' + pct(x, 1) + '</span>';
+  $('pdList').innerHTML = p.list.map((k) =>
+    '<div class="pdc" style="--b:' + W[k.status] + '"><div class="r"><b>' + esc(sym(k.pair)) + '/IDR</b><span class="bd">' + k.status + '</span></div>' +
+    '<div class="r"><span>AI SCORE</span><b class="sk">' + k.score + '/100</b></div><div class="bar"><i style="width:' + k.score + '%"></i></div>' +
+    '<div class="r"><span>Volume abnormal</span><b class="up" style="font-size:14px">' + (k.mult >= 1 ? '+' : '') + Math.round((k.mult - 1) * 100) + '%</b></div>' +
+    '<div class="r"><span>' + price(k.harga) + '</span><span>15m ' + naik(k.chg15) + ' · 1j ' + naik(k.chg1h) + ' · 24j ' + naik(k.chg24) + '</span></div>' +
+    (k.chg24 > 0.2 ? '<div class="r" style="color:var(--gold)">⚠ sudah naik tinggi 24 jam, rawan pucuk</div>' : '') + '</div>'
+  ).join('') || '<div class="empty">' + (panas ? 'Mengumpulkan data, butuh sekitar 1 jam.' : 'Belum ada koin dengan volume abnormal.') + '</div>';
+  $('pdStat').innerHTML = ['PRE-PUMP', 'BREAKOUT', 'AKUMULASI'].map((n) => { const x = p.stat.find((q) => q.status === n);
+    return '<div class="pdc r" style="--b:' + W[n] + '"><div class="r"><span class="bd">' + n + '</span><span>' + (x ? x.n + ' sinyal · sempat naik 3%: <b>' + Math.round(x.kena / x.n * 100) + '%</b> · rata-rata ' + naik(x.rata) : 'belum ada data') + '</span></div></div>'; }).join('');
+}
+
 function renderGuards(s){
   const g = (s.cycle && s.cycle.guard) || null;
   if (!g) { $('guards').innerHTML = '<div class="empty">Aktif setelah siklus berikutnya.</div>'; $('gStat').textContent = ''; return; }
@@ -2942,6 +3074,7 @@ function render(s){
   }).join('') : '<div class="empty">Menunggu siklus berikutnya untuk memuat harga…</div>';
   $('wage').textContent = c.ts ? tm(c.ts) : '';
 
+  renderPump(c.pump);
   $('flow').innerHTML = (c.top || []).map((t) =>
     '<div class="chip' + (t.flag ? ' flag' : '') + '"><b>$' + esc(sym(t.pair)) + '</b>' + (t.lbl ? '<span class="sc ' + t.lbl + '">' + t.score + '</span>' : '') +
     '<small>vol ' + (t.mult != null ? t.mult.toFixed(1) + '×' : '–') + ' · 15m ' + pct(t.chg15) + '</small>' +
