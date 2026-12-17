@@ -806,7 +806,7 @@ async function runCycle(env, source = "cron") {
       L("BUY RADAR", "HOT", r.pair, `${Math.round(r.ratio * 100)}% transaksi beli agresif \xB7 ${r.n} transaksi / ${r.mins} mnt \xB7 paus beli ${r.bigB} vs jual ${r.bigS} \xB7 ${r.ex}`);
       alertMap[r.pair] = now;
       alertChanged = true;
-      notif.push({ action: "HOT", pair: r.pair, reason: `${Math.round(r.ratio * 100)}% beli agresif \xB7 vol ${r.mult ? r.mult.toFixed(1) : "?"}\xD7 \xB7 paus beli ${r.bigB} vs jual ${r.bigS} (info, bukan perintah beli)` });
+      notif.push({ action: "HOT", pair: r.pair, reason: `${Math.round(r.ratio * 100)}% beli agresif \xB7 vol ${r.mult ? r.mult.toFixed(1) : "?"}\xD7 \xB7 paus beli ${r.bigB} vs jual ${r.bigS}` });
     }
   }
   if (alertChanged) {
@@ -991,7 +991,7 @@ async function runCycle(env, source = "cron") {
   if (ramaiBaru.length) {
     const usd = (v) => "$" + Math.round(v).toLocaleString("id-ID");
     const isi = ramaiBaru.map((x) => `\u{1F525} <b>${sym(x.pair)}</b> naik <b>${pct(x.naik)}</b> dlm ${x.dlm}\nHarga: ${price(x.harga)}\nPembeli: <b>${Math.round(x.ratio * 100)}%</b> (beli ${usd(x.buyUsd)} vs jual ${usd(x.sellUsd)} \xB7 ${x.n} transaksi / ${x.mins} mnt)\nVolume: ${x.mult.toFixed(1)}\xD7 rata-rata \xB7 24 jam ${pct(x.chg24 || 0)} \xB7 ${x.ex}` + ((x.chg24 || 0) >= 0.15 ? "\n\u26A0\uFE0F Sudah naik jauh dlm 24 jam, rawan pucuk" : ""));
-    await kirimTelegram(env, "\u{1F525} <b>NAIK 1-3% \xB7 PEMBELI RAMAI</b>\n\n" + isi.join("\n\n") + "\n\n<i>Info saja, bukan perintah beli.</i>" + (env.PUBLIC_URL ? "\n" + env.PUBLIC_URL : ""));
+    await kirimTelegram(env, "\u{1F525} <b>NAIK 1-3% \xB7 PEMBELI RAMAI</b>\n\n" + isi.join("\n\n") + (env.PUBLIC_URL ? "\n" + env.PUBLIC_URL : ""));
     // koin yang sama tidak diulang di pesan umum
     for (let i = notif.length - 1; i >= 0; i--) if ((notif[i].action === "NAIK" || notif[i].action === "HOT") && ramaiBaru.some((x) => x.pair === notif[i].pair)) notif.splice(i, 1);
   }
@@ -2900,7 +2900,7 @@ button{font-family:var(--font)}
       <div class="sec"><span>🔥 Naik 1–3% · Pembeli Ramai</span><span id="rmAge"></span></div>
       <div id="rmNow"></div>
       <div id="rmHist"></div>
-      <div class="note">Dicek tiap 5 menit: naik 1–3% (15 menit / 1 jam), pembeli ≥ 60%, volume di atas rata-rata. Info saja, bukan perintah beli.</div>
+      <div class="note">Dicek tiap 5 menit: naik 1–3% (15 menit / 1 jam), pembeli ≥ 60%, volume di atas rata-rata.</div>
     </div>
     <div class="card" data-tab="home">
       <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#38e1ff" stroke-width="2"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M2 12h3M19 12h3"/></svg>KANTOR AI</span><span>15 karyawan</span></div>
@@ -3352,7 +3352,7 @@ window.K3 = (() => {
     const r = cari(o.l.agent === 'PRE-PUMP BUYER' ? 'PRE-PUMP BUYER' : 'EXECUTOR'); pesta = { u: 0, beli: true, r, teks: o }; fokus = null;
     for (const q of R) if (q.st === 'duduk') q.senang = q === r ? 6.5 : !q.i ? 5.5 : 3.6 + (q.i % 4) * .4;
     for (let i = 0; i < 90; i++) { const a = i * 2.4, v = 1 + (i % 9) * .35; koin.push({ x: r.dx, y: 1.4, z: r.dz, vx: cos(a) * v, vy: 5 + (i % 7) * .6, vz: sin(a) * v, r: i, j: i % 3 > 0, c: [HIJAU, CYAN, MERAH, EMAS, r.w][i % 5], d: (i % 6) * .25 }); }
-    const b = $('k3Beli'); b.innerHTML = '<b>🚀 ' + (o.contoh ? 'CONTOH BUY' : 'BUY ' + esc(sym(o.l.pair))) + '</b><span>' + esc(o.contoh ? 'Hanya contoh animasi, bukan transaksi' : tm(o.l.ts) + ' · ' + String(o.l.reason).slice(0, 90)) + '</span>'; b.classList.add('on');
+    const b = $('k3Beli'); b.innerHTML = '<b>🚀 ' + (o.contoh ? 'CONTOH BUY' : 'BUY ' + esc(sym(o.l.pair))) + '</b><span>' + esc(o.contoh ? 'Semangat berusaha! 💪' : tm(o.l.ts) + ' · ' + String(o.l.reason).slice(0, 90)) + '</span>'; b.classList.add('on');
   }
   function urus(dt) {
     for (const r of R) langkah(r, dt);
@@ -3419,7 +3419,7 @@ window.K3 = (() => {
     if (!data && demo <= 0) { i.innerHTML = '<b>' + (padam ? '🌙 Kantor tutup sementara' : '⏳ Memuat…') + '</b><p>' + esc(padam) + '</p>'; return; }
     if (f) { i.innerHTML = '<b>' + f.emoji + ' ' + esc(f.nama) + '<em style="background:' + (malam || !f.aktif ? '#5b6c7d' : '#0b7a4b') + '">' + esc(malam ? 'ISTIRAHAT' : f.cap) + '</em></b><span>' + esc(f.tugas) + '</span><p>' + esc(f.kata) + '</p>'; return; }
     const c = data && data.cycle, n = R.filter((r) => r.aktif).length;
-    i.innerHTML = demo > 0 ? '<b>🎬 Mode contoh</b><p>Semua kejadian ini hanya contoh animasi, bukan transaksi.</p>' : data._malam ? '<b>🌙 ' + (data._telat ? 'Bot belum melapor' : 'Bot dijeda') + '</b><p>' + (data._telat && c ? 'Laporan terakhir ' + tglS(c.ts) + '. ' : '') + 'Semua karyawan istirahat.</p>' : '<b>🏢 ' + n + ' sibuk · ' + (15 - n) + ' siaga</b><p>Ketuk karyawan untuk melihat pekerjaannya. Geser untuk memutar, cubit untuk memperbesar.</p>';
+    i.innerHTML = demo > 0 ? '<b>🎬 Mode contoh</b><p>Semangat berusaha! 💪</p>' : data._malam ? '<b>🌙 ' + (data._telat ? 'Bot belum melapor' : 'Bot dijeda') + '</b><p>' + (data._telat && c ? 'Laporan terakhir ' + tglS(c.ts) + '. ' : '') + 'Semua karyawan istirahat.</p>' : '<b>🏢 ' + n + ' sibuk · ' + (15 - n) + ' siaga</b><p>Ketuk karyawan untuk melihat pekerjaannya. Geser untuk memutar, cubit untuk memperbesar.</p>';
   }
   function update(s) {
     if (!siap) return; const c = s.cycle; data = s; s._telat = !c || Date.now() - c.ts > 16 * 6e4; s._malam = s._telat || !s.running;
