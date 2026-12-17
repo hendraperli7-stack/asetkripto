@@ -18,7 +18,7 @@ var CFG = {
   // Scanner v2: volume > 5x rata-rata = pucuk pompa, diabaikan (akurasi 20%)
   MIN_RNG4H: 0.025,
   // Scanner v2: rentang harga 4 jam >= 2,5% (koin terlalu tenang tidak sanggup kena TP +3%; BTC/ETH/SOL dkk 0 dari 13)
-  SIG_VER: 3,
+  SIG_VER: 4,
   DEWAN_MIN: 3,
   // Dewan AI: beli hanya jika total suara agen >= 3
   DEWAN_FULL: 5,
@@ -26,13 +26,15 @@ var CFG = {
   DEWAN_EXIT: 4,
   // Dewan AI: jual lebih awal jika suara bahaya >= 4 (posisi minimal 15 menit)
   // v3: aturan akurasi tingkat tinggi
-  PART_TP: 0.015,
-  // v3: jual separuh di +1,5%, sisa posisi SL dipindah ke harga beli (impas)
+  PART_TP: 0,
+  // v4: jual separuh DIMATIKAN (0). Posisi dijual utuh di TP +3% atau trailing. (v3: separuh di +1,5%)
   PART_FRAC: 0.5,
   SL_MIN: 0.015,
-  SL_MAX: 0.025,
+  SL_MAX: 0.015,
   SL_RNG: 0.4,
-  // v3: SL mengikuti gerak koin = 40% rentang 4 jam, dibatasi 1,5%-2,5%
+  // v4: SL tetap 1,5% untuk semua koin (v3: 1,5%-2,5% sesuai gerak koin)
+  LEARN_N: 30,
+  // v4: "Belajar dari akurasi" hanya menilai 30 sinyal terakhir per label
   // Versi aturan sinyal: statistik akurasi dihitung ulang dari versi ini
   MAX_SPREAD: 5e-3,
   // Rug Check: spread bid/ask maks 0,5%
@@ -291,6 +293,44 @@ function scoreSignal(c, btc1h) {
   s -= clamp01(((c.chg24 || 0) - 0.15) / 0.15) * 50;
   return Math.round(Math.max(0, Math.min(100, s)));
 }
+// Belajar dari akurasi: nilai 30 sinyal TERAKHIR per label. Selama versi aturan baru belum punya 30 sinyal,
+// putusan blokir versi sebelumnya tetap berlaku (ganti versi tidak otomatis membuka blokir).
+async function hitungBelajar(db) {
+  const baca = async (syarat) => {
+    const out = {};
+    for (const r of (await db.prepare(`SELECT lbl, COUNT(*) AS n, SUM(CASE WHEN status = 'WIN' THEN 1 ELSE 0 END) AS w, AVG(ret) AS r FROM (SELECT lbl, status, ret, ROW_NUMBER() OVER (PARTITION BY lbl ORDER BY resolved_at DESC, id DESC) AS rn FROM signals WHERE status != 'PENDING' AND rug = 1 AND lbl IS NOT NULL AND ${syarat}) WHERE rn <= ${CFG.LEARN_N} GROUP BY lbl`).all()).results)
+      out[r.lbl] = { n: r.n, acc: r.n ? r.w / r.n : 0, exp: r.r - 2 * CFG.FEE };
+    return out;
+  };
+  const baru = await baca(`COALESCE(ver, 1) = ${CFG.SIG_VER}`), lama = await baca(`COALESCE(ver, 1) = ${CFG.SIG_VER - 1}`);
+  const learn = {};
+  for (const lbl of new Set([...Object.keys(baru), ...Object.keys(lama)])) {
+    const x = baru[lbl] || { n: 0, acc: 0, exp: 0 }, y = lama[lbl];
+    const cukup = x.n >= CFG.SIG_MIN_N;
+    const warisan = !cukup && !!y && y.n >= CFG.SIG_MIN_N && y.exp < 0;
+    learn[lbl] = { ...x, blocked: cukup ? x.exp < 0 : warisan, warisan, lamaExp: y ? y.exp : null, lamaN: y ? y.n : 0 };
+  }
+  return learn;
+}
+__name(hitungBelajar, "hitungBelajar");
+// Nilai satu sinyal uji. v4: SL / TP +3% / trailing / 12 jam, sama dengan aturan jual bot dan memakai harga nyata.
+// Sinyal v3 yang masih berjalan diselesaikan dengan aturan v3 (jual separuh +1,5%).
+function nilaiSinyal(g, r, age) {
+  const gsl = g.sl || CFG.SL;
+  if ((g.ver || 1) < 4) {
+    const PT = 0.015;
+    if ((g.max_gain || 0) >= PT) return { fin: 0.5 * PT + 0.5 * (r >= CFG.TP ? r : Math.max(r, 0)), status: r >= CFG.TP || r <= 0 || age >= CFG.MAX_HOLD_MS ? "WIN" : "PENDING" };
+    if (r >= CFG.TP) return { fin: 0.5 * PT + 0.5 * r, status: "WIN" };
+    if (r >= PT) return { fin: r, status: "PENDING" };
+    return { fin: r, status: r <= -gsl ? "LOSS" : age >= CFG.MAX_HOLD_MS ? "TIMEOUT" : "PENDING" };
+  }
+  const puncak = Math.max(g.max_gain || 0, r);
+  if (r >= CFG.TP) return { fin: r, status: "WIN" };
+  if (r <= -gsl) return { fin: r, status: "LOSS" };
+  if (puncak >= CFG.TRAIL_START && (1 + r) / (1 + puncak) - 1 <= -CFG.TRAIL_GAP) return { fin: r, status: r > 2 * CFG.FEE ? "WIN" : "LOSS" };
+  return { fin: r, status: age >= CFG.MAX_HOLD_MS ? "TIMEOUT" : "PENDING" };
+}
+__name(nilaiSinyal, "nilaiSinyal");
 var slFor = (c) => c && c.rng4h != null ? Math.max(CFG.SL_MIN, Math.min(CFG.SL_MAX, c.rng4h * CFG.SL_RNG)) : CFG.SL_MIN;
 var scoreLabel = (s) => s >= 70 ? "KUAT" : s >= 50 ? "SEDANG" : "LEMAH";
 var sigGroup = /* @__PURE__ */ __name((mult) => mult >= 10 ? "10x+" : mult >= 5 ? "5-10x" : "2-5x", "sigGroup");
@@ -556,13 +596,13 @@ async function runCycle(env, source = "cron") {
     const slp = ov.sl ? ov.sl / 100 : (p.sl_pct || CFG.SL);
     if (!tahan && gain >= tpX) reason = `take profit ${pct(gain)}`;
     else if (!p.part && gain <= -slp) reason = `stop loss ${pct(gain)}`;
-    else if (p.part && gain <= 0) reason = `impas: sisa posisi keluar di harga beli setelah separuh dijual +${(CFG.PART_TP * 100).toFixed(1)}%`;
+    else if (p.part && gain <= 0) reason = `impas: sisa posisi keluar di harga beli setelah separuh dijual`;
     else if (!tahan && peakGain >= CFG.TRAIL_START && fromPeak <= -CFG.TRAIL_GAP)
       reason = `trailing stop \xB7 puncak ${pct(peakGain)}, turun ${pct(fromPeak)}`;
     else if (!tahan && now - p.opened_at >= holdX) reason = `batas waktu 12 jam \xB7 ${pct(gain)}`;
     else if (c && c.mult !== null && c.mult < 0.8 && now - p.opened_at >= 60 * 6e4 && gain < 5e-3)
       reason = `volume pudar (${c.mult.toFixed(1)}\xD7) \xB7 ${pct(gain)}`;
-    if (!reason && !tahan && !p.part && gain >= CFG.PART_TP) {
+    if (CFG.PART_TP > 0 && !reason && !tahan && !p.part && gain >= CFG.PART_TP) {
       const sq = p.qty * CFG.PART_FRAC;
       const pro = sq * bid * (1 - CFG.FEE);
       cash += pro;
@@ -602,11 +642,7 @@ async function runCycle(env, source = "cron") {
   const streakLoss = lastTr.length >= CFG.STREAK_N && lastTr.every((t) => t.pnl <= 0);
   const streakUntil = streakLoss ? lastTr[0].closed_at + CFG.STREAK_PAUSE_MS : 0;
   const streakHit = streakUntil > now;
-  const learn = {};
-  for (const r of (await db.prepare(`SELECT lbl, COUNT(*) AS n, SUM(CASE WHEN status = 'WIN' THEN 1 ELSE 0 END) AS w, AVG(ret) AS r FROM signals WHERE status != 'PENDING' AND rug = 1 AND lbl IS NOT NULL AND COALESCE(ver, 1) >= ${CFG.SIG_VER} GROUP BY lbl`).all()).results) {
-    const exp = r.r - 2 * CFG.FEE;
-    learn[r.lbl] = { n: r.n, acc: r.n ? r.w / r.n : 0, exp, blocked: r.n >= CFG.SIG_MIN_N && exp < 0 };
-  }
+  const learn = await hitungBelajar(db);
   const flagged = cands.filter((c) => c.mult !== null && c.chg15 !== null && c.mult >= CFG.SPIKE_MULT && c.mult <= CFG.MAX_MULT && c.chg15 >= CFG.MIN_CHG15 && c.chg1h > 0 && c.rng4h != null && c.rng4h >= CFG.MIN_RNG4H).sort((a, b) => b.mult - a.mult);
   // ---------- AGEN BUY RADAR ----------
   // ---------- AGEN EARLY PUMP: volume mulai naik tapi harga belum lari (akumulasi diam-diam) ----------
@@ -719,7 +755,7 @@ async function runCycle(env, source = "cron") {
     const pp = predOf[c.pair];
     add("AI PREDICTION", pp == null ? 0 : pp >= 0.6 ? 2 : pp >= 0.5 ? 1 : pp < 0.4 ? -2 : 0, pp == null ? "belum cukup data" : "peluang " + Math.round(pp * 100) + "%");
     add("MARKET REGIME", regime === "NAIK" ? 1 : regime === "TURUN" && !trenBoleh(c) ? -3 : 0, regime === "TURUN" && trenBoleh(c) ? `turun, tapi peluang naik 2%+ ${Math.round(peluang2[c.pair] * 100)}%` : regime.toLowerCase());
-    const lr = learnAll[c.lbl];
+    const lr0 = learnAll[c.lbl], lr = lr0 && lr0.n ? lr0 : null;
     add("EVALUATOR", lr && lr.n >= 10 ? (lr.exp > 0 ? 1 : -1) : 0, lr ? `${c.lbl} ${Math.round(lr.acc * 100)}% dari ${lr.n}` : "belum ada rapor");
     add("RUG CHECK", c.spread <= CFG.MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 ? 0 : -3, c.chg24 > CFG.MAX_CHG24 ? "kejar pucuk" : c.spread > CFG.MAX_SPREAD ? "spread lebar" : "aman");
     const total = v.reduce((a, x) => a + x.n, 0);
@@ -781,19 +817,7 @@ async function runCycle(env, source = "cron") {
     const r = t.bid / g.entry - 1;
     const age = now - g.ts;
     const maxGain = Math.max(g.max_gain || 0, r), maxDd = Math.min(g.max_dd || 0, r);
-    let status = "PENDING";
-    const gsl = g.sl || CFG.SL;
-    const wasPart = (g.max_gain || 0) >= CFG.PART_TP;
-    let fin = r;
-    if (wasPart) {
-      // separuh sudah dijual di +1,5%; sisa keluar di TP, impas, atau batas waktu
-      const ex = r >= CFG.TP ? r : r <= 0 ? 0 : r;
-      fin = CFG.PART_FRAC * CFG.PART_TP + (1 - CFG.PART_FRAC) * ex;
-      if (r >= CFG.TP || r <= 0 || age >= CFG.MAX_HOLD_MS) status = "WIN";
-    } else if (r >= CFG.TP) { status = "WIN"; fin = CFG.PART_FRAC * CFG.PART_TP + (1 - CFG.PART_FRAC) * r; }
-    else if (r >= CFG.PART_TP) status = "PENDING";
-    else if (r <= -gsl) status = "LOSS";
-    else if (age >= CFG.MAX_HOLD_MS) status = "TIMEOUT";
+    const { fin, status } = nilaiSinyal(g, r, age);
     const r1 = g.ret1h == null && age >= 36e5 ? r : g.ret1h;
     const r4 = g.ret4h == null && age >= 4 * 36e5 ? r : g.ret4h;
     if (status !== "PENDING") sigResolved++;
@@ -845,7 +869,7 @@ async function runCycle(env, source = "cron") {
     if (!trenBoleh(c)) fails.push(`BTC harian turun dan peluang naik 2%+ ${peluang2[c.pair] == null ? "belum diketahui" : "hanya " + Math.round(peluang2[c.pair] * 100) + "%"} (syarat ${Math.round(CFG.TREN_MIN_P * 100)}%)`);
     if (dayHit) fails.push(`rem harian: ekuitas ${pct(dayPnl)} hari ini (batas ${pct(CFG.DAILY_LOSS, 0)})`);
     if (streakHit) fails.push(`istirahat: ${CFG.STREAK_N}x rugi beruntun, lanjut ${new Date(streakUntil + 7 * 36e5).toISOString().slice(11, 16)}`);
-    if (learn[c.lbl] && learn[c.lbl].blocked) fails.push(`belajar: sinyal ${c.lbl} rugi rata-rata ${pct(learn[c.lbl].exp)} dari ${learn[c.lbl].n} sinyal`);
+    if (learn[c.lbl] && learn[c.lbl].blocked) fails.push(learn[c.lbl].warisan ? `belajar: sinyal ${c.lbl} masih diblokir, aturan v${CFG.SIG_VER} baru ${learn[c.lbl].n}/${CFG.SIG_MIN_N} sinyal uji` : `belajar: sinyal ${c.lbl} rugi rata-rata ${pct(learn[c.lbl].exp)} dari ${learn[c.lbl].n} sinyal terakhir`);
     const dw = dewanOf[c.pair];
     if (dw && !dw.ok) fails.push(`Dewan AI menolak: suara ${dw.total} < ${CFG.DEWAN_MIN} \u2192 ${dewanTxt(dw)}`);
     if (accMin > 0) {
@@ -2032,6 +2056,7 @@ async function resetAccount(env) {
     cfgStmt(db, "cash", start),
     cfgStmt(db, "started_at", Math.floor(now / 1e3)),
     cfgStmt(db, "cycle", ""),
+    cfgStmt(db, "day_key", ""), // rem harian dihitung ulang dari modal baru
     db.prepare("INSERT INTO equity (ts, equity) VALUES (?, ?)").bind(now, start),
     db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "LOGGER", "RESET", "-", "akun paper direset ke " + idr(start))
   ]);
@@ -2709,7 +2734,7 @@ button{font-family:var(--font)}
 
     <div class="card" data-tab="sinyal">
       <div class="sec"><span>Akurasi Sinyal</span><span id="sgAge"></span></div>
-      <div class="sbig"><div><b id="sgAcc">–</b><small>akurasi (kena +<span id="sgTp"></span> sebelum SL)</small></div><div><b id="sgExp">–</b><small>rata-rata hasil / sinyal</small></div></div>
+      <div class="sbig"><div><b id="sgAcc">–</b><small>akurasi (untung setelah fee · target +<span id="sgTp"></span>)</small></div><div><b id="sgExp">–</b><small>rata-rata hasil / sinyal</small></div></div>
       <div class="pipe" style="margin-top:8px">
         <div><small>SELESAI</small><b id="sgN">–</b><small id="sgN2"></small></div>
         <div><small>MENANG</small><b id="sgW" class="up">–</b><small id="sgW2"></small></div>
@@ -2855,7 +2880,7 @@ function agentCards(s){
       idr(s.equity) + ' · ' + s.stats.trades + ' penutupan', c.closes > 0 ? 'UPDATE' : 'IDLE'],
     ['MARKET REGIME','Membaca kondisi pasar','Pasar turun = beli selektif, ukuran 50%',
       rg ? rg.note + ' · ukuran ×' + (rg.size || 0).toFixed(2) + (rg.fng ? ' · Fear&Greed ' + rg.fng.v + ' (' + rg.fng.cls + ')' : '') : 'Aktif setelah siklus berikutnya', rg ? rg.name : 'IDLE'],
-    ['EXIT MANAGER','Jual separuh di +' + ((s.cfg.PART_TP || 0) * 100).toFixed(1).replace('.', ',') + '%, sisa dijaga impas','SL ' + ((s.cfg.SL_MIN || 0) * 100).toFixed(1).replace('.', ',') + '–' + ((s.cfg.SL_MAX || 0) * 100).toFixed(1).replace('.', ',') + '% sesuai gerak koin · trailing',
+    ['EXIT MANAGER','Jual utuh di +' + (s.cfg.TP * 100).toFixed(0) + '% atau trailing','SL ' + (s.cfg.SL_MAX * 100).toFixed(1).replace('.', ',') + '% · trailing aktif mulai +' + (s.cfg.TRAIL_START * 100).toFixed(1).replace('.', ',') + '%',
       s.open.length ? s.open.map((p) => sym(p.pair) + ' ' + pct(p.bid / p.entry - 1, 1) + (p.part ? ' ½✓ impas' : ' SL ' + pct(-(p.sl_pct || s.cfg.SL), 1))).join(' · ') : (lx ? 'Terakhir: ' + lx.action.toLowerCase() + ' ' + sym(lx.pair) : 'Tidak ada posisi dijaga'), s.open.length ? 'JAGA' : 'IDLE'],
     ['BUY RADAR','Deteksi koin yang banyak dibeli','Baca transaksi beli vs jual + paus',
       rd.length ? rd.slice(0, 3).map((r) => sym(r.pair) + ' ' + (r.ratio == null ? '–' : Math.round(r.ratio * 100) + '% beli') + (r.lbl === 'DIBORONG' ? ' 🐋' : '')).join(' · ') : 'Belum ada koin berlonjakan volume', rd.some((r) => r.lbl === 'DIBORONG') ? 'DIBORONG' : rd.length ? 'SCAN' : 'IDLE'],
@@ -2957,15 +2982,15 @@ function renderGuards(s){
   const rows = [];
   const add = (ico, ok, title, sub, st) => rows.push('<div class="grow" style="--g:' + (ok ? 'var(--green)' : 'var(--red)') + '"><span class="gi">' + ico + '</span><div class="gb"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></div><span class="gs">' + esc(st) + '</span></div>');
   add('₿', !g.marketBad, 'Filter pasar BTC', 'BTC ' + P(g.btc15) + ' 15m · ' + P(g.btc1h) + ' 1j · stop beli kalau turun ≥1%/1j', g.marketBad ? 'BAHAYA' : 'AMAN');
-  add('◎', true, 'Skor sinyal min ' + g.minScore, 'v3: vol 2-5× + naik 1-3% 15m + tren 1j + rentang 4j ≥2,5% + BTC · dipotong bila naik >15% dlm 24j · KUAT 25% · SEDANG 15%', 'AKTIF');
+  add('◎', true, 'Skor sinyal min ' + g.minScore, 'v4: vol 2-5× + naik 1-3% 15m + tren 1j + rentang 4j ≥2,5% + BTC · dipotong bila naik >15% dlm 24j · KUAT 25% · SEDANG 15%', 'AKTIF');
   add('📈', true, 'Tren BTC harian', g.btcDayOk == null ? 'menunggu data candle harian' : g.btcDayOk ? 'BTC di atas SMA20 harian' : 'BTC di bawah SMA20 harian · hanya beli koin dengan peluang naik 2%+ minimal ' + Math.round(s.cfg.TREN_MIN_P * 100) + '% · ukuran 50%', g.btcDayOk === false ? 'SELEKTIF' : 'AMAN');
-  add('½', true, 'Ambil untung sebagian', 'Jual separuh di +' + ((s.cfg.PART_TP || 0) * 100).toFixed(1).replace('.', ',') + '%, sisa SL ke harga beli · SL awal ' + ((s.cfg.SL_MIN || 0) * 100).toFixed(1).replace('.', ',') + '–' + ((s.cfg.SL_MAX || 0) * 100).toFixed(1).replace('.', ',') + '% sesuai gerak koin', 'AKTIF');
+  add('🎯', true, 'Jual v4: TP +' + (s.cfg.TP * 100).toFixed(0) + '% · SL -' + (s.cfg.SL_MAX * 100).toFixed(1).replace('.', ',') + '%', 'Dijual utuh, tidak separuh lagi · setelah +' + (s.cfg.TRAIL_START * 100).toFixed(1).replace('.', ',') + '%, jual kalau turun ' + (s.cfg.TRAIL_GAP * 100).toFixed(0) + '% dari puncak', 'AKTIF');
   add('⛔', !g.dayHit, 'Rem harian ' + Math.round(g.dailyLoss * 100) + '%', 'Ekuitas hari ini ' + P(g.dayPnl), g.dayHit ? 'BERHENTI' : 'AMAN');
   add('☕', !g.streakHit, 'Istirahat setelah 3 rugi beruntun', g.streakHit ? 'Lanjut pukul ' + tm(g.streakUntil) : 'Tidak sedang rugi beruntun', g.streakHit ? 'ISTIRAHAT' : 'AMAN');
   const L = g.learn || {};
-  const ln = ['KUAT', 'SEDANG', 'LEMAH'].map((k) => L[k] ? k + ' ' + L[k].n + 'x ' + P(L[k].exp) + (L[k].blocked ? ' ✕' : '') : k + ' 0x').join(' · ');
+  const ln = ['KUAT', 'SEDANG', 'LEMAH'].map((k) => { const x = L[k]; return k + ' ' + (x ? x.n : 0) + '/' + s.cfg.SIG_MIN_N + (x && x.n ? ' ' + P(x.exp) : '') + (x && x.blocked ? (x.warisan ? ' ✕ (v3 ' + P(x.lamaExp) + ')' : ' ✕') : ''); }).join(' · ');
   const anyBlock = Object.values(L).some((x) => x.blocked);
-  add('🧠', !anyBlock, 'Belajar dari akurasi', ln + ' (aktif setelah ' + s.cfg.SIG_MIN_N + ' sinyal)', anyBlock ? 'BLOKIR' : 'BELAJAR');
+  add('🧠', !anyBlock, 'Belajar dari akurasi', ln + ' · sinyal uji v4, dinilai dari ' + s.cfg.LEARN_N + ' terakhir', anyBlock ? 'BLOKIR' : 'BELAJAR');
   $('guards').innerHTML = rows.join('');
   const bad = g.marketBad || g.dayHit || g.streakHit, sel = !bad && g.btcDayOk === false;
   $('gStat').textContent = bad ? 'beli ditahan' : sel ? 'beli selektif' : 'semua aman';
@@ -3011,7 +3036,7 @@ function renderSig(s){
     '<span></span><span><span class="st2" style="color:' + SC[p.status] + '">' + (p.status === 'WIN' ? 'TP' : p.status === 'LOSS' ? 'SL' : 'WAKTU') + '</span></span><span class="' + ((p.ret || 0) >= 0 ? 'up' : 'down') + '">' + P(p.ret) + '</span></div>').join('') : '<div class="empty">Belum ada hasil.</div>';
   $('accBtn').textContent = 'filter akurasi: ' + (s.acc_min ? 'AKTIF ≥ ' + (s.acc_min * 100).toFixed(0) + '%' : 'MATI') + ' (ketuk untuk ganti)';
   $('accBtn').style.borderColor = s.acc_min ? 'var(--green)' : '';
-  $('sgNote').textContent = 'Akurasi = sinyal yang sempat naik +' + (s.cfg.TP * 100).toFixed(0) + '% sebelum turun -' + (s.cfg.SL * 100).toFixed(1) + '% dalam 12 jam (dicek tiap 5 menit). Hasil rata-rata pada kartu atas sudah dipotong fee ' + (s.cfg.FEE * 200).toFixed(1) + '%. * = data belum cukup. Kalau filter aktif, bot hanya membeli sinyal dari kelompok yang akurasinya sudah terbukti dengan minimal ' + s.cfg.SIG_MIN_N + ' sinyal.';
+  $('sgNote').textContent = 'Akurasi = sinyal uji yang keluar untung setelah fee (TP +' + (s.cfg.TP * 100).toFixed(0) + '%, SL -' + (s.cfg.SL * 100).toFixed(1) + '%, trailing) dalam 12 jam, dicek tiap 5 menit. Hasil rata-rata pada kartu atas sudah dipotong fee ' + (s.cfg.FEE * 200).toFixed(1) + '%. * = data belum cukup. Kalau filter aktif, bot hanya membeli sinyal dari kelompok yang akurasinya sudah terbukti dengan minimal ' + s.cfg.SIG_MIN_N + ' sinyal.';
   $('sgAge').textContent = s.cycle && s.cycle.ts ? tm(s.cycle.ts) : '';
 }
 
