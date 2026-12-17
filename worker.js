@@ -3075,13 +3075,13 @@ button{font-family:var(--font)}
 
 <script>
 // ===================== KANTOR AI 3D (WebGL2, tanpa pustaka luar) =====================
-// 15 karyawan = 14 agen bot + CEO AI. Laporan & BUY dipicu catatan log asli; data disuapkan oleh K3.update(s).
+// 15 karyawan = 14 agen bot + CEO Hendra Perli. Laporan & BUY dipicu catatan log asli; data disuapkan oleh K3.update(s).
 window.K3 = (() => {
   const $ = (i) => document.getElementById(i), PI = Math.PI, sin = Math.sin, cos = Math.cos;
   const HX = (h) => [1, 3, 5].map((i) => Math.pow(parseInt(h.substr(i, 2), 16) / 255, 2.2));
   // [kunci agen, emoji, nama, papan nama, tugas, warna]
   const ORANG = [
-    ['CEO', '👨‍💼', 'CEO AI', 'CEO AI', 'Menerima laporan dan memimpin Dewan AI', '#f2b632'],
+    ['CEO', '👨‍💼', 'CEO Hendra Perli', 'CEO Hendra Perli', 'Menerima laporan dan memimpin Dewan AI', '#f2b632'],
     ['SCANNER', '🔎', 'Market Scanner', 'Scanner', 'Mencari koin yang mulai ramai', '#ffb21c'],
     ['WHALE DETECTOR', '🐋', 'Whale Hunter', 'Whale', 'Memburu transaksi besar', '#1e9be0'],
     ['BUY RADAR', '📊', 'Buyer Analyst', 'Buyer', 'Menganalisis pembeli', '#3d6fff'],
@@ -3106,7 +3106,7 @@ window.K3 = (() => {
   const cari = (k) => R.find((r) => r.k === k);
   let gl, P, PS, box, cv, L3, tags = [], siap = false, data = null, malam = false, demo = 0, lastId = null, fokus = null, antre = [], pesta = null, koin = [], terbang = [], rutin = 0, jeda = 2, T = 0, tampak = true, fs = false;
   const kam = { yaw: 0, pitch: 0.93, zum: 1, tx: 0, ty: 0.4, tz: 0.1, mx: 0, mz: 0 }, VP = new Float32Array(16), eye = [0, 0, 0];
-  let W = 1, H = 1;
+  let W = 1, H = 1, padam = '';
 
   // ---------- matriks ----------
   const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 16; c += 4) for (let r = 0; r < 4; r++) o[c + r] = a[r] * b[c] + a[4 + r] * b[c + 1] + a[8 + r] * b[c + 2] + a[12 + r] * b[c + 3]; return o; };
@@ -3394,7 +3394,7 @@ window.K3 = (() => {
     T += dt;
     const w = L3.clientWidth, h = L3.clientHeight, pr = Math.min(mutu, devicePixelRatio || 1);
     if (w !== W || h !== H) { W = w; H = h; cv.width = Math.round(w * pr); cv.height = Math.round(h * pr); kam.d = 0; }
-    const m = demo > 0 ? false : (data ? data._malam : false); if (demo > 0 && (demo -= dt) <= 0) { antre = []; status(); }
+    const m = demo > 0 ? false : (data ? data._malam : !!padam); if (demo > 0 && (demo -= dt) <= 0) { antre = []; status(); }
     if (m !== malam) { malam = m; tl = 0; if (m) for (const r of R) { if (r.st !== 'duduk') Object.assign(r, { st: 'duduk', x: r.sx, z: r.sz, yaw: r.syaw, kertas: false, pesan: '' }); } }
     terang += ((malam ? .16 : 1) - terang) * Math.min(1, dt * 3);
     urus(dt); kamera(dt);
@@ -3415,9 +3415,10 @@ window.K3 = (() => {
     }
   }
   function status() {
-    if (!data) return; const i = $('k3Info'), f = fokus;
+    const i = $('k3Info'), f = fokus;
+    if (!data && demo <= 0) { i.innerHTML = '<b>' + (padam ? '🌙 Kantor tutup sementara' : '⏳ Memuat…') + '</b><p>' + esc(padam) + '</p>'; return; }
     if (f) { i.innerHTML = '<b>' + f.emoji + ' ' + esc(f.nama) + '<em style="background:' + (malam || !f.aktif ? '#5b6c7d' : '#0b7a4b') + '">' + esc(malam ? 'ISTIRAHAT' : f.cap) + '</em></b><span>' + esc(f.tugas) + '</span><p>' + esc(f.kata) + '</p>'; return; }
-    const c = data.cycle, n = R.filter((r) => r.aktif).length;
+    const c = data && data.cycle, n = R.filter((r) => r.aktif).length;
     i.innerHTML = demo > 0 ? '<b>🎬 Mode contoh</b><p>Semua kejadian ini hanya contoh animasi, bukan transaksi.</p>' : data._malam ? '<b>🌙 ' + (data._telat ? 'Bot belum melapor' : 'Bot dijeda') + '</b><p>' + (data._telat && c ? 'Laporan terakhir ' + tglS(c.ts) + '. ' : '') + 'Semua karyawan istirahat.</p>' : '<b>🏢 ' + n + ' sibuk · ' + (15 - n) + ' siaga</b><p>Ketuk karyawan untuk melihat pekerjaannya. Geser untuk memutar, cubit untuk memperbesar.</p>';
   }
   function update(s) {
@@ -3432,6 +3433,7 @@ window.K3 = (() => {
     if (!s._malam) for (const l of baru.slice(-12)) kejadian(l);
     tl = 0; status();
   }
+  function mati(pesan) { if (!siap || data) return; padam = pesan || 'Data bot belum bisa dimuat.'; status(); }
   function contoh() {
     demo = 45; antre = []; fokus = null; jeda = .8; const l = (agent, action) => ({ agent, action, pair: 'KOIN_idr', reason: '', ts: Date.now() });
     for (const x of [l('EARLY PUMP', 'EARLY'), l('SCANNER', 'FLAG'), l('RUG CHECK', 'PASS'), l('SIZER', 'SIZE')]) kejadian(x, true);
@@ -3469,7 +3471,7 @@ window.K3 = (() => {
   }
   function layarPenuh(v) { fs = v; box.classList.toggle('penuh', v); document.body.style.overflow = v ? 'hidden' : ''; $('k3Penuh').textContent = v ? '✕ Tutup' : '⛶ Layar penuh'; if (!v) kam.pitch = .93; }
   mulai();
-  return { update, uji: { R, gambar, contoh, kam, pilih: (i) => { fokus = i == null ? null : R[i]; status(); }, get pesta() { return pesta; }, get antre() { return antre; }, get malam() { return malam; } } };
+  return { update, mati, uji: { R, gambar, contoh, kam, pilih: (i) => { fokus = i == null ? null : R[i]; status(); }, get pesta() { return pesta; }, get antre() { return antre; }, get malam() { return malam; } } };
 })();
 <\/script>
 <script>
@@ -3982,7 +3984,7 @@ async function load(){
     if (!r.ok || j.error) throw new Error(j.error || 'HTTP ' + r.status);
     render(j);
   } catch (e) {
-    $('err').style.display = 'block'; $('err').textContent = 'Gagal memuat: ' + e.message;
+    $('err').style.display = 'block'; $('err').textContent = 'Gagal memuat: ' + e.message; try { K3.mati(e.message); } catch (e2) {}
   }
 }
 
