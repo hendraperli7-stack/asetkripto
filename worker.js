@@ -3773,7 +3773,7 @@ function renderGuards(s){
   const L = g.learn || {};
   const ln = ['KUAT', 'SEDANG', 'LEMAH'].map((k) => { const x = L[k]; return k + ' ' + (x ? x.n : 0) + '/' + s.cfg.SIG_MIN_N + (x && x.n ? ' ' + P(x.exp) : '') + (x && x.blocked ? (x.warisan ? ' ✕ (v3 ' + P(x.lamaExp) + ')' : ' ✕') : ''); }).join(' · ');
   const anyBlock = Object.values(L).some((x) => x.blocked);
-  add('🧠', !anyBlock, 'Belajar dari akurasi', ln + ' · sinyal uji v4, dinilai dari ' + s.cfg.LEARN_N + ' terakhir', anyBlock ? 'BLOKIR' : 'BELAJAR');
+  add('🧠', true, 'Belajar dari akurasi', ln.replace(/ ✕/g, ' ⚠') + ' · ' + (anyBlock ? 'mode belajar: sinyal ⚠ tetap dibeli dengan ukuran kecil 40%' : 'sinyal uji v4') + ', dinilai dari ' + s.cfg.LEARN_N + ' terakhir', anyBlock ? 'UJI KECIL' : 'BELAJAR');
   $('guards').innerHTML = rows.join('');
   const bad = g.marketBad || g.dayHit || g.streakHit, sel = !bad && g.btcDayOk === false;
   $('gStat').textContent = bad ? 'beli ditahan' : sel ? 'beli selektif' : 'semua aman';
