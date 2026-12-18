@@ -19,8 +19,8 @@ var CFG = {
   MIN_RNG4H: 0.025,
   // Scanner v2: rentang harga 4 jam >= 2,5% (koin terlalu tenang tidak sanggup kena TP +3%; BTC/ETH/SOL dkk 0 dari 13)
   SIG_VER: 4,
-  DEWAN_MIN: 3,
-  // Dewan AI: beli hanya jika total suara agen >= 3
+  DEWAN_MIN: 1,
+  // MODE BELAJAR (uang virtual): beli jika total suara agen >= 1 (sebelumnya 3)
   DEWAN_FULL: 5,
   // suara >= 5 = ukuran penuh, 3-4 = 70%
   DEWAN_EXIT: 4,
@@ -40,7 +40,7 @@ var CFG = {
   // Rug Check: spread bid/ask maks 0,5%
   MAX_CHG24: 0.2,
   // Rug Check: tolak kalau sudah naik > 20% dalam 24 jam (kejar pucuk)
-  MAX_OPEN: 3,
+  MAX_OPEN: 5,
   // Rug Check: maks 3 posisi terbuka bersamaan
   COOLDOWN_MS: 60 * 6e4,
   // Rug Check: jeda 60 menit setelah exit di koin yang sama
@@ -66,13 +66,15 @@ var CFG = {
   // Exit: maks tahan 12 jam
   SIG_MIN_N: 30,
   // Akurasi: minimal 30 sinyal selesai per kelompok sebelum angkanya dipercaya
-  MIN_SCORE: 50,
+  MIN_SCORE: 40,
   // Skor: bot hanya membeli sinyal dengan skor >= 50 (dari 100)
   BTC_DROP_1H: -0.01,
   BTC_DROP_15M: -6e-3,
   // Filter pasar: jangan beli kalau BTC turun >= 1% dlm 1 jam atau >= 0,6% dlm 15 menit
   TREN_TARGET: 0.02,
-  TREN_MIN_P: 0.6,
+  TREN_MIN_P: 0.4,
+  TREN_NULL_OK: true,
+  // MODE BELAJAR: saat BTC harian turun, koin tetap boleh dibeli bila peluangnya >= 40% atau belum ada datanya (ukuran setengah)
   TREN_SIZE: 0.5,
   // BTC harian turun: tetap boleh beli kalau peluang koin naik >= 2% (dari 10 sinyal lama paling mirip) >= 60%, ukuran setengah
   DAILY_LOSS: -0.03,
@@ -744,7 +746,7 @@ async function runCycle(env, source = "cron") {
   const hist2 = btcDayOk === false ? aiHist.map((h) => ({ ...h, hit: h.gain >= CFG.TREN_TARGET })) : [];
   const peluang2 = {};
   if (btcDayOk === false) for (const c of flagged) { const x = aiPredict(c, hist2); peluang2[c.pair] = x ? x.p : null; }
-  const trenBoleh = (c) => btcDayOk !== false || peluang2[c.pair] != null && peluang2[c.pair] >= CFG.TREN_MIN_P;
+  const trenBoleh = (c) => btcDayOk !== false || (peluang2[c.pair] == null ? CFG.TREN_NULL_OK : peluang2[c.pair] >= CFG.TREN_MIN_P);
   const learnAll = learn;
   const dewanBuy = (c) => {
     const v = [];
@@ -760,7 +762,7 @@ async function runCycle(env, source = "cron") {
     add("VOLUME EXPLOSION", c.mult >= 5 ? -2 : 0, c.mult >= 5 ? "volume meledak (pucuk?)" : "normal");
     const pp = predOf[c.pair];
     add("AI PREDICTION", pp == null ? 0 : pp >= 0.6 ? 2 : pp >= 0.5 ? 1 : pp < 0.4 ? -2 : 0, pp == null ? "belum cukup data" : "peluang " + Math.round(pp * 100) + "%");
-    add("MARKET REGIME", regime === "NAIK" ? 1 : regime === "TURUN" && !trenBoleh(c) ? -3 : 0, regime === "TURUN" && trenBoleh(c) ? `turun, tapi peluang naik 2%+ ${Math.round(peluang2[c.pair] * 100)}%` : regime.toLowerCase());
+    add("MARKET REGIME", regime === "NAIK" ? 1 : regime === "TURUN" && !trenBoleh(c) ? -2 : 0, regime === "TURUN" && trenBoleh(c) ? (peluang2[c.pair] == null ? "turun, peluang belum diketahui" : `turun, tapi peluang naik 2%+ ${Math.round(peluang2[c.pair] * 100)}%`) : regime.toLowerCase());
     const lr0 = learnAll[c.lbl], lr = lr0 && lr0.n ? lr0 : null;
     add("EVALUATOR", lr && lr.n >= 10 ? (lr.exp > 0 ? 1 : -1) : 0, lr ? `${c.lbl} ${Math.round(lr.acc * 100)}% dari ${lr.n}` : "belum ada rapor");
     add("RUG CHECK", c.spread <= CFG.MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 ? 0 : -3, c.chg24 > CFG.MAX_CHG24 ? "kejar pucuk" : c.spread > CFG.MAX_SPREAD ? "spread lebar" : "aman");
@@ -875,7 +877,7 @@ async function runCycle(env, source = "cron") {
     if (!trenBoleh(c)) fails.push(`BTC harian turun dan peluang naik 2%+ ${peluang2[c.pair] == null ? "belum diketahui" : "hanya " + Math.round(peluang2[c.pair] * 100) + "%"} (syarat ${Math.round(CFG.TREN_MIN_P * 100)}%)`);
     if (dayHit) fails.push(`rem harian: ekuitas ${pct(dayPnl)} hari ini (batas ${pct(CFG.DAILY_LOSS, 0)})`);
     if (streakHit) fails.push(`istirahat: ${CFG.STREAK_N}x rugi beruntun, lanjut ${new Date(streakUntil + 7 * 36e5).toISOString().slice(11, 16)}`);
-    if (learn[c.lbl] && learn[c.lbl].blocked) fails.push(learn[c.lbl].warisan ? `belajar: sinyal ${c.lbl} masih diblokir, aturan v${CFG.SIG_VER} baru ${learn[c.lbl].n}/${CFG.SIG_MIN_N} sinyal uji` : `belajar: sinyal ${c.lbl} rugi rata-rata ${pct(learn[c.lbl].exp)} dari ${learn[c.lbl].n} sinyal terakhir`);
+    const ujiKecil = !!(learn[c.lbl] && learn[c.lbl].blocked); // MODE BELAJAR: label yang rugi tetap dibeli dengan ukuran kecil
     const dw = dewanOf[c.pair];
     if (dw && !dw.ok) fails.push(`Dewan AI menolak: suara ${dw.total} < ${CFG.DEWAN_MIN} \u2192 ${dewanTxt(dw)}`);
     if (accMin > 0) {
@@ -891,7 +893,7 @@ async function runCycle(env, source = "cron") {
     L("RUG CHECK", "PASS", c.pair, `spread ${pct(c.spread)} \xB7 vol 24j ${idrShort(c.vol)} \xB7 24j ${pct(c.chg24)}`);
     if (dw) L("DEWAN AI", "VOTE", c.pair, `setuju beli, suara ${dw.total} \u2192 ${dewanTxt(dw)}`);
     const equity = cash + posValue();
-    const riskPct = (c.lbl === "KUAT" ? CFG.RISK_PCT : CFG.RISK_PCT * 0.6) * (regimeSize || 1) * (dw && dw.total < CFG.DEWAN_FULL ? 0.7 : 1);
+    const riskPct = (c.lbl === "KUAT" ? CFG.RISK_PCT : CFG.RISK_PCT * 0.6) * (regimeSize || 1) * (dw && dw.total < CFG.DEWAN_FULL ? 0.7 : 1) * (ujiKecil ? 0.4 : 1);
     const size = Math.min(equity * riskPct, cash);
     if (size < CFG.MIN_ORDER) {
       skipped++;
@@ -1952,12 +1954,12 @@ var PPB = {
   SL: 0.015,            // stop loss -1,5%
   KUNCI: 0.02,          // sempat +2% -> SL naik ke titik impas (harga beli + fee)
   MAX_MS: 4 * 36e5,     // maks tahan 4 jam
-  MAX_OPEN: 3,
-  PORSI: 0.25,          // 25% ekuitas per koin
+  MAX_OPEN: 5,
+  PORSI: 0.2,          // 25% ekuitas per koin
   PORSI_UJI: 0.1,       // 10% kalau riwayat pola itu masih rugi
-  MIN_SKOR: 60,
-  MIN_BELI: 0.55,       // minimal 55% transaksi adalah pembelian
-  MIN_TRADES: 20,
+  MIN_SKOR: 50,
+  MIN_BELI: 0.52,       // minimal 52% transaksi adalah pembelian (mode belajar)
+  MIN_TRADES: 15,
   MAX_SCAN: 6,
   MAX_SPREAD: 5e-3,
   MAX_CHG24: 0.15,      // sudah naik > 15% dlm 24 jam = rawan pucuk
