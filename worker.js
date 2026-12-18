@@ -19,7 +19,8 @@ var CFG = {
   MIN_RNG4H: 0.025,
   // Scanner v2: rentang harga 4 jam >= 2,5% (koin terlalu tenang tidak sanggup kena TP +3%; BTC/ETH/SOL dkk 0 dari 13)
   SIG_VER: 4,
-  DEWAN_MIN: 1,
+  DEWAN_MIN: 3,
+  // v5 (aturan HOLD): beli hanya jika total suara agen >= 3 (mode belajar sebelumnya 1)
   // MODE BELAJAR (uang virtual): beli jika total suara agen >= 1 (sebelumnya 3)
   DEWAN_FULL: 5,
   // suara >= 5 = ukuran penuh, 3-4 = 70%
@@ -38,9 +39,16 @@ var CFG = {
   // Versi aturan sinyal: statistik akurasi dihitung ulang dari versi ini
   MAX_SPREAD: 5e-3,
   // Rug Check: spread bid/ask maks 0,5%
-  MAX_CHG24: 0.2,
+  MAX_CHG24: 0.1,
+  // v5: tolak koin yang sudah naik > 10% dalam 24 jam (sebelumnya 20%)
+  MAX_CHG1H: 0.03,
+  // v5: tolak koin yang sudah naik > 3% dalam 1 jam (anti kejar pucuk)
+  BTC_WAJIB_NAIK: true,
+  // v5 (aturan HOLD): bot utama hanya beli saat BTC harian di atas SMA20
+  MIN_VOL_BURSA: 1e10,
+  // v5: volume 24 jam minimal Rp10 miliar di OKX/KuCoin/Gate (sebelumnya Rp5 miliar)
   // Rug Check: tolak kalau sudah naik > 20% dalam 24 jam (kejar pucuk)
-  MAX_OPEN: 5,
+  MAX_OPEN: 3,
   // Rug Check: maks 3 posisi terbuka bersamaan
   COOLDOWN_MS: 60 * 6e4,
   // Rug Check: jeda 60 menit setelah exit di koin yang sama
@@ -58,15 +66,18 @@ var CFG = {
   // Exit: take profit +3%
   SL: 0.015,
   // Exit: stop loss -1,5%
-  TRAIL_START: 0.015,
+  TRAIL_START: 0.02,
+  // v5: trailing aktif setelah +2% (sebelumnya +1,5%, bisa keluar rugi setelah fee)
   // Exit: trailing aktif setelah untung +1,5%
-  TRAIL_GAP: 0.01,
+  TRAIL_GAP: 7e-3,
+  // v5: keluar kalau turun 0,7% dari puncak -> untung kotor minimal ~1,3%
   // Exit: keluar kalau turun 1% dari puncak
   MAX_HOLD_MS: 12 * 36e5,
   // Exit: maks tahan 12 jam
   SIG_MIN_N: 30,
   // Akurasi: minimal 30 sinyal selesai per kelompok sebelum angkanya dipercaya
-  MIN_SCORE: 40,
+  MIN_SCORE: 70,
+  // v5: hanya sinyal skor >= 70 (sebelumnya 40)
   // Skor: bot hanya membeli sinyal dengan skor >= 50 (dari 100)
   BTC_DROP_1H: -0.01,
   BTC_DROP_15M: -6e-3,
@@ -501,7 +512,7 @@ async function runCycle(env, source = "cron") {
     if (srcNote) L("SCANNER", "ERROR", "-", "Indodax gagal: " + srcNote + " \xB7 sementara pakai OKX/KuCoin/Gate");
   }
   // universe = koin paling likuid + koin yang paling naik 24 jam (agar koin yang sedang ramai seperti EDEN ikut terbaca)
-  const liquid = Object.values(tickers).filter((t) => t.vol >= (src === "INDODAX" ? CFG.MIN_VOL_IDR : 5e9));
+  const liquid = Object.values(tickers).filter((t) => t.vol >= (src === "INDODAX" ? CFG.MIN_VOL_IDR : CFG.MIN_VOL_BURSA));
   const byVol = liquid.slice().sort((a, b) => b.vol - a.vol).slice(0, CFG.TOP_N);
   const movers = liquid.filter((t) => t.p24 > 0 && !byVol.includes(t)).sort((a, b) => b.last / b.p24 - a.last / a.p24).slice(0, CFG.TOP_MOVERS);
   const universe = [...byVol, ...movers];
@@ -746,7 +757,7 @@ async function runCycle(env, source = "cron") {
   const hist2 = btcDayOk === false ? aiHist.map((h) => ({ ...h, hit: h.gain >= CFG.TREN_TARGET })) : [];
   const peluang2 = {};
   if (btcDayOk === false) for (const c of flagged) { const x = aiPredict(c, hist2); peluang2[c.pair] = x ? x.p : null; }
-  const trenBoleh = (c) => btcDayOk !== false || (peluang2[c.pair] == null ? CFG.TREN_NULL_OK : peluang2[c.pair] >= CFG.TREN_MIN_P);
+  const trenBoleh = (c) => CFG.BTC_WAJIB_NAIK ? btcDayOk === true : btcDayOk !== false || (peluang2[c.pair] == null ? CFG.TREN_NULL_OK : peluang2[c.pair] >= CFG.TREN_MIN_P);
   const learnAll = learn;
   const dewanBuy = (c) => {
     const v = [];
@@ -869,6 +880,7 @@ async function runCycle(env, source = "cron") {
     const fails = [];
     if (c.spread > CFG.MAX_SPREAD) fails.push(`spread ${pct(c.spread)} terlalu lebar`);
     if (c.chg24 > CFG.MAX_CHG24) fails.push(`sudah ${pct(c.chg24)} dlm 24j (kejar pucuk)`);
+    if (c.chg1h != null && c.chg1h > CFG.MAX_CHG1H) fails.push(`sudah ${pct(c.chg1h)} dlm 1j (kejar pucuk)`);
     if (stillOpen.some((p) => p.pair === c.pair)) fails.push("sudah punya posisi");
     if (cool.has(c.pair)) fails.push("cooldown 60m setelah exit");
     if (stillOpen.length >= CFG.MAX_OPEN) fails.push(`maks ${CFG.MAX_OPEN} posisi terbuka`);
