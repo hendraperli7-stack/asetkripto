@@ -2678,6 +2678,27 @@ async function sahamCandles(kode, pasar, now, buka) {
   }
   return null;
 }
+// Perintah per saham untuk watchlist: BELI / JUAL / TAHAN + alasan singkat
+//   Dipegang : JUAL bila dekat target/SL, tren berbalik turun, atau RSI > 75 (ambil untung); selain itu TAHAN
+//   Tidak    : BELI bila sinyal robot saham terpenuhi; JUAL (hindari) bila tren turun; selain itu TAHAN (tunggu)
+function sahamPerintah(x, p) {
+  const a = x && x.a, px = x && x.px;
+  if (!a || !(px > 0)) return null;
+  const turun = a.close < a.e50 && a.e20 < a.e50;
+  if (p) {
+    if (px >= p.tp * 0.99) return { k: "JUAL", r: "dekat target +6%" };
+    if (px <= p.sl * 1.01) return { k: "JUAL", r: "dekat stop loss" };
+    if (turun) return { k: "JUAL", r: "tren berbalik turun" };
+    if (a.rsi > 75) return { k: "JUAL", r: "RSI " + a.rsi.toFixed(0) + " panas, ambil untung" };
+    return { k: "TAHAN", r: "dipegang · " + pct(px / p.entry - 1) + " · tren masih baik" };
+  }
+  const s = mtfNilaiSinyal(a, px, true);
+  const det = (x.b && x.b.det || []).filter((d) => d === "BREAKOUT" || d === "REVERSAL");
+  if (s.ok) return { k: "BELI", r: "koreksi ke EMA20 di tren naik · skor " + s.skor };
+  if (det.length && px > a.e50) return { k: "BELI", r: "Bollinger " + det.join("+") + " di atas EMA50" };
+  if (turun) return { k: "JUAL", r: "tren turun (di bawah EMA50) · hindari" };
+  return { k: "TAHAN", r: "tunggu · " + (s.note.split(" \xB7 ")[0] || "belum ada sinyal") };
+}
 async function sahamCycle(env, o) {
   const db = env.DB, now = o.now;
   await db.prepare(SAHAM_TABLE).run();
@@ -2797,7 +2818,12 @@ async function sahamCycle(env, o) {
   }
   // watchlist saham untuk Beranda: harga asli ($ / Rp) + perubahan dari penutupan sebelumnya
   view.watch = {};
-  for (const pasar of ["US", "ID"]) view.watch[pasar] = SAHAM[pasar].map((kode) => { const x = cache[pasar + ":" + kode]; return x && x.px > 0 ? { kode, nat: x.nat ?? null, px: x.px, chg: x.chg ?? null, pxTs: x.pxTs } : { kode }; });
+  for (const pasar of ["US", "ID"]) view.watch[pasar] = SAHAM[pasar].map((kode) => {
+    const key = pasar + ":" + kode, x = cache[key];
+    if (!x || !(x.px > 0)) return { kode };
+    const pr = sahamPerintah(x, sisa.find((p) => p.pair === key));
+    return { kode, nat: x.nat ?? null, px: x.px, chg: x.chg ?? null, pxTs: x.pxTs, cmd: pr && pr.k, why: pr && pr.r };
+  });
   stmts.push(cfgStmt(db, "saham_cache", JSON.stringify(cache)), cfgStmt(db, "saham_view", JSON.stringify(view)));
   if (cfg.saham_error) stmts.push(cfgStmt(db, "saham_error", ""));
   stmts.push(simpanKas(db));
@@ -3393,6 +3419,9 @@ button{font-family:var(--font)}
 .wl{display:grid;gap:2px}
 .wrow{display:grid;grid-template-columns:30px 1fr auto 62px;align-items:center;gap:8px;padding:6px 2px;border-bottom:1px solid #1d2856}
 .wrow:last-child{border:none}
+.pk{font-size:10px;font-weight:800;border-radius:6px;padding:1px 6px;margin-left:4px;vertical-align:2px;letter-spacing:.4px}
+.pk.BELI{background:#2fe36b;color:#04150a;box-shadow:0 0 8px #2fe36b88}.pk.JUAL{background:#ff4d5e;color:#fff;box-shadow:0 0 8px #ff4d5e88}.pk.TAHAN{background:#ffd23f;color:#1a1400}
+.pkw{display:block;font-size:10.5px;color:var(--mute);font-weight:600;margin-top:1px;line-height:1.25}
 .wrow .ci{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:10px;font-weight:800;color:#fff;background:var(--c);box-shadow:0 0 8px var(--c)}
 .wrow b{font-size:14px;font-weight:700}
 .wrow .px{font-weight:700;font-size:13.5px;text-align:right;font-variant-numeric:tabular-nums}
@@ -4596,14 +4625,15 @@ function renderWatchSaham(s){
   const usd = (x) => '$' + Number(x).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const rp = (x) => Math.round(x).toLocaleString('id-ID');
   const row = (t) => '<div class="wrow"><span class="ci" style="--c:' + (SW_PASAR === 'US' ? '#ff8a3d' : '#ff5d8f') + '">' + esc(t.kode.slice(0, 4)) + '</span>' +
-    '<b>' + esc(t.kode) + (held.has(t.kode) ? ' <span style="color:var(--green);font-size:11px">● dipegang</span>' : '') + '</b>' +
+    '<span><b>' + esc(t.kode) + (held.has(t.kode) ? ' <span style="color:var(--green);font-size:11px">●</span>' : '') + (t.cmd ? ' <span class="pk ' + t.cmd + '">' + t.cmd + '</span>' : '') + '</b>' +
+    (t.why ? '<small class="pkw">' + esc(t.why) + '</small>' : '') + '</span>' +
     '<span class="px">' + (t.px == null ? '–' : SW_PASAR === 'US' ? usd(t.nat != null ? t.nat : t.px / (v.kurs || 1)) + '<br><small style="color:var(--mute);font-weight:600">Rp' + rp(t.px) + '</small>' : 'Rp' + rp(t.px)) + '</span>' +
     '<span class="ch ' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : pct(t.chg)) + '</span></div>';
   $('swatch').innerHTML = W.length ? W.slice(0, 8).map(row).join('') : '<div class="empty">Menunggu data saham (sekitar 1 jam setelah robot saham aktif)…</div>';
   $('swatch2').innerHTML = W.slice(8).map(row).join('');
   $('swMore').textContent = 'Lihat semua ' + W.length + ' saham ' + (SW_PASAR === 'US' ? 'Amerika' : 'Indonesia');
   const buka = v && v.buka ? v.buka[SW_PASAR] : false;
-  $('swInfo').textContent = v ? (SW_PASAR === 'US' ? 'Bursa AS ' : 'BEI ') + (buka ? 'BUKA · harga berjalan' : 'tutup · harga penutupan terakhir') + ' · perubahan dari penutupan sebelumnya' + (SW_PASAR === 'ID' ? ' · tertunda ±10 menit' : '') : '';
+  $('swInfo').textContent = v ? (SW_PASAR === 'US' ? 'Bursa AS ' : 'BEI ') + (buka ? 'BUKA · harga berjalan' : 'tutup · harga penutupan terakhir') + ' · perubahan dari penutupan sebelumnya' + (SW_PASAR === 'ID' ? ' · tertunda ±10 menit' : '') + '. BELI = sinyal robot terpenuhi · JUAL = tren turun / ambil untung · TAHAN = tunggu atau tetap pegang. Bukan saran investasi.' : '';
   $('swage').textContent = v && v.ts ? tm(v.ts) : '';
 }
 
