@@ -2268,7 +2268,8 @@ async function mtfCycle(env, o) {
     const tf = MTF.TF[k];
     for (const pair of pairs) {
       const x = cache[k][pair];
-      if (!x || now - x.ts >= tf.ttl) basi.push({ k, pair, ts: x ? x.ts : 0 });
+      // data lama tanpa analisa Bollinger (b) ikut diperbarui lebih dulu
+      if (!x || now - x.ts >= tf.ttl || (!x.err && !x.b)) basi.push({ k, pair, ts: x ? (x.b || x.err ? x.ts : 0) : 0 });
     }
     for (const pair of Object.keys(cache[k])) if (!pairs.includes(pair)) delete cache[k][pair];
   }
