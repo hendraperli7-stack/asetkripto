@@ -3464,6 +3464,21 @@ button{font-family:var(--font)}
 .agent{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:16px;margin-bottom:9px;border:2px solid var(--a);
   background:linear-gradient(90deg,color-mix(in srgb,var(--a) 22%,#0b1129),#0b1129 80%);box-shadow:0 0 14px color-mix(in srgb,var(--a) 40%,transparent)}
 .agent:last-child{margin-bottom:0}
+/* ===== Robot avatar (Pusat Komando) ===== */
+.rbot{flex:none;width:66px;height:72px;filter:drop-shadow(0 0 10px var(--a))}
+.rbot svg{width:100%;height:100%;overflow:visible}
+.rbot .mata{transform-box:fill-box;transform-origin:center;animation:kedip 4.2s infinite}
+.rbot .mata2{animation-delay:.08s}
+.rbot .ant{animation:nyala 1.4s ease-in-out infinite}
+.rbot.gerak svg{animation:goyang 2.2s ease-in-out infinite}
+.rbot.tidur .ant{animation:none;opacity:.25}
+.rbot.tidur svg{opacity:.75}
+@keyframes kedip{0%,90%,100%{transform:scaleY(1)}94%{transform:scaleY(.08)}}
+@keyframes nyala{0%,100%{opacity:1}50%{opacity:.25}}
+@keyframes goyang{0%,100%{transform:translateY(0) rotate(0)}25%{transform:translateY(-2px) rotate(-3deg)}75%{transform:translateY(-1px) rotate(3deg)}}
+.bubble{position:relative;margin-top:5px;background:#0a1026;border:1.5px solid var(--a);border-radius:10px;padding:5px 8px;font-size:12px;color:#fff;line-height:1.3}
+.bubble:before{content:"";position:absolute;left:-7px;top:9px;border:6px solid transparent;border-right-color:var(--a);border-left:0}
+.rnum{font-size:10.5px;color:var(--mute);font-weight:700;letter-spacing:.5px}
 [data-sub].subhide{display:none !important}
 .agent.pilih{cursor:pointer}.agent.aktif{outline:2px solid #fff;outline-offset:2px}
 .agent .ang{font-size:15px;font-weight:800}
@@ -3926,7 +3941,7 @@ button{font-family:var(--font)}
     <div class="card" data-tab="trade" style="border-color:#ff3fd8">
       <div class="phead"><div><b>🤖 PUSAT KOMANDO TRANSAKSI</b><small>CEO HENDRA PERLI · ROBOT AI · UANG VIRTUAL</small></div><span id="trOn" class="pdon"></span></div>
       <div class="sbig" style="margin-top:12px"><div><b id="trEq" style="font-size:20px;line-height:31px">–</b><small>ekuitas bersama · <span id="trPnl"></span></small></div><div><b id="trPos">–</b><small id="trPosN">posisi dipegang semua robot</small></div></div>
-      <div class="sh">Robot trader (ketuk untuk lihat)</div>
+      <div class="sh">🤖 Tim robot trader (ketuk robot untuk lihat kerjanya)</div>
       <div id="trBots"></div>
       <div class="trseg" id="trSeg"><button data-s="all">Semua</button><button data-s="main">Bot Utama</button><button data-s="mtf">1J·1H·1M</button><button data-s="bb">Bollinger</button><button data-s="saham">Saham</button></div>
     </div>
@@ -4641,6 +4656,26 @@ function renderHold(s){
   $('hNote').textContent = 'Aturan: koin tren naik (harga & SMA20 di atas SMA50), tidak menunggu BTC · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL ' + (h.cfg.SL_BELOW * 100) + '% di bawah support terdalam · jual 1/3 di R1 lalu SL naik ke modal · jual 1/3 di R2 lalu SL naik ke R1 · sisa di R3 · maks ' + h.cfg.MAX_DAYS + ' hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin.' + (h.error ? ' Error: ' + h.error : '');
 }
 
+function robotSvg(col, st, pnl, no){
+  const tidur = st === 'TUTUP' || st === 'DIJEDA';
+  const waspada = st === 'TAHAN';
+  const mulut = pnl > 0 ? '<path d="M24 45q8 7 16 0" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round"/>'
+    : pnl < 0 ? '<path d="M24 48q8-6 16 0" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round"/>'
+    : '<path d="M25 46h14" stroke="#fff" stroke-width="3" stroke-linecap="round"/>';
+  const mata = tidur
+    ? '<path d="M18 34h9M37 34h9" stroke="#9fe8ff" stroke-width="3" stroke-linecap="round"/>'
+    : waspada
+    ? '<rect class="mata" x="18" y="31" width="9" height="5" rx="2" fill="#ffd23f"/><rect class="mata mata2" x="37" y="31" width="9" height="5" rx="2" fill="#ffd23f"/>'
+    : '<circle class="mata" cx="22.5" cy="33.5" r="5" fill="#9fe8ff"/><circle class="mata mata2" cx="41.5" cy="33.5" r="5" fill="#9fe8ff"/><circle cx="24" cy="32" r="1.6" fill="#fff"/><circle cx="43" cy="32" r="1.6" fill="#fff"/>';
+  return '<svg viewBox="0 0 64 70">' +
+    '<line x1="32" y1="4" x2="32" y2="14" stroke="' + col + '" stroke-width="3"/>' +
+    '<circle class="ant" cx="32" cy="5" r="4.5" fill="' + (tidur ? '#556' : col) + '"/>' +
+    '<rect x="3" y="26" width="6" height="16" rx="3" fill="' + col + '"/><rect x="55" y="26" width="6" height="16" rx="3" fill="' + col + '"/>' +
+    '<rect x="8" y="14" width="48" height="44" rx="13" fill="' + col + '"/>' +
+    '<rect x="13" y="22" width="38" height="31" rx="9" fill="#0a1026"/>' + mata + mulut +
+    '<rect x="20" y="60" width="24" height="8" rx="3" fill="' + col + '" opacity=".8"/>' +
+    '<text x="32" y="66.5" text-anchor="middle" font-size="7" font-weight="800" fill="#0a1026">AI-' + no + '</text></svg>';
+}
 var TR_SUB = 'all';
 try { TR_SUB = localStorage.getItem('kb_trsub') || 'all'; } catch (e) {}
 function trPilih(x){
@@ -4675,11 +4710,13 @@ function renderTrans(s){
     ['saham', 'SAHAM INDONESIA', '#ff5d8f', 'LOGGER', 'Gaya 1 Hari · per lot · TP 6% · SL 3%', so.filter((p) => p.pasar === 'ID').length + ' posisi · ' + cntS('ID') + ' trade selesai · ' + (sv && sv.buka && sv.buka.ID ? 'BEI BUKA' : 'BEI tutup'), sumS('ID'), sh.running === false ? 'DIJEDA' : so.some((p) => p.pasar === 'ID') ? 'PEGANG' : sv && sv.buka && sv.buka.ID ? 'PANTAU' : 'TUTUP'],
     ['bb', 'BOLLINGER', '#b07aff', 'VOLUME EXPLOSION', 'Squeeze · Accum · Reversal · Breakout', bo.length + ' posisi · ' + bbHit + ' detektor menyala · ' + cnt(b.stats) + ' selesai', sum(b.stats), b.running === false ? 'DIJEDA' : bo.length ? 'PEGANG' : 'PANTAU']
   ];
-  $('trBots').innerHTML = R.map(([sub, nm, col, ico, rule, now, pnl, st]) =>
+  const ucap = (st, pnl) => st === 'DIJEDA' ? 'Saya sedang dijeda.' : st === 'TUTUP' ? 'Bursa tutup, saya istirahat dulu.' : st === 'TAHAN' ? 'Pasar belum aman, saya menunggu.' : st === 'PEGANG' ? (pnl >= 0 ? 'Posisi saya jaga, target menunggu!' : 'Posisi saya jaga ketat.') : 'Saya terus memantau peluang.';
+  $('trBots').innerHTML = R.map(([sub, nm, col, ico, rule, now, pnl, st], i) =>
     '<div class="agent pilih" data-s="' + sub + '" style="--a:' + col + '">' +
-      '<div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[ico] || '') + '</svg></div>' +
+      '<div class="rbot' + (st === 'PEGANG' || st === 'PANTAU' ? ' gerak' : '') + (st === 'TUTUP' || st === 'DIJEDA' ? ' tidur' : '') + '">' + robotSvg(col, st, pnl, i + 1) + '</div>' +
       '<div class="bd"><h3>' + esc(nm) + '<span class="badge">' + st + '</span></h3>' +
-      '<p class="rule">' + esc(rule) + '</p><p class="now">' + esc(now) + ' · <span class="ang ' + warna(pnl) + '">' + sidr(pnl) + '</span></p></div>' +
+      '<p class="rule">' + esc(rule) + '</p>' +
+      '<div class="bubble">💬 ' + esc(ucap(st, pnl)) + '<br><span style="color:#c5cbe6">' + esc(now) + '</span> · <span class="ang ' + warna(pnl) + '">' + sidr(pnl) + '</span></div></div>' +
       '<span class="chev">›</span></div>').join('');
   document.querySelectorAll('#trBots .agent').forEach((a) => a.onclick = () => { trPilih(TR_SUB === a.dataset.s ? 'all' : a.dataset.s); });
   trPilih(TR_SUB);
