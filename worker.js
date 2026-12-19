@@ -1641,7 +1641,7 @@ async function manualBuy(env, b) {
 __name(manualBuy, "manualBuy");
 // ===================== SUPER SISTEM HOLD (tangga support S1-S3 / resistance R1-R3) =====================
 // MODAL BERSAMA dengan bot utama (kas dari SQL_KAS). Candle harian OKX -> Gate (cadangan).
-// BELI bertahap: 30% di S1, 30% di S2, 40% di S3 (hanya kalau koin & BTC tren naik saat beli pertama).
+// BELI bertahap: 30% di S1, 30% di S2, 40% di S3 (hanya kalau koin itu sendiri tren naik saat beli pertama; tidak lagi menunggu BTC).
 // JUAL bertahap: 1/3 di R1, 1/3 di R2, sisa di R3. Setelah R1 tercapai SL naik ke modal (impas), setelah R2 SL naik ke R1.
 var HOLD = {
   START: 1e7,
@@ -1864,7 +1864,7 @@ async function holdCycle(env, tickers, notify, semua) {
     else if (dist < -0.02) { c.status = "TUNGGU"; c.note = "harga di bawah S1, tunggu S2"; }
     else if (a.rsi > 62 || a.rsi < 30) { c.status = "TUNGGU"; c.note = `RSI ${a.rsi.toFixed(0)} di luar 30-62`; }
     else if (spread > CFG.MAX_SPREAD) { c.status = "TUNGGU"; c.note = `spread ${pct(spread)}`; }
-    else if (!btcUp) { c.status = "TUNGGU"; c.note = "BTC belum tren naik"; }
+    // atas permintaan pemilik: HOLD tidak lagi menunggu BTC naik, cukup sesuai pantauan koin itu sendiri
     else c.status = "SIAP BELI";
     cands.push(c);
   }
@@ -4605,8 +4605,8 @@ function renderHold(s){
   $('hAge').textContent = v ? tm(v.ts) : '';
   const hb = $('hBtc');
   if (v && v.btc) {
-    hb.style.setProperty('--g', v.btcUp ? 'var(--green)' : 'var(--red)');
-    hb.innerHTML = '₿ BTC tren harian: <b>' + (v.btcUp ? 'NAIK ✓ boleh beli' : 'BELUM NAIK ✕ HOLD menahan beli') + '</b><br><span style="color:var(--mute)">harga ' + idr(v.btc.price) + ' · SMA20 ' + idr(v.btc.s20) + ' · SMA50 ' + idr(v.btc.s50) + ' · RSI ' + v.btc.rsi.toFixed(0) + '</span>';
+    hb.style.setProperty('--g', v.btcUp ? 'var(--green)' : 'var(--gold)');
+    hb.innerHTML = '₿ BTC tren harian: <b>' + (v.btcUp ? 'NAIK' : 'BELUM NAIK') + ' · HOLD tetap beli sesuai pantauan koin</b><br><span style="color:var(--mute)">harga ' + idr(v.btc.price) + ' · SMA20 ' + idr(v.btc.s20) + ' · SMA50 ' + idr(v.btc.s50) + ' · RSI ' + v.btc.rsi.toFixed(0) + '</span>';
   } else { hb.style.setProperty('--g', 'var(--mute)'); hb.textContent = 'Mengambil candle harian… (butuh 2–3 siklus)'; }
   $('hOn').textContent = h.open.length;
   $('nHold').textContent = h.open.length; $('nHold').style.display = h.open.length ? 'block' : 'none';
@@ -4638,7 +4638,7 @@ function renderHold(s){
     '<div class="srow"><span><b>$' + esc(sym(p.pair)) + '</b> <span style="color:var(--mute);font-size:10.5px">' + ((p.closed_at - p.opened_at) / 864e5).toFixed(1) + ' hari · beli ' + (JSON.parse(p.buys || '[]').map((b) => b.tag).join('+') || '–') + ' · jual ' + (JSON.parse(p.sells || '[]').map((b) => b.tag).join('+') || '–') + ' · ' + esc(p.exit_reason) + '<br>beli ' + tgl(p.opened_at) + '<br>jual ' + tgl(p.closed_at) + '</span></span><span></span><span></span>' +
     '<span class="' + (p.pnl >= 0 ? 'up' : 'down') + '">' + P(p.pnl_pct) + '</span></div>').join('') : '<div class="empty">Belum ada.</div>';
   $('hTog').textContent = h.running ? '❚❚ jeda HOLD' : '▶ jalankan HOLD';
-  $('hNote').textContent = 'Aturan: koin & BTC tren naik (harga & SMA20 di atas SMA50) · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL ' + (h.cfg.SL_BELOW * 100) + '% di bawah support terdalam · jual 1/3 di R1 lalu SL naik ke modal · jual 1/3 di R2 lalu SL naik ke R1 · sisa di R3 · maks ' + h.cfg.MAX_DAYS + ' hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin.' + (h.error ? ' Error: ' + h.error : '');
+  $('hNote').textContent = 'Aturan: koin tren naik (harga & SMA20 di atas SMA50), tidak menunggu BTC · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL ' + (h.cfg.SL_BELOW * 100) + '% di bawah support terdalam · jual 1/3 di R1 lalu SL naik ke modal · jual 1/3 di R2 lalu SL naik ke R1 · sisa di R3 · maks ' + h.cfg.MAX_DAYS + ' hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin.' + (h.error ? ' Error: ' + h.error : '');
 }
 
 var TR_SUB = 'all';
