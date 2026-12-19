@@ -3343,9 +3343,9 @@ var worker_default = {
   }
 };
 var MANIFEST = {
-  name: "Bot Kripto Brain",
-  short_name: "Kripto Brain",
-  description: "Paper trading kripto \xB7 enam agen",
+  name: "Robot AI Hendra Perli \xB7 Kripto & Saham",
+  short_name: "Robot AI",
+  description: "Pusat komando robot AI: kripto, saham Amerika & Indonesia (uang virtual)",
   start_url: "/?src=app",
   scope: "/",
   display: "standalone",
@@ -3378,7 +3378,7 @@ var DASHBOARD_HTML = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Bot Kripto Brain</title>
+<title>Robot AI · Kripto &amp; Saham</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
@@ -5260,6 +5260,27 @@ addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = 
 $('install').onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $('install').style.display = 'none'; };
 addEventListener('appinstalled', () => { $('install').style.display = 'none'; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+// ---- Tombol "Pasang di layar HP" (PWA) ----
+(function(){
+  const sudah = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (sudah) return;
+  let tunda = null;
+  const b = document.createElement('button');
+  b.id = 'pasangApp'; b.textContent = '📲 Pasang di layar HP';
+  b.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:96px;z-index:60;padding:11px 18px;border-radius:999px;border:2px solid #ff3fd8;background:#1a0f2e;color:#fff;font-weight:800;font-size:14px;box-shadow:0 0 16px #ff3fd888';
+  const x = document.createElement('span'); x.textContent = '  ✕'; x.style.cssText = 'opacity:.7;margin-left:6px';
+  b.appendChild(x);
+  let tutup = false; try { tutup = localStorage.getItem('kb_nopasang') === '1'; } catch (e) {}
+  x.onclick = (e) => { e.stopPropagation(); b.remove(); try { localStorage.setItem('kb_nopasang', '1'); } catch (er) {} };
+  b.onclick = async () => {
+    if (tunda) { tunda.prompt(); const r = await tunda.userChoice.catch(() => null); tunda = null; if (r && r.outcome === 'accepted') b.remove(); }
+    else alert('Cara memasang:\\n1. Ketuk menu ⋮ di pojok kanan atas Chrome\\n2. Pilih "Tambahkan ke layar utama" atau "Instal aplikasi"\\n3. Ketuk "Instal"\\n\\nIkon Robot AI akan muncul di layar HP dan terbuka penuh seperti aplikasi.');
+  };
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); tunda = e; if (!tutup && !b.isConnected) document.body.appendChild(b); });
+  addEventListener('appinstalled', () => b.remove());
+  // tetap tampilkan (dengan petunjuk manual) bila browser tidak mengirim beforeinstallprompt
+  setTimeout(() => { if (!tutup && !b.isConnected) document.body.appendChild(b); }, 4000);
+})();
 
 load();
 // bot baru punya data tiap 5 menit: cukup muat ulang tiap 1 menit, dan hanya saat layar dibuka (hemat jatah database)
