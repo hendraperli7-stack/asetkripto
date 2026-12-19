@@ -4117,7 +4117,7 @@ button{font-family:var(--font)}
     </div>
 
     <div class="card" data-tab="flow" style="border-color:var(--green)">
-      <div class="phead"><div><b>PRE-PUMP BUYER 3%</b><small>BELI OTOMATIS · UANG VIRTUAL</small></div><span id="ppOn" class="pdon off"></span></div>
+      <div class="phead"><div><b>PRE-PUMP BUYER 3%</b><small>BEKERJA SECARA OTOMATIS</small></div><span id="ppOn" class="pdon off"></span></div>
       <div class="sbig" style="margin-top:12px"><div style="border-color:var(--green);background:#0c2418;box-shadow:none"><b id="ppEq" style="font-size:19px;line-height:31px">–</b><small>ekuitas · <span id="ppPnl"></span></small></div><div><b id="ppKena">–</b><small id="ppKenaN">kena target +3%</small></div></div>
       <div class="note" id="ppInfo"></div>
       <div class="sh">Posisi dipegang (<span id="ppN">0</span>)</div><div id="ppOpen"></div>
@@ -4207,7 +4207,7 @@ button{font-family:var(--font)}
     </div>
 
     <div class="card" data-tab="trade" style="border-color:#ff3fd8">
-      <div class="phead"><div><b>🤖 PUSAT KOMANDO TRANSAKSI</b><small>CEO HENDRA PERLI · ROBOT AI · UANG VIRTUAL</small></div><span id="trOn" class="pdon"></span></div>
+      <div class="phead"><div><b>🤖 PUSAT KOMANDO TRANSAKSI</b><small>CEO HENDRA PERLI · ROBOT AI · BEKERJA SECARA OTOMATIS</small></div><span id="trOn" class="pdon"></span></div>
       <div class="sbig" style="margin-top:12px"><div><b id="trEq" style="font-size:20px;line-height:31px">–</b><small>ekuitas bersama · <span id="trPnl"></span></small></div><div><b id="trPos">–</b><small id="trPosN">posisi dipegang semua robot</small></div></div>
       <div class="sh">🤖 Tim robot trader (ketuk robot untuk lihat kerjanya)</div>
       <div id="trBots"></div>
@@ -4215,7 +4215,7 @@ button{font-family:var(--font)}
     </div>
 
     <div class="card" data-tab="trade" data-sub="mtf" style="border-color:var(--cyan)">
-      <div class="phead"><div><b>TRADER 1 JAM · 1 HARI · 1 MINGGU</b><small>BELI OTOMATIS · UANG VIRTUAL · MODAL BERSAMA</small></div><span id="mtOn" class="pdon off"></span></div>
+      <div class="phead"><div><b>TRADER 1 JAM · 1 HARI · 1 MINGGU</b><small>BEKERJA SECARA OTOMATIS · MODAL BERSAMA</small></div><span id="mtOn" class="pdon off"></span></div>
       <div class="note" id="mtInfo"></div>
       <div id="mtStat"></div>
       <div class="sh">Posisi dipegang (<span id="mtN">0</span>)</div><div id="mtOpen"></div>
@@ -4248,7 +4248,7 @@ button{font-family:var(--font)}
     </div>
 
     <div class="card" data-tab="trade" data-sub="saham" style="border-color:#ff8a3d">
-      <div class="phead"><div><b>ROBOT SAHAM AS + INDONESIA</b><small>BELI OTOMATIS · UANG VIRTUAL · MODAL BERSAMA</small></div><span id="shOn" class="pdon off"></span></div>
+      <div class="phead"><div><b>ROBOT SAHAM AS + INDONESIA</b><small>BEKERJA SECARA OTOMATIS · MODAL BERSAMA</small></div><span id="shOn" class="pdon off"></span></div>
       <div class="note" id="shInfo"></div>
       <div id="shStat"></div>
       <div class="sh">Posisi saham (<span id="shN">0</span>)</div><div id="shOpen"></div>
