@@ -3268,11 +3268,11 @@ async function getState(env) {
     equity,
     stats: { trades: stats.n || 0, wins: stats.wins || 0, losses: stats.losses || 0, pnl: stats.pnl || 0 },
     statsAll: await (async () => {
-      // semua robot yang satu modal: bot utama + trader 1J/1H/1M + Bollinger + HOLD + saham + MACD
-      const t = (await db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(pnl > 0), 0) AS wins, COALESCE(SUM(pnl <= 0), 0) AS losses, COALESCE(SUM(pnl), 0) AS pnl FROM (" +
-        ["trades", "mtf_pos", "bb_pos", "hold_pos", "saham_pos", "macd_pos"].map((x) => "SELECT pnl FROM " + x + " WHERE status = 'CLOSED'").join(" UNION ALL ") + ")").first()) || {};
-      const o = (await db.prepare("SELECT (" + ["trades", "mtf_pos", "bb_pos", "hold_pos", "saham_pos", "macd_pos"].map((x) => "(SELECT COUNT(*) FROM " + x + " WHERE status = 'OPEN')").join(" + ") + ") AS n").first()) || {};
-      return { trades: t.n || 0, wins: t.wins || 0, losses: t.losses || 0, pnl: t.pnl || 0, open: o.n || 0 };
+      // semua robot yang satu modal: bot utama + trader 1J/1H/1M + Bollinger + HOLD + saham + MACD (dihitung per tabel, lalu dijumlah)
+      const T = ["trades", "mtf_pos", "bb_pos", "hold_pos", "saham_pos", "macd_pos"], a = { trades: 0, wins: 0, losses: 0, pnl: 0, open: 0 };
+      const r = await db.batch(T.map((x) => db.prepare("SELECT SUM(status = 'CLOSED') AS n, COALESCE(SUM(status = 'CLOSED' AND pnl > 0), 0) AS w, COALESCE(SUM(status = 'CLOSED' AND pnl <= 0), 0) AS l, COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl END), 0) AS p, COALESCE(SUM(status = 'OPEN'), 0) AS o FROM " + x)));
+      for (const q of r) { const y = q.results[0] || {}; a.trades += +y.n || 0; a.wins += +y.w || 0; a.losses += +y.l || 0; a.pnl += +y.p || 0; a.open += +y.o || 0; }
+      return a;
     })().catch(() => null),
     open: openRows,
     closed: closed.results,
