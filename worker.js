@@ -3564,7 +3564,7 @@ button{font-family:var(--font)}
 
     <div class="card" data-tab="trade" style="border-color:#ff3fd8">
       <div class="phead"><div><b>🤖 PUSAT KOMANDO TRANSAKSI</b><small>CEO HENDRA PERLI · ROBOT AI · UANG VIRTUAL</small></div><span id="trOn" class="pdon"></span></div>
-      <div class="sbig" style="margin-top:12px"><div><b id="trEq">–</b><small>ekuitas bersama · <span id="trPnl"></span></small></div><div><b id="trPos">–</b><small id="trPosN">posisi dipegang semua robot</small></div></div>
+      <div class="sbig" style="margin-top:12px"><div><b id="trEq" style="font-size:20px;line-height:31px">–</b><small>ekuitas bersama · <span id="trPnl"></span></small></div><div><b id="trPos">–</b><small id="trPosN">posisi dipegang semua robot</small></div></div>
       <div class="sh">Robot trader (ketuk untuk lihat)</div>
       <div id="trBots"></div>
       <div class="trseg" id="trSeg"><button data-s="all">Semua</button><button data-s="main">Bot Utama</button><button data-s="mtf">1J·1H·1M</button><button data-s="bb">Bollinger</button></div>
