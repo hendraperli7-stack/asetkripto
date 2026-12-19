@@ -2670,7 +2670,9 @@ async function sahamCandles(kode, pasar, now, buka) {
       // candle hari ini belum tutup selama bursa buka: dipisah sebagai harga berjalan
       const live = buka && c.length && pxTs - c[c.length - 1].t < 20 * 36e5 ? c.pop() : null;
       if (c.length < MTF.MIN_CANDLE || !(px > 0)) return null;
-      return { c, live: live || { c: px }, px, pxTs, cur: x.meta.currency || (pasar === "ID" ? "IDR" : "USD") };
+      // penutupan sebelumnya: candle terakhir yang tutup (saat buka) atau candle sebelum terakhir (saat tutup)
+      const prev = live ? c[c.length - 1].c : c.length > 1 ? c[c.length - 2].c : px;
+      return { c, live: live || { c: px }, px, pxTs, prev, cur: x.meta.currency || (pasar === "ID" ? "IDR" : "USD") };
     } catch (e) {}
   }
   return null;
@@ -2687,7 +2689,7 @@ async function sahamCycle(env, o) {
   for (const pasar of ["US", "ID"]) for (const kode of SAHAM[pasar]) {
     const key = pasar + ":" + kode, x = cache[key];
     const umur = x ? now - x.ts : Infinity, batas = buka[pasar] ? SAHAM.SEGAR_BUKA : SAHAM.SEGAR_TUTUP;
-    if (umur >= batas) antre.push({ pasar, kode, key, prio: (buka[pasar] ? 0 : 1e15) + (x ? x.ts : 0) });
+    if (umur >= batas || (x && !x.err && x.chg == null)) antre.push({ pasar, kode, key, prio: (buka[pasar] ? 0 : 1e15) + (x && x.chg != null ? x.ts : 0) });
   }
   antre.sort((a, b) => a.prio - b.prio);
   await Promise.all(antre.slice(0, SAHAM.FETCH_PER_CYCLE).map(async (q) => {
@@ -2695,7 +2697,7 @@ async function sahamCycle(env, o) {
     const r = await sahamCandles(q.kode, q.pasar, now, buka[q.pasar]);
     if (!r) { cache[q.key] = { ...(cache[q.key] || {}), ts: now, err: 1 }; return; }
     const f = q.pasar === "US" ? kurs : 1;
-    cache[q.key] = { ts: now, px: r.px * f, pxTs: r.pxTs, a: mtfAnalisa(r.c, r.live, r.px * f), b: bbAnalisa(r.c, r.live, r.px * f) };
+    cache[q.key] = { ts: now, px: r.px * f, nat: r.px, chg: r.prev > 0 ? r.px / r.prev - 1 : 0, pxTs: r.pxTs, a: mtfAnalisa(r.c, r.live, r.px * f), b: bbAnalisa(r.c, r.live, r.px * f) };
   }));
   const [qOpen, qKas, qLain, qJeda] = await db.batch([
     db.prepare("SELECT * FROM saham_pos WHERE status = 'OPEN'"),
@@ -2761,7 +2763,7 @@ async function sahamCycle(env, o) {
         const r = await sahamCandles(c.kode, pasar, now, true);
         if (r && (pasar === "ID" || kurs)) {
           const f = pasar === "US" ? kurs : 1;
-          cache[c.key] = { ts: now, px: r.px * f, pxTs: r.pxTs, a: mtfAnalisa(r.c, r.live, r.px * f), b: bbAnalisa(r.c, r.live, r.px * f) };
+          cache[c.key] = { ts: now, px: r.px * f, nat: r.px, chg: r.prev > 0 ? r.px / r.prev - 1 : 0, pxTs: r.pxTs, a: mtfAnalisa(r.c, r.live, r.px * f), b: bbAnalisa(r.c, r.live, r.px * f) };
           const x = cache[c.key], s2 = mtfNilaiSinyal(x.a, x.px, true), det2 = (x.b && x.b.det || []).filter((d) => d === "BREAKOUT" || d === "REVERSAL");
           if (!s2.ok && !(det2.length && x.px > x.a.e50)) { c.note = "batal: sinyal hilang di harga terbaru"; continue; }
         }
@@ -2790,6 +2792,9 @@ async function sahamCycle(env, o) {
     view.kandidat[pasar] = daftar.sort((a, b) => (b.ok ? 1 : 0) - (a.ok ? 1 : 0) || b.skor - a.skor).slice(0, 6)
       .map((c) => ({ kode: c.kode, px: c.px, skor: c.skor, via: c.via, note: c.note, rsi: c.rsi, jarak: c.jarak }));
   }
+  // watchlist saham untuk Beranda: harga asli ($ / Rp) + perubahan dari penutupan sebelumnya
+  view.watch = {};
+  for (const pasar of ["US", "ID"]) view.watch[pasar] = SAHAM[pasar].map((kode) => { const x = cache[pasar + ":" + kode]; return x && x.px > 0 ? { kode, nat: x.nat ?? null, px: x.px, chg: x.chg ?? null, pxTs: x.pxTs } : { kode }; });
   stmts.push(cfgStmt(db, "saham_cache", JSON.stringify(cache)), cfgStmt(db, "saham_view", JSON.stringify(view)));
   if (cfg.saham_error) stmts.push(cfgStmt(db, "saham_error", ""));
   stmts.push(simpanKas(db));
@@ -3748,6 +3753,14 @@ button{font-family:var(--font)}
     </div>
 
     <div class="card" data-tab="home">
+      <div class="sec"><span><svg viewBox="0 0 24 24" fill="#ff8a3d"><path d="M3 20h18v-2H3zM5 16h3V9H5zm5.5 0h3V4h-3zM16 16h3v-5h-3z"/></svg>Watchlist Saham</span><span id="swage"></span></div>
+      <div class="trseg" id="swSeg" style="grid-template-columns:1fr 1fr;margin:0 0 8px"><button data-w="US">🇺🇸 Amerika</button><button data-w="ID">🇮🇩 Indonesia</button></div>
+      <div class="note" id="swInfo" style="margin:0 0 6px"></div>
+      <div class="wl" id="swatch"></div>
+      <details class="kdaftar" style="margin-top:8px"><summary id="swMore">Lihat semua</summary><div class="wl" id="swatch2"></div></details>
+    </div>
+
+    <div class="card" data-tab="home">
       <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#dfe6ff" stroke-width="2.4"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>Kurva Ekuitas</span><b id="cpct" style="font-size:20px">–</b></div>
       <div class="curvebox"><div class="yax" id="yax"></div><svg id="curve" viewBox="0 0 300 170" preserveAspectRatio="none"></svg></div>
       <div class="cfoot"><span id="c0"></span><span id="c1"></span></div>
@@ -4530,6 +4543,26 @@ function renderTrans(s){
   trPilih(TR_SUB);
 }
 
+var SW_PASAR = 'US';
+try { SW_PASAR = localStorage.getItem('kb_swp') || 'US'; } catch (e) {}
+function renderWatchSaham(s){
+  const sh = s.saham || {}, v = sh.view, W = v && v.watch ? v.watch[SW_PASAR] || [] : [];
+  document.querySelectorAll('#swSeg button').forEach((b) => b.classList.toggle('on', b.dataset.w === SW_PASAR));
+  const held = new Set(((sh.open) || []).map((p) => String(p.pair).split(':')[1]));
+  const usd = (x) => '$' + Number(x).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const rp = (x) => Math.round(x).toLocaleString('id-ID');
+  const row = (t) => '<div class="wrow"><span class="ci" style="--c:' + (SW_PASAR === 'US' ? '#ff8a3d' : '#ff5d8f') + '">' + esc(t.kode.slice(0, 4)) + '</span>' +
+    '<b>' + esc(t.kode) + (held.has(t.kode) ? ' <span style="color:var(--green);font-size:11px">● dipegang</span>' : '') + '</b>' +
+    '<span class="px">' + (t.px == null ? '–' : SW_PASAR === 'US' ? usd(t.nat != null ? t.nat : t.px / (v.kurs || 1)) + '<br><small style="color:var(--mute);font-weight:600">Rp' + rp(t.px) + '</small>' : 'Rp' + rp(t.px)) + '</span>' +
+    '<span class="ch ' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : pct(t.chg)) + '</span></div>';
+  $('swatch').innerHTML = W.length ? W.slice(0, 8).map(row).join('') : '<div class="empty">Menunggu data saham (sekitar 1 jam setelah robot saham aktif)…</div>';
+  $('swatch2').innerHTML = W.slice(8).map(row).join('');
+  $('swMore').textContent = 'Lihat semua ' + W.length + ' saham ' + (SW_PASAR === 'US' ? 'Amerika' : 'Indonesia');
+  const buka = v && v.buka ? v.buka[SW_PASAR] : false;
+  $('swInfo').textContent = v ? (SW_PASAR === 'US' ? 'Bursa AS ' : 'BEI ') + (buka ? 'BUKA · harga berjalan' : 'tutup · harga penutupan terakhir') + ' · perubahan dari penutupan sebelumnya' + (SW_PASAR === 'ID' ? ' · tertunda ±10 menit' : '') : '';
+  $('swage').textContent = v && v.ts ? tm(v.ts) : '';
+}
+
 function renderSaham(m){
   const on = $('shOn');
   if (!m || !m.open) { on.className = 'pdon off'; on.textContent = 'MENUNGGU'; $('shNote').textContent = m && m.error ? 'Error: ' + m.error : ''; return; }
@@ -4836,6 +4869,7 @@ function render(s){
   renderMtf(s.mtf);
   renderBb(s.bb);
   renderSaham(s.saham);
+  try { renderWatchSaham(s); } catch (e) { console.error(e); }
   try { renderTrans(s); } catch (e) { console.error(e); }
   $('flow').innerHTML = (c.top || []).map((t) =>
     '<div class="chip' + (t.flag ? ' flag' : '') + '"><b>$' + esc(sym(t.pair)) + '</b>' + (t.lbl ? '<span class="sc ' + t.lbl + '">' + t.score + '</span>' : '') +
@@ -4964,6 +4998,7 @@ $('ppTog').onclick = async () => { if (await post('/api/ppb/toggle')) load(); };
 $('mtTog').onclick = async () => { if (await post('/api/mtf/toggle')) load(); };
 $('bbTog').onclick = async () => { if (await post('/api/bb/toggle')) load(); };
 $('shTog').onclick = async () => { if (await post('/api/saham/toggle')) load(); };
+document.querySelectorAll('#swSeg button').forEach((b) => b.onclick = () => { SW_PASAR = b.dataset.w; try { localStorage.setItem('kb_swp', SW_PASAR); } catch (e) {} if (S) renderWatchSaham(S); });
 document.querySelectorAll('#trSeg button').forEach((b) => b.onclick = () => trPilih(b.dataset.s));
 $('ppReset').onclick = async () => { if (confirm('Reset akun Pre-Pump Buyer ke Rp10.000.000? Posisi & riwayatnya dihapus.')) { if (await post('/api/ppb/reset')) load(); } };
 $('hCand').onclick = (ev) => {
