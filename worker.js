@@ -243,10 +243,14 @@ async function fetchTickers(db, sabar = false) {
 __name(fetchTickers, "fetchTickers");
 // ===================== KAS: selalu dihitung dari riwayat trade (satu sumber kebenaran) =====================
 // kas = modal awal + PnL trade yang sudah tutup + (hasil jual separuh - modal) posisi yang masih terbuka
-// kas trader 1J/1H/1M (mtf_pos) ikut dihitung: modal bersama
+// kas trader 1J/1H/1M (mtf_pos) dan Sistem HOLD (hold_pos) ikut dihitung: modal bersama
+var HOLD_TABLE = "CREATE TABLE IF NOT EXISTS hold_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, plan TEXT, buys TEXT, sells TEXT, qty REAL, cost REAL, proceeds REAL DEFAULT 0, sl REAL, peak REAL, opened_at INTEGER, closed_at INTEGER, pnl REAL, pnl_pct REAL, exit_reason TEXT)";
+var SQL_HOLD_KAS = "COALESCE((SELECT SUM(COALESCE(proceeds, 0) - COALESCE(cost, 0)) FROM hold_pos), 0)";
+// posisi HOLD terbuka: harga cadangan = modal rata-rata
+var SQL_HOLD_OPEN = "SELECT pair, qty, CASE WHEN qty > 0 THEN cost / qty ELSE 0 END AS entry FROM hold_pos WHERE status = 'OPEN'";
 var SQL_MTF_KAS = "COALESCE((SELECT SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE -cost END) FROM mtf_pos), 0)";
 var MTF_TABLE = "CREATE TABLE IF NOT EXISTS mtf_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, tf TEXT, pair TEXT, status TEXT, skor INTEGER, entry REAL, qty REAL, cost REAL, tp REAL, sl REAL, peak REAL, alasan TEXT, opened_at INTEGER, closed_at INTEGER, exit REAL, pnl REAL, pnl_pct REAL, exit_reason TEXT)";
-var SQL_KAS = "(SELECT COALESCE((SELECT CAST(v AS REAL) FROM config WHERE k = 'start_equity'), 10000000) + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE COALESCE(part_proceeds, 0) - cost END), 0) + " + SQL_MTF_KAS + " FROM trades)";
+var SQL_KAS = "(SELECT COALESCE((SELECT CAST(v AS REAL) FROM config WHERE k = 'start_equity'), 10000000) + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE COALESCE(part_proceeds, 0) - cost END), 0) + " + SQL_MTF_KAS + " + " + SQL_HOLD_KAS + " FROM trades)";
 async function hitungKas(db) {
   return (await db.prepare("SELECT " + SQL_KAS + " AS kas").first()).kas;
 }
@@ -280,7 +284,8 @@ async function ensureSchema(db) {
     db.prepare("CREATE INDEX IF NOT EXISTS idx_signals_status ON signals (status, ts)"),
     // riwayat harga: 1 baris per siklus (dulu ~100 baris per siklus di snap2, menghabiskan jatah baca harian D1)
     db.prepare("CREATE TABLE IF NOT EXISTS snap3 (ts INTEGER PRIMARY KEY, d TEXT)"),
-    db.prepare(MTF_TABLE)
+    db.prepare(MTF_TABLE),
+    db.prepare(HOLD_TABLE)
   ]);
   try { await db.prepare("ALTER TABLE signals ADD COLUMN src TEXT").run(); } catch (e) {}
   try { await db.prepare("DELETE FROM snapshots").run(); } catch (e) {}
@@ -520,8 +525,8 @@ async function runCycle(env, source = "cron") {
   const byVol = liquid.slice().sort((a, b) => b.vol - a.vol).slice(0, CFG.TOP_N);
   const movers = liquid.filter((t) => t.p24 > 0 && !byVol.includes(t)).sort((a, b) => b.last / b.p24 - a.last / a.p24).slice(0, CFG.TOP_MOVERS);
   const universe = [...byVol, ...movers];
-  const [qOpen, qKas, qMtf] = await db.batch([db.prepare("SELECT * FROM trades WHERE status = 'OPEN'"), db.prepare("SELECT " + SQL_KAS + " AS kas"), db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN'")]);
-  const mtfOpen = qMtf.results; // posisi trader 1J/1H/1M: ikut dihitung di ekuitas bersama
+  const [qOpen, qKas, qMtf] = await db.batch([db.prepare("SELECT * FROM trades WHERE status = 'OPEN'"), db.prepare("SELECT " + SQL_KAS + " AS kas"), db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN)]);
+  const mtfOpen = qMtf.results; // posisi trader 1J/1H/1M + Sistem HOLD // posisi trader 1J/1H/1M: ikut dihitung di ekuitas bersama
   const open = qOpen.results;
   const kasAwal = qKas.results[0].kas;
   const snapMap = new Map(universe.map((t) => [t.pair, t]));
@@ -1600,7 +1605,7 @@ async function manualBuy(env, b) {
   let cash = await hitungKas(db);
   const open = (await db.prepare("SELECT t.pair, t.qty, t.entry FROM trades t WHERE status = 'OPEN'").all()).results;
   if (open.some((p) => p.pair === pair)) return { ok: false, error: "sudah punya posisi " + sym(pair) };
-  const mtfOpen = (await db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN'").all()).results;
+  const mtfOpen = (await db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN).all()).results;
   const equity = cash + open.reduce((s, p) => s + p.qty * ((tk[p.pair] || {}).bid || p.entry), 0) + mtfNilai(mtfOpen, tk);
   const size = Math.min(m3Angka(b.nominal) || equity * CFG.RISK_PCT, cash);
   if (size < CFG.MIN_ORDER) return { ok: false, error: "kas virtual tidak cukup (" + idr(cash) + ")" };
@@ -1615,7 +1620,7 @@ async function manualBuy(env, b) {
 }
 __name(manualBuy, "manualBuy");
 // ===================== SUPER SISTEM HOLD (tangga support S1-S3 / resistance R1-R3) =====================
-// Akun virtual TERPISAH. Candle harian OKX -> Gate (cadangan).
+// MODAL BERSAMA dengan bot utama (kas dari SQL_KAS). Candle harian OKX -> Gate (cadangan).
 // BELI bertahap: 30% di S1, 30% di S2, 40% di S3 (hanya kalau koin & BTC tren naik saat beli pertama).
 // JUAL bertahap: 1/3 di R1, 1/3 di R2, sisa di R3. Setelah R1 tercapai SL naik ke modal (impas), setelah R2 SL naik ke R1.
 var HOLD = {
@@ -1636,7 +1641,7 @@ var HOLD = {
 };
 var holdStable = /^(usdt|usdc|busd|dai|tusd|fdusd|usde|pyusd|idrt|bidr|eurt|xaut|paxg|wbtc|steth|weth)_idr$/;
 async function holdSchema(db) {
-  await db.prepare("CREATE TABLE IF NOT EXISTS hold_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, plan TEXT, buys TEXT, sells TEXT, qty REAL, cost REAL, proceeds REAL DEFAULT 0, sl REAL, peak REAL, opened_at INTEGER, closed_at INTEGER, pnl REAL, pnl_pct REAL, exit_reason TEXT)").run();
+  await db.prepare(HOLD_TABLE).run();
 }
 __name(holdSchema, "holdSchema");
 // kas HOLD = modal awal + (hasil jual - modal beli) semua posisi HOLD.
@@ -1709,7 +1714,10 @@ async function holdCycle(env, tickers, notify, semua) {
   await holdSchema(db);
   const now = Date.now();
   const cfg = await getCfg(db);
-  let cash = cfg.hold_cash != null && cfg.hold_cash !== "" ? +cfg.hold_cash : HOLD.START;
+  // MODAL BERSAMA: kas HOLD = kas bot utama
+  let cash = await hitungKas(db);
+  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN'").all()).results;
+  const lainVal = mtfNilai(lain, harga);
   const cache = holdJ(cfg.hold_cache || "{}", {});
   const universe = Object.values(tickers).filter((t) => !holdStable.test(t.pair) && t.vol > 0).sort((a, b) => b.vol - a.vol).slice(0, HOLD.UNIVERSE);
   const open = (await db.prepare("SELECT * FROM hold_pos WHERE status = 'OPEN'").all()).results.map((p) => ({ ...p, plan: holdJ(p.plan, {}), buys: holdJ(p.buys, []), sells: holdJ(p.sells, []) }));
@@ -1848,9 +1856,9 @@ async function holdCycle(env, tickers, notify, semua) {
     if (still.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
     if (recent.has(c.pair)) { c.note = "jeda 24 jam setelah keluar"; continue; }
     if (still.length >= HOLD.MAX_OPEN) { c.note = `maks ${HOLD.MAX_OPEN} koin`; continue; }
-    const budget = (cash + posVal()) * HOLD.BUDGET_PCT;
+    const budget = (cash + posVal() + lainVal) * HOLD.BUDGET_PCT;
     const size = Math.min(budget * HOLD.SPLIT[0], cash);
-    if (size < CFG.MIN_ORDER) { c.note = "kas HOLD tidak cukup"; continue; }
+    if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
     const plan = { S: c.S, R: c.R, budget, sl0: c.sl };
     const p = { pair: c.pair, plan, buys: [], sells: [], qty: 0, cost: 0, proceeds: 0, sl: c.sl, peak: t.bid, opened_at: now };
     buyPart(p, 0, t.ask, size);
@@ -1861,7 +1869,11 @@ async function holdCycle(env, tickers, notify, semua) {
     c.note = "DIBELI tahap S1";
     L("ENTER", c.pair, `beli tahap S1 @ ${price(t.ask)} \xB7 ${idr(size)} \xB7 S ${c.S.map((v) => price(v)).join(" / ")} \xB7 R ${c.R.map((v) => price(v)).join(" / ")} \xB7 SL ${price(c.sl)}`);
   }
-  const equity = cash + posVal();
+  // grafik HOLD = kinerja HOLD sendiri (modal acuan + hasil), bukan kas bersama
+  // posisi di "open" (termasuk yang baru ditutup siklus ini) + posisi baru di "still" + yang sudah tutup sebelumnya
+  const baru = still.filter((p) => !open.includes(p));
+  const hasilHold = [...open, ...baru].reduce((s, p) => s + (p.proceeds || 0) - (p.cost || 0), 0) + posVal() + (await db.prepare("SELECT COALESCE(SUM(proceeds - cost), 0) AS x FROM hold_pos WHERE status = 'CLOSED'").first()).x;
+  const equity = HOLD.START + hasilHold;
   let curve = holdJ(cfg.hold_curve || "[]", []);
   if (!curve.length || now - curve[curve.length - 1].ts >= 60 * 6e4 || logs.length) curve.push({ ts: now, equity });
   if (curve.length > 400) curve = curve.slice(-400);
@@ -1871,7 +1883,7 @@ async function holdCycle(env, tickers, notify, semua) {
     prices: Object.fromEntries([...still.map((p) => [p.pair, (harga[p.pair] || {}).bid || null])]),
     cands: cands.sort((a, b) => order[a.status] - order[b.status] || (a.dist ?? 9) - (b.dist ?? 9)).slice(0, 25)
   };
-  stmts.push(simpanKasHold(db), cfgStmt(db, "hold_cache", JSON.stringify(cache)), cfgStmt(db, "hold_curve", JSON.stringify(curve)), cfgStmt(db, "hold_view", JSON.stringify(view)));
+  stmts.push(simpanKas(db), cfgStmt(db, "hold_cache", JSON.stringify(cache)), cfgStmt(db, "hold_curve", JSON.stringify(curve)), cfgStmt(db, "hold_view", JSON.stringify(view)));
   await db.batch([...stmts, ...logs]);
   return { entered, equity };
 }
@@ -1910,12 +1922,13 @@ async function holdBuy(env, b) {
   if (!R.length) R = [ask * 1.05, ask * 1.1, ask * 1.15];
   const h = await holdState(env);
   if (h.open.some((p) => p.pair === pair)) return { ok: false, error: "HOLD sudah memegang " + nama };
-  const kas = h.cash;
-  const budget = nominal || h.equity * HOLD.BUDGET_PCT;
+  const kas = h.cash; // kas bersama bot utama
+  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN).all()).results;
+  const budget = nominal || (kas + mtfNilai(lain, tk)) * HOLD.BUDGET_PCT;
   // kalau tidak ada support di bawah harga, tidak ada tahap 2/3: tetap hanya 30% yang dibeli
   const sekali = !!nominal || S.length < 2;
   const size = nominal || Math.min(budget * HOLD.SPLIT[0], kas);
-  if (size > kas || size < CFG.MIN_ORDER) return { ok: false, error: "kas HOLD tidak cukup (sisa " + idr(kas) + ")" };
+  if (size > kas || size < CFG.MIN_ORDER) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
   const now = Date.now();
   const qty = size * (1 - CFG.FEE) / ask;
   const plan = { S, R, budget: sekali ? size : budget, sl0: sl, manual: true, sekali };
@@ -1924,7 +1937,7 @@ async function holdBuy(env, b) {
     .bind(pair, JSON.stringify(plan), JSON.stringify(buys), qty, size, sl, t.bid, now, pair).run();
   if (!ins.meta || !ins.meta.changes) return { ok: false, error: "HOLD sudah memegang " + nama };
   await db.batch([
-    simpanKasHold(db),
+    simpanKas(db),
     db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "HOLD", "MANUAL", pair,
       `beli manual oleh Anda (virtual) @ ${price(ask)} \xB7 ${idr(size)} \xB7 R ${R.map((v) => price(v)).join(" / ")} \xB7 SL ${price(sl)} (${pct(sl / ask - 1)})`)
   ]);
@@ -1935,11 +1948,12 @@ async function holdState(env) {
   const db = env.DB;
   await holdSchema(db);
   const cfg = await getCfg(db);
-  const cash = cfg.hold_cash != null && cfg.hold_cash !== "" ? +cfg.hold_cash : HOLD.START;
-  const [open, closed, st] = await Promise.all([
+  const cash = await hitungKas(db); // kas bersama bot utama
+  const [open, closed, st, rc] = await Promise.all([
     db.prepare("SELECT * FROM hold_pos WHERE status = 'OPEN' ORDER BY opened_at DESC").all(),
     db.prepare("SELECT * FROM hold_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT 20").all(),
-    db.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) AS w, SUM(pnl) AS pnl, AVG(pnl_pct) AS avg FROM hold_pos WHERE status = 'CLOSED'").first()
+    db.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) AS w, SUM(pnl) AS pnl, AVG(pnl_pct) AS avg FROM hold_pos WHERE status = 'CLOSED'").first(),
+    db.prepare("SELECT COALESCE(SUM(proceeds - cost), 0) AS x FROM hold_pos WHERE status = 'CLOSED'").first()
   ]);
   const view = holdJ(cfg.hold_view || "null", null);
   const curve = holdJ(cfg.hold_curve || "[]", []);
@@ -1950,8 +1964,10 @@ async function holdState(env) {
     const bid = (view && view.prices && view.prices[p.pair]) || avg;
     return { ...p, plan: holdJ(p.plan, {}), buys, sells, avg, bid, unreal: p.qty * bid * (1 - CFG.FEE) + p.proceeds - p.cost };
   });
-  const equity = cash + o.reduce((s, p) => s + p.qty * p.bid, 0);
-  return { start: HOLD.START, cash, equity, running: cfg.hold_run !== "0", open: o, closed: closed.results, stats: st, view, curve, cfg: HOLD };
+  // "equity" HOLD = kinerja HOLD sendiri (modal acuan Rp10 juta + semua hasil HOLD); uangnya dari kas bersama
+  const posValue = o.reduce((s, p) => s + p.qty * p.bid, 0);
+  const equity = HOLD.START + rc.x + o.reduce((s, p) => s + (p.proceeds || 0) - (p.cost || 0), 0) + posValue;
+  return { start: HOLD.START, cash, equity, posValue, bersama: true, running: cfg.hold_run !== "0", open: o, closed: closed.results, stats: st, view, curve, cfg: HOLD };
 }
 __name(holdState, "holdState");
 async function holdReset(env) {
@@ -2256,7 +2272,7 @@ async function mtfCycle(env, o) {
   const [qOpen, qKas, qMain, qJeda] = await db.batch([
     db.prepare("SELECT * FROM mtf_pos WHERE status = 'OPEN'"),
     db.prepare("SELECT " + SQL_KAS + " AS kas"),
-    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN'"),
+    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN),
     db.prepare("SELECT tf, pair, MAX(closed_at) AS t FROM mtf_pos WHERE status = 'CLOSED' AND closed_at > ? GROUP BY tf, pair").bind(now - 7 * 864e5)
   ]);
   let kas = qKas.results[0].kas;
@@ -2456,7 +2472,7 @@ async function getState(env) {
   ]);
   const cash = await hitungKas(db);
   const openRows = open.results.map((p) => ({ ...p, bid: (cycle && cycle.bids && cycle.bids[p.pair]) || p.entry }));
-  const equity = cash + openRows.reduce((s, p) => s + p.qty * p.bid, 0) + (mtf && mtf.open ? mtf.open.reduce((s, p) => s + p.qty * p.bid, 0) : 0);
+  const equity = cash + openRows.reduce((s, p) => s + p.qty * p.bid, 0) + (mtf && mtf.open ? mtf.open.reduce((s, p) => s + p.qty * p.bid, 0) : 0) + (hold && hold.posValue ? hold.posValue : 0);
   return {
     running: cfg.running === "1",
     started_at: +cfg.started_at * 1e3,
@@ -2492,7 +2508,10 @@ async function resetAccount(env) {
     db.prepare(MTF_TABLE),
     db.prepare("DELETE FROM mtf_pos"),
     cfgStmt(db, "mtf_view", ""),
-    db.prepare("DELETE FROM log WHERE agent != 'HOLD'"),
+    db.prepare(HOLD_TABLE),
+    db.prepare("DELETE FROM hold_pos"),
+    cfgStmt(db, "hold_curve", JSON.stringify([{ ts: now, equity: HOLD.START }])),
+    db.prepare("DELETE FROM log"),
     db.prepare("DELETE FROM equity"),
     cfgStmt(db, "cash", start),
     cfgStmt(db, "started_at", Math.floor(now / 1e3)),
@@ -2682,7 +2701,7 @@ var worker_default = {
           return json({ ok: false, error: e.message });
         }
       }
-      if (url.pathname === "/api/hold/reset") { await holdReset(env); return json({ ok: true }); }
+      if (url.pathname === "/api/hold/reset") return json({ ok: false, error: "HOLD sudah satu modal dengan bot utama. Reset lewat tombol reset akun utama." });
       if (url.pathname === "/api/hold/buy") return json(await holdBuy(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/toggle") {
         const c = await getCfg(env.DB);
@@ -3188,8 +3207,8 @@ button{font-family:var(--font)}
 
     <div class="card holdc" data-tab="hold">
       <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#38e1ff" stroke-width="2.2"><path d="M3 20h18M5 16l4-5 4 3 6-8"/><path d="M4 13h16" stroke-dasharray="2 2"/></svg>Super Sistem HOLD</span><span id="hAge"></span></div>
-      <div class="note" style="margin:-4px 0 10px">Beli bertahap di <b style="color:var(--green)">support S1 · S2 · S3</b> (30% · 30% · 40%), jual bertahap di <b style="color:var(--gold)">resistance R1 · R2 · R3</b> (1/3 · 1/3 · sisa). Akun virtual terpisah.</div>
-      <div class="sbig"><div style="border-color:#38e1ff;background:#0c1d2e"><b id="hEq">–</b><small>ekuitas HOLD · <span id="hPnl"></span></small></div><div><b id="hAcc">–</b><small id="hAccN">akurasi (trade untung)</small></div></div>
+      <div class="note" style="margin:-4px 0 10px">Beli bertahap di <b style="color:var(--green)">support S1 · S2 · S3</b> (30% · 30% · 40%), jual bertahap di <b style="color:var(--gold)">resistance R1 · R2 · R3</b> (1/3 · 1/3 · sisa). Satu modal dengan bot utama.</div>
+      <div class="sbig"><div style="border-color:#38e1ff;background:#0c1d2e"><b id="hEq">–</b><small>kinerja HOLD (acuan Rp10 jt) · <span id="hPnl"></span></small></div><div><b id="hAcc">–</b><small id="hAccN">akurasi (trade untung)</small></div></div>
       <div class="hbtc" id="hBtc"></div>
       <div class="sh">Posisi dipegang (<span id="hOn">0</span>)</div><div id="hOpen"></div>
       <div class="sh">Beli manual HOLD (uang virtual)</div>
@@ -3197,13 +3216,13 @@ button{font-family:var(--font)}
         <input id="hbPair" aria-label="Koin" placeholder="Koin, mis. SOL (atau ketuk di daftar bawah)" autocapitalize="characters" autocomplete="off">
         <input id="hbNom" aria-label="Nominal" inputmode="numeric" placeholder="Nominal Rp (kosong = beli bertahap otomatis)">
         <button id="hbGo" class="mgo">Beli untuk HOLD</button>
-        <div class="note">Nominal diisi: dibeli semua sekarang. Dikosongkan: anggaran 25% ekuitas HOLD, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Jual otomatis di R1 · R2 · R3, stop loss, atau setelah 21 hari. Beli manual tidak menunggu tren naik.</div>
+        <div class="note">Nominal diisi: dibeli semua sekarang. Dikosongkan: anggaran 25% ekuitas bersama, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Jual otomatis di R1 · R2 · R3, stop loss, atau setelah 21 hari. Beli manual tidak menunggu tren naik.</div>
       </div>
       <div class="sh">Pantauan area support</div>
       <div class="srow h hrow4"><span>koin · status</span><span>S1</span><span>ke S1</span><span>R1</span></div>
       <div id="hCand"></div>
       <div class="sh">Riwayat HOLD</div><div id="hHist"></div>
-      <div class="btns"><button id="hTog">jeda HOLD</button><button id="hReset">↺ reset akun HOLD</button></div>
+      <div class="btns"><button id="hTog">jeda HOLD</button></div>
       <div class="note" id="hNote"></div>
     </div>
 
@@ -4317,7 +4336,7 @@ async function tgTest(ev){
 $('tgTest').onclick = tgTest;
 $('qTg').onclick = tgTest;
 $('hTog').onclick = async () => { if (await post('/api/hold/toggle')) load(); };
-$('hReset').onclick = async () => { if (confirm('Reset akun HOLD ke Rp10.000.000? Posisi & riwayat HOLD dihapus.')) { if (await post('/api/hold/reset')) load(); } };
+
 $('ppTog').onclick = async () => { if (await post('/api/ppb/toggle')) load(); };
 $('mtTog').onclick = async () => { if (await post('/api/mtf/toggle')) load(); };
 $('ppReset').onclick = async () => { if (confirm('Reset akun Pre-Pump Buyer ke Rp10.000.000? Posisi & riwayatnya dihapus.')) { if (await post('/api/ppb/reset')) load(); } };
