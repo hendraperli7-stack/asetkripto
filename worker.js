@@ -3831,7 +3831,7 @@ button{font-family:var(--font)}
     <div class="card holdc" data-tab="hold">
       <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#38e1ff" stroke-width="2.2"><path d="M3 20h18M5 16l4-5 4 3 6-8"/><path d="M4 13h16" stroke-dasharray="2 2"/></svg>Super Sistem HOLD</span><span id="hAge"></span></div>
       <div class="note" style="margin:-4px 0 10px">Beli bertahap di <b style="color:var(--green)">support S1 · S2 · S3</b> (30% · 30% · 40%), jual bertahap di <b style="color:var(--gold)">resistance R1 · R2 · R3</b> (1/3 · 1/3 · sisa). Satu modal dengan bot utama.</div>
-      <div class="sbig"><div style="border-color:#38e1ff;background:#0c1d2e"><b id="hEq">–</b><small>kinerja HOLD (acuan Rp10 jt) · <span id="hPnl"></span></small></div><div><b id="hAcc">–</b><small id="hAccN">akurasi (trade untung)</small></div></div>
+      <div class="sbig"><div style="border-color:#38e1ff;background:#0c1d2e"><b id="hEq" style="font-size:20px;line-height:31px">–</b><small>dana bot bersama · <span id="hPnl"></span></small></div><div><b id="hAcc">–</b><small id="hAccN">akurasi (trade untung)</small></div></div>
       <div class="hbtc" id="hBtc"></div>
       <div class="sh">Posisi dipegang (<span id="hOn">0</span>)</div><div id="hOpen"></div>
       <div class="sh">Beli manual HOLD (uang virtual)</div>
@@ -4610,12 +4610,15 @@ function renderHold(s){
   const h = s.hold;
   if (!h || h.equity == null) { $('hNote').textContent = 'HOLD belum aktif' + (h && h.error ? ': ' + h.error : '') + '.'; return; }
   const P = (x, d = 2) => x == null ? '–' : (x >= 0 ? '+' : '') + (x * 100).toFixed(d) + '%';
-  $('hEq').textContent = idr(h.equity);
-  const tot = h.equity / h.start - 1;
-  $('hPnl').innerHTML = '<span class="' + (tot >= 0 ? 'up' : 'down') + '">' + P(tot) + '</span>';
-  const st = h.stats || {};
-  $('hAcc').textContent = st.n ? (st.w / st.n * 100).toFixed(0) + '%' : '–';
-  $('hAccN').textContent = st.n ? st.w + ' untung dari ' + st.n + ' trade' + (st.n < 20 ? ' (belum cukup)' : '') : 'akurasi: belum ada trade selesai';
+  // kartu kiri = DANA BOT BERSAMA (satu modal dengan semua robot)
+  $('hEq').textContent = idr(s.equity);
+  const tot = s.start_equity > 0 ? s.equity / s.start_equity - 1 : 0;
+  $('hPnl').innerHTML = '<span class="' + (tot >= 0 ? 'up' : 'down') + '">' + P(tot) + '</span> · kas ' + idr(s.cash);
+  // kartu kanan = hasil HOLD sendiri (Rp) + akurasi
+  const st = h.stats || {}, hasil = h.equity - h.start;
+  $('hAcc').textContent = (hasil >= 0 ? '+' : '-') + 'Rp' + Math.abs(Math.round(hasil)).toLocaleString('id-ID');
+  $('hAcc').className = hasil >= 0 ? 'up' : 'down';
+  $('hAccN').textContent = 'hasil HOLD · ' + (st.n ? st.w + ' untung dari ' + st.n + ' trade' + (st.n < 20 ? ' (belum cukup)' : '') : 'belum ada trade selesai');
   const v = h.view;
   $('hAge').textContent = v ? tm(v.ts) : '';
   const hb = $('hBtc');
