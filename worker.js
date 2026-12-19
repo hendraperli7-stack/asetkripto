@@ -2639,7 +2639,9 @@ var SAHAM = {
   PORSI: 0.08, MAX_OPEN: { US: 3, ID: 3 },
   FEE: { US: { beli: 0.001, jual: 0.001 }, ID: { beli: 0.0015, jual: 0.0025 } },
   LOT: { US: 1, ID: 100 },
-  JEDA: 3 * 864e5
+  JEDA: 3 * 864e5,
+  INDEKS_US: "SPY",       // S&P 500: dipantau agen MARKET REGIME, tidak dibeli
+  DEWAN_MIN_US: 2         // saham AS dibeli hanya bila suara Dewan AI >= 2 dan RUG CHECK lolos
 };
 var SAHAM_NAMA = { US: "Saham Amerika", ID: "Saham Indonesia" };
 // jam bursa (tanpa daftar hari libur: harga yang tidak bergerak/basi otomatis menahan transaksi)
@@ -2678,6 +2680,28 @@ async function sahamCandles(kode, pasar, now, buka) {
   }
   return null;
 }
+// ===== DEWAN AI SAHAM AS: 15 agen ikut memantau saham Amerika =====
+// Suara +1 (mendukung beli) / -1 (bahaya). RUG CHECK = veto. Dipakai Robot Saham sebelum membeli saham AS.
+function sahamDewanUS(x, spy) {
+  const a = x && x.a, b = (x && x.b) || {};
+  if (!a) return null;
+  const det = b.det || [], volX = b.volX || 0, v = [];
+  const pilih = (agent, nilai, alasan) => { if (nilai) v.push({ agent, n: nilai, r: alasan }); };
+  pilih("SCANNER", volX >= 1.5 ? 1 : 0, "volume " + volX.toFixed(1) + "\xD7");
+  pilih("BUY RADAR", det.includes("AKUMULASI") ? 1 : 0, "akumulasi pembeli");
+  pilih("EARLY PUMP", det.includes("SQUEEZE") ? 1 : 0, "Bollinger menyempit");
+  pilih("VOLUME EXPLOSION", volX >= 2.5 ? 1 : 0, "volume meledak " + volX.toFixed(1) + "\xD7");
+  pilih("WHALE DETECTOR", volX >= 2 ? (a.hijau ? 1 : -1) : 0, volX >= 2 ? (a.hijau ? "dana besar masuk" : "dana besar keluar") : "");
+  const skor = mtfNilaiSinyal(a, x.px, true).skor;
+  pilih("AI PREDICTION", skor >= 70 ? 1 : skor < 40 ? -1 : 0, "skor " + skor);
+  pilih("PRE-PUMP BUYER", det.includes("BREAKOUT") || det.includes("REVERSAL") ? 1 : 0, det.includes("BREAKOUT") ? "breakout" : "berbalik dari DN");
+  pilih("MARKET REGIME", spy ? (spy.tren ? 1 : spy.close < spy.e50 ? -1 : 0) : 0, spy ? (spy.tren ? "S&P 500 tren naik" : "S&P 500 lemah") : "");
+  pilih("EXIT MANAGER", a.close < a.e50 && a.e20 < a.e50 ? -1 : 0, "tren turun");
+  const total = v.reduce((t, y) => t + y.n, 0);
+  const nat = x.nat || 0, anjlok = x.chg != null && x.chg <= -0.08;
+  const rug = !(nat > 0 && nat < 5) && !anjlok;
+  return { total, v, rug, rugWhy: rug ? "" : nat > 0 && nat < 5 ? "harga di bawah $5" : "anjlok " + pct(x.chg) + " hari ini", skor };
+}
 // Perintah per saham untuk watchlist: BELI / JUAL / TAHAN + alasan singkat
 //   Dipegang : JUAL bila dekat target/SL, tren berbalik turun, atau RSI > 75 (ambil untung); selain itu TAHAN
 //   Tidak    : BELI bila sinyal robot saham terpenuhi; JUAL (hindari) bila tren turun; selain itu TAHAN (tunggu)
@@ -2709,7 +2733,7 @@ async function sahamCycle(env, o) {
   // ---- perbarui data (bergiliran, pasar yang sedang buka didahulukan) ----
   const antre = [];
   const dipegang = (await db.prepare("SELECT DISTINCT pasar, pair FROM saham_pos WHERE status = 'OPEN'").all()).results;
-  const daftarKode = (pasar) => [...new Set([...SAHAM[pasar], ...dipegang.filter((p) => p.pasar === pasar).map((p) => String(p.pair).split(":")[1])])];
+  const daftarKode = (pasar) => [...new Set([...SAHAM[pasar], ...(pasar === "US" ? [SAHAM.INDEKS_US] : []), ...dipegang.filter((p) => p.pasar === pasar).map((p) => String(p.pair).split(":")[1])])];
   for (const pasar of ["US", "ID"]) for (const kode of daftarKode(pasar)) {
     const key = pasar + ":" + kode, x = cache[key];
     const umur = x ? now - x.ts : Infinity, batas = buka[pasar] ? SAHAM.SEGAR_BUKA : SAHAM.SEGAR_TUTUP;
@@ -2765,17 +2789,23 @@ async function sahamCycle(env, o) {
   const ekuitas = () => kas + lainVal + sisa.reduce((s, p) => s + p.qty * (p.last || p.entry), 0);
   // ---- BELI ----
   const view = { ts: now, jalan, buka, kurs, dayHit: !!o.dayHit, kandidat: { US: [], ID: [] }, siap: { US: 0, ID: 0 } };
+  const spyX = cache["US:" + SAHAM.INDEKS_US], spyA = spyX && spyX.a ? spyX.a : null;
+  const dewanUS = [];
   for (const pasar of ["US", "ID"]) {
     const daftar = [];
     for (const kode of SAHAM[pasar]) {
       const key = pasar + ":" + kode, x = cache[key];
       if (!x || x.err || !x.a) continue;
       view.siap[pasar]++;
+      if (pasar === "US") dewanUS.push({ kode, ...(sahamDewanUS(x, spyA) || {}) });
       const px = x.px, s = mtfNilaiSinyal(x.a, px, true);
       const det = (x.b && x.b.det || []).filter((d) => d === "BREAKOUT" || d === "REVERSAL");
       const viaBb = det.length > 0 && px > x.a.e50;
-      const ok = s.ok || viaBb;
-      daftar.push({ key, kode, px, skor: s.skor, ok, det, via: s.ok ? "koreksi EMA20" : viaBb ? "Bollinger " + det.join("+") : "", note: ok ? "" : s.note, rsi: x.a.rsi, jarak: s.jarak });
+      let ok = s.ok || viaBb, note = ok ? "" : s.note;
+      const dw = pasar === "US" ? sahamDewanUS(x, spyA) : null;
+      if (ok && dw && !dw.rug) { ok = false; note = "RUG CHECK: " + dw.rugWhy; }
+      else if (ok && dw && dw.total < SAHAM.DEWAN_MIN_US) { ok = false; note = "Dewan AI " + dw.total + " suara (butuh " + SAHAM.DEWAN_MIN_US + ")"; }
+      daftar.push({ key, kode, px, skor: s.skor, ok, det, dw, via: s.ok ? "koreksi EMA20" : viaBb ? "Bollinger " + det.join("+") : "", note, rsi: x.a.rsi, jarak: s.jarak });
     }
     const calon = daftar.filter((c) => c.ok).sort((a, b) => b.skor - a.skor);
     let ambilUlang = 2; // maks 2 permintaan harga tambahan per siklus
@@ -2805,7 +2835,7 @@ async function sahamCycle(env, o) {
       const cost = qty * px * (1 + fee);
       if (qty <= 0 || cost < CFG.MIN_ORDER) { c.note = pasar === "ID" ? "kas tidak cukup untuk 1 lot" : "kas bersama tidak cukup"; continue; }
       const tp = px * (1 + SAHAM.TP), sl = px * (1 - SAHAM.SL);
-      const alasan = c.via + " \xB7 skor " + c.skor + " \xB7 RSI " + c.rsi.toFixed(0);
+      const alasan = c.via + " \xB7 skor " + c.skor + " \xB7 RSI " + c.rsi.toFixed(0) + (c.dw ? " \xB7 Dewan AI " + c.dw.total + " suara (" + c.dw.v.filter((y) => y.n > 0).map((y) => y.agent).join(", ") + ")" : "");
       stmts.push(db.prepare("INSERT INTO saham_pos (pasar, pair, status, entry, qty, cost, tp, sl, peak, last, alasan, opened_at) SELECT ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM saham_pos WHERE status = 'OPEN' AND pair = ?)")
         .bind(pasar, c.key, px, qty, cost, tp, sl, px, px, alasan, now, c.key));
       kas -= cost;
@@ -2815,6 +2845,34 @@ async function sahamCycle(env, o) {
     }
     view.kandidat[pasar] = daftar.sort((a, b) => (b.ok ? 1 : 0) - (a.ok ? 1 : 0) || b.skor - a.skor).slice(0, 6)
       .map((c) => ({ kode: c.kode, px: c.px, skor: c.skor, via: c.via, note: c.note, rsi: c.rsi, jarak: c.jarak }));
+  }
+  // ringkasan tugas 15 agen untuk saham AS (ditampilkan di kartu agen)
+  {
+    const D = dewanUS.filter((d) => d.v), daftar = (f, n = 3) => D.filter(f).slice(0, n).map((d) => d.kode).join(", ") || "belum ada";
+    const ada = (ag) => (d) => d.v.some((y) => y.agent === ag && y.n > 0);
+    const vx = (k) => ((cache["US:" + k] || {}).b || {}).volX || 0;
+    const topVol = D.slice().sort((a, b) => vx(b.kode) - vx(a.kode))[0];
+    const topSkor = D.slice().sort((a, b) => b.skor - a.skor)[0];
+    const usOpen = sisa.filter((p) => p.pasar === "US");
+    const lolos = D.filter((d) => d.rug).length;
+    view.agenUS = {
+      SCANNER: D.length + "/" + SAHAM.US.length + " saham AS dipindai" + (topVol ? " \xB7 volume tertinggi " + topVol.kode + " " + vx(topVol.kode).toFixed(1) + "\xD7" : ""),
+      "RUG CHECK": lolos + " lolos \xB7 " + (D.length - lolos) + " diblokir (harga < $5 / anjlok > 8%)",
+      SIZER: "8% ekuitas bersama per saham \xB7 maks " + SAHAM.MAX_OPEN.US + " saham",
+      EXECUTOR: usOpen.length + " posisi saham AS \xB7 bursa " + (buka.US ? "BUKA" : "tutup"),
+      LOGGER: "mencatat semua beli/jual saham AS",
+      EQUITY: "nilai saham AS " + idr(usOpen.reduce((t, p) => t + p.qty * (p.last || p.entry), 0)),
+      "MARKET REGIME": spyA ? "S&P 500 (SPY) " + (spyA.tren ? "tren NAIK" : spyA.close < spyA.e50 ? "LEMAH" : "DATAR") : "menunggu data S&P 500",
+      "EXIT MANAGER": "menjaga " + usOpen.length + " posisi \xB7 TP +6% \xB7 SL -3%",
+      "BUY RADAR": "akumulasi: " + daftar(ada("BUY RADAR")),
+      "EARLY PUMP": "squeeze: " + daftar(ada("EARLY PUMP")),
+      "WHALE DETECTOR": "dana besar masuk: " + daftar(ada("WHALE DETECTOR")),
+      "VOLUME EXPLOSION": "volume meledak: " + daftar(ada("VOLUME EXPLOSION")),
+      "AI PREDICTION": topSkor ? "skor tertinggi " + topSkor.kode + " " + topSkor.skor + "/100" : "menunggu data",
+      "PRE-PUMP BUYER": "breakout/berbalik: " + daftar(ada("PRE-PUMP BUYER")),
+      EVALUATOR: "rapor harian memuat hasil saham AS"
+    };
+    view.dewanUS = D.slice().sort((a, b) => b.total - a.total).slice(0, 8).map((d) => ({ kode: d.kode, total: d.total, rug: d.rug, rugWhy: d.rugWhy, v: d.v.map((y) => ({ a: y.agent, n: y.n, r: y.r })) }));
   }
   // watchlist saham untuk Beranda: harga asli ($ / Rp) + perubahan dari penutupan sebelumnya
   view.watch = {};
@@ -2929,7 +2987,15 @@ async function evaluatorRun(env, db, now, cfg, force = false) {
     "<b>Total v" + CFG.SIG_VER + ":</b> " + tot.n + " sinyal \xB7 akurasi " + (tot.n ? Math.round(tot.acc * 100) + "%" : "\u2013") + " \xB7 " + P(tot.net) + " / sinyal setelah fee",
     "",
     "<b>Pola & usulan:</b>",
-    ...(tips.length ? tips : ["Belum ada pola yang menonjol."])
+    ...(tips.length ? tips : ["Belum ada pola yang menonjol."]),
+    ...(await (async () => {
+      try {
+        const sh = (await db.prepare("SELECT pasar, COUNT(*) AS n, COALESCE(SUM(pnl > 0), 0) AS w, COALESCE(SUM(pnl), 0) AS pnl FROM saham_pos WHERE status = 'CLOSED' AND closed_at > ? GROUP BY pasar").bind(since).all()).results;
+        const op = (await db.prepare("SELECT pasar, COUNT(*) AS n FROM saham_pos WHERE status = 'OPEN' GROUP BY pasar").all()).results;
+        const baris = (k, nm) => { const x = sh.find((y) => y.pasar === k) || { n: 0, w: 0, pnl: 0 }, o = op.find((y) => y.pasar === k); return nm + ": " + x.n + " ditutup \xB7 " + x.w + " untung \xB7 PnL " + (x.pnl >= 0 ? "+" : "") + idr(x.pnl) + " \xB7 dipegang " + (o ? o.n : 0); };
+        return ["", "<b>Saham (24 jam):</b>", baris("US", "🇺🇸 Amerika"), baris("ID", "🇮🇩 Indonesia")];
+      } catch (e) { return []; }
+    })())
   ].filter((x) => x != null);
   const txt = lines.join("\n") + (env.PUBLIC_URL ? "\n\n" + env.PUBLIC_URL : "");
   const brief = `${day}: ${today.n} sinyal \xB7 ${today.w} menang \xB7 trade PnL ${(tPnl >= 0 ? "+" : "") + idr(tPnl)} \xB7 ${tips.length} usulan`;
@@ -3892,7 +3958,8 @@ button{font-family:var(--font)}
       <div class="note" id="shInfo"></div>
       <div id="shStat"></div>
       <div class="sh">Posisi saham (<span id="shN">0</span>)</div><div id="shOpen"></div>
-      <details class="kdaftar" style="margin-top:12px"><summary>🔎 Kandidat saham</summary><div id="shCand"></div></details>
+      <details class="kdaftar" style="margin-top:12px"><summary>🏛️ Dewan AI Saham AS (15 agen)</summary><div id="shDewan"></div></details>
+      <details class="kdaftar"><summary>🔎 Kandidat saham</summary><div id="shCand"></div></details>
       <details class="kdaftar"><summary>📜 Riwayat</summary><div id="shHist"></div></details>
       <details class="kdaftar"><summary>⚙️ Aturan robot</summary><div class="note" id="shNote"></div></details>
       <div class="btns"><button id="shTog">jeda robot saham</button></div>
@@ -4513,11 +4580,13 @@ function agentCards(s){
   AG = A;
   try { renderKantor(s); } catch (e) { $('kInfo').textContent = 'Kantor gagal dimuat: ' + e.message; }
   try { K3.update(s); } catch (e) { console.error(e); }
+  const US = (s.saham && s.saham.view && s.saham.view.agenUS) || {};
   $('agents').innerHTML = A.map(([n, d, r, now, b]) =>
     '<div class="agent" style="--a:' + COLORS[n] + '">' +
       '<div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[n] + '</svg></div>' +
       '<div class="bd"><h3>' + esc(n) + '<span class="badge">' + esc(b) + '</span></h3>' +
-      '<p>' + esc(d) + '</p><p class="rule">' + esc(r) + '</p><p class="now">' + esc(now) + '</p></div>' +
+      '<p>' + esc(d) + '</p><p class="rule">' + esc(r) + '</p><p class="now">' + esc(now) + '</p>' +
+      (US[n] ? '<p class="now" style="color:#ffb27a">🇺🇸 ' + esc(US[n]) + '</p>' : '') + '</div>' +
       '<span class="chev">›</span></div>'
   ).join('');
 }
@@ -4667,6 +4736,9 @@ function renderSaham(m){
     '<div class="r"><span>' + price(c.px) + ' · RSI ' + (c.rsi || 0).toFixed(0) + ' · jarak EMA20 ' + pct(c.jarak || 0, 1) + (c.via ? ' · ' + esc(c.via) : '') + '</span></div>' +
     '<div class="r"><span class="' + (c.note === 'DIBELI' ? 'up' : '') + '">' + esc(c.note || 'memenuhi syarat') + '</span></div></div>').join('') : '<div class="empty">Menunggu data.</div>')).join('') : '<div class="empty">Belum ada data.</div>';
   $('shHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>' + esc(String(p.pair).split(':')[1]) + ' · ' + NM[p.pasar] + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
+  const DW = (v && v.dewanUS) || [];
+  $('shDewan').innerHTML = DW.length ? DW.map((d) => '<div class="pdc" style="--b:' + (!d.rug ? 'var(--red)' : d.total >= 2 ? 'var(--green)' : d.total > 0 ? 'var(--gold)' : '#3b4a8a') + '"><div class="r"><b>' + esc(d.kode) + '</b><span class="bd">' + (!d.rug ? 'RUG CHECK BLOKIR' : (d.total > 0 ? '+' : '') + d.total + ' suara') + '</span></div>' +
+    '<div class="r"><span>' + (d.v.length ? d.v.map((y) => (y.n > 0 ? '✅ ' : '⚠️ ') + esc(y.a) + (y.r ? ' (' + esc(y.r) + ')' : '')).join(' · ') : 'belum ada agen yang memberi suara') + (d.rug ? '' : ' · ' + esc(d.rugWhy)) + '</span></div></div>').join('') + '<div class="note">Saham AS dibeli hanya bila sinyal robot terpenuhi, Dewan AI minimal 2 suara, dan RUG CHECK lolos. MARKET REGIME memakai tren S&P 500 (SPY).</div>' : '<div class="empty">Menunggu data saham AS.</div>';
   $('shTog').textContent = m.running ? '❚❚ jeda robot saham' : '▶ jalankan robot saham';
   $('shNote').textContent = 'Saham Amerika: 20 saham besar (AAPL, MSFT, NVDA, dll). Saham Indonesia: 20 saham likuid BEI (BBCA, BBRI, TLKM, dll). Data harian Yahoo Finance; harga BEI tertunda ±10 menit. Beli bila tren naik dan koreksi ke EMA20, atau Bollinger Breakout/Reversal menyala di atas EMA50. Jual di TP +6%, SL -3%, sempat +4% maka SL naik ke impas, maks 21 hari. Beli dan jual hanya saat bursa buka. Anggaran 8% ekuitas per saham, maks 3 saham per pasar. Saham Indonesia dibeli per lot (100 lembar), fee beli 0,15% / jual 0,25%; saham Amerika fee 0,1% per sisi dan dihitung dalam Rupiah memakai kurs terbaru. Hanya simulasi, tidak ada order ke Ajaib atau Gotrade.' + (m.error ? ' Error: ' + m.error : '');
 }
