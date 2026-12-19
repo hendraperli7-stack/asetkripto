@@ -246,11 +246,14 @@ __name(fetchTickers, "fetchTickers");
 // kas trader 1J/1H/1M (mtf_pos) dan Sistem HOLD (hold_pos) ikut dihitung: modal bersama
 var HOLD_TABLE = "CREATE TABLE IF NOT EXISTS hold_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, plan TEXT, buys TEXT, sells TEXT, qty REAL, cost REAL, proceeds REAL DEFAULT 0, sl REAL, peak REAL, opened_at INTEGER, closed_at INTEGER, pnl REAL, pnl_pct REAL, exit_reason TEXT)";
 var SQL_HOLD_KAS = "COALESCE((SELECT SUM(COALESCE(proceeds, 0) - COALESCE(cost, 0)) FROM hold_pos), 0)";
+var BB_TABLE = "CREATE TABLE IF NOT EXISTS bb_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, tf TEXT, pair TEXT, status TEXT, det TEXT, plan TEXT, buys TEXT, sells TEXT, qty REAL, cost REAL, proceeds REAL DEFAULT 0, sl REAL, peak REAL, opened_at INTEGER, closed_at INTEGER, pnl REAL, pnl_pct REAL, exit_reason TEXT)";
+var SQL_BB_KAS = "COALESCE((SELECT SUM(COALESCE(proceeds, 0) - COALESCE(cost, 0)) FROM bb_pos), 0)";
+var SQL_BB_OPEN = "SELECT pair, qty, CASE WHEN qty > 0 THEN cost / qty ELSE 0 END AS entry FROM bb_pos WHERE status = 'OPEN'";
 // posisi HOLD terbuka: harga cadangan = modal rata-rata
 var SQL_HOLD_OPEN = "SELECT pair, qty, CASE WHEN qty > 0 THEN cost / qty ELSE 0 END AS entry FROM hold_pos WHERE status = 'OPEN'";
 var SQL_MTF_KAS = "COALESCE((SELECT SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE -cost END) FROM mtf_pos), 0)";
 var MTF_TABLE = "CREATE TABLE IF NOT EXISTS mtf_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, tf TEXT, pair TEXT, status TEXT, skor INTEGER, entry REAL, qty REAL, cost REAL, tp REAL, sl REAL, peak REAL, alasan TEXT, opened_at INTEGER, closed_at INTEGER, exit REAL, pnl REAL, pnl_pct REAL, exit_reason TEXT)";
-var SQL_KAS = "(SELECT COALESCE((SELECT CAST(v AS REAL) FROM config WHERE k = 'start_equity'), 10000000) + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE COALESCE(part_proceeds, 0) - cost END), 0) + " + SQL_MTF_KAS + " + " + SQL_HOLD_KAS + " FROM trades)";
+var SQL_KAS = "(SELECT COALESCE((SELECT CAST(v AS REAL) FROM config WHERE k = 'start_equity'), 10000000) + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE COALESCE(part_proceeds, 0) - cost END), 0) + " + SQL_MTF_KAS + " + " + SQL_HOLD_KAS + " + " + SQL_BB_KAS + " FROM trades)";
 async function hitungKas(db) {
   return (await db.prepare("SELECT " + SQL_KAS + " AS kas").first()).kas;
 }
@@ -285,7 +288,8 @@ async function ensureSchema(db) {
     // riwayat harga: 1 baris per siklus (dulu ~100 baris per siklus di snap2, menghabiskan jatah baca harian D1)
     db.prepare("CREATE TABLE IF NOT EXISTS snap3 (ts INTEGER PRIMARY KEY, d TEXT)"),
     db.prepare(MTF_TABLE),
-    db.prepare(HOLD_TABLE)
+    db.prepare(HOLD_TABLE),
+    db.prepare(BB_TABLE)
   ]);
   try { await db.prepare("ALTER TABLE signals ADD COLUMN src TEXT").run(); } catch (e) {}
   try { await db.prepare("DELETE FROM snapshots").run(); } catch (e) {}
@@ -525,7 +529,7 @@ async function runCycle(env, source = "cron") {
   const byVol = liquid.slice().sort((a, b) => b.vol - a.vol).slice(0, CFG.TOP_N);
   const movers = liquid.filter((t) => t.p24 > 0 && !byVol.includes(t)).sort((a, b) => b.last / b.p24 - a.last / a.p24).slice(0, CFG.TOP_MOVERS);
   const universe = [...byVol, ...movers];
-  const [qOpen, qKas, qMtf] = await db.batch([db.prepare("SELECT * FROM trades WHERE status = 'OPEN'"), db.prepare("SELECT " + SQL_KAS + " AS kas"), db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN)]);
+  const [qOpen, qKas, qMtf] = await db.batch([db.prepare("SELECT * FROM trades WHERE status = 'OPEN'"), db.prepare("SELECT " + SQL_KAS + " AS kas"), db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN)]);
   const mtfOpen = qMtf.results; // posisi trader 1J/1H/1M + Sistem HOLD // posisi trader 1J/1H/1M: ikut dihitung di ekuitas bersama
   const open = qOpen.results;
   const kasAwal = qKas.results[0].kas;
@@ -1015,6 +1019,11 @@ async function runCycle(env, source = "cron") {
     await mtfCycle(env, { now, tickers, marketBad, btcDayOk, dayHit, notif });
   } catch (e) {
     try { await cfgStmt(db, "mtf_error", e.message).run(); } catch (e2) {}
+  }
+  try {
+    await bbCycle(env, { now, tickers, marketBad, btcDayOk, dayHit, notif });
+  } catch (e) {
+    try { await cfgStmt(db, "bb_error", e.message).run(); } catch (e2) {}
   }
   try { await evaluatorRun(env, db, now, cfg); } catch (e) {}
   if (ramaiBaru.length) {
@@ -1605,7 +1614,7 @@ async function manualBuy(env, b) {
   let cash = await hitungKas(db);
   const open = (await db.prepare("SELECT t.pair, t.qty, t.entry FROM trades t WHERE status = 'OPEN'").all()).results;
   if (open.some((p) => p.pair === pair)) return { ok: false, error: "sudah punya posisi " + sym(pair) };
-  const mtfOpen = (await db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN).all()).results;
+  const mtfOpen = (await db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN).all()).results;
   const equity = cash + open.reduce((s, p) => s + p.qty * ((tk[p.pair] || {}).bid || p.entry), 0) + mtfNilai(mtfOpen, tk);
   const size = Math.min(m3Angka(b.nominal) || equity * CFG.RISK_PCT, cash);
   if (size < CFG.MIN_ORDER) return { ok: false, error: "kas virtual tidak cukup (" + idr(cash) + ")" };
@@ -1716,7 +1725,7 @@ async function holdCycle(env, tickers, notify, semua) {
   const cfg = await getCfg(db);
   // MODAL BERSAMA: kas HOLD = kas bot utama
   let cash = await hitungKas(db);
-  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN'").all()).results;
+  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_BB_OPEN).all()).results;
   const lainVal = mtfNilai(lain, harga);
   const cache = holdJ(cfg.hold_cache || "{}", {});
   const universe = Object.values(tickers).filter((t) => !holdStable.test(t.pair) && t.vol > 0).sort((a, b) => b.vol - a.vol).slice(0, HOLD.UNIVERSE);
@@ -1923,7 +1932,7 @@ async function holdBuy(env, b) {
   const h = await holdState(env);
   if (h.open.some((p) => p.pair === pair)) return { ok: false, error: "HOLD sudah memegang " + nama };
   const kas = h.cash; // kas bersama bot utama
-  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN).all()).results;
+  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN).all()).results;
   const budget = nominal || (kas + mtfNilai(lain, tk)) * HOLD.BUDGET_PCT;
   // kalau tidak ada support di bawah harga, tidak ada tahap 2/3: tetap hanya 30% yang dibeli
   const sekali = !!nominal || S.length < 2;
@@ -2187,7 +2196,7 @@ async function mtfCandles(symU, tf, now) {
     const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + symU + "-USDT&bar=" + tf.bar + "&limit=100", H);
     if (r.ok) {
       const j = await r.json();
-      const x = rapikan((j.data || []).map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4] })));
+      const x = rapikan((j.data || []).map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })));
       if (x.c.length >= MTF.MIN_CANDLE) return { ...x, ex: "OKX" };
     }
   } catch (e) {}
@@ -2195,7 +2204,7 @@ async function mtfCandles(symU, tf, now) {
     const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + symU + "_USDT&interval=" + tf.gate + "&limit=100", H);
     if (r.ok) {
       const j = await r.json();
-      const x = rapikan((Array.isArray(j) ? j : []).map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2] })));
+      const x = rapikan((Array.isArray(j) ? j : []).map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2], v: +k[6] })));
       if (x.c.length >= MTF.MIN_CANDLE) return { ...x, ex: "Gate" };
     }
   } catch (e) {}
@@ -2267,12 +2276,12 @@ async function mtfCycle(env, o) {
   await Promise.all(basi.slice(0, MTF.FETCH_PER_CYCLE).map(async (b) => {
     const t = tickers[b.pair];
     const r = t ? await mtfCandles(sym(b.pair), MTF.TF[b.k], now) : null;
-    cache[b.k][b.pair] = r ? { ts: now, ex: r.ex, a: mtfAnalisa(r.c, r.live, t.last) } : { ts: now, err: 1 };
+    cache[b.k][b.pair] = r ? { ts: now, ex: r.ex, a: mtfAnalisa(r.c, r.live, t.last), b: bbAnalisa(r.c, r.live, t.last) } : { ts: now, err: 1 };
   }));
   const [qOpen, qKas, qMain, qJeda] = await db.batch([
     db.prepare("SELECT * FROM mtf_pos WHERE status = 'OPEN'"),
     db.prepare("SELECT " + SQL_KAS + " AS kas"),
-    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN),
+    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN),
     db.prepare("SELECT tf, pair, MAX(closed_at) AS t FROM mtf_pos WHERE status = 'CLOSED' AND closed_at > ? GROUP BY tf, pair").bind(now - 7 * 864e5)
   ]);
   let kas = qKas.results[0].kas;
@@ -2372,6 +2381,234 @@ async function mtfState(db, cfg) {
   return { running: cfg.mtf_run !== "0", open, closed: c.results, stats: s.results, view, cfg: MTF, error: cfg.mtf_error || "" };
 }
 
+// ===================== BOLLINGER DETECTOR · TANGGA BERGESER (uang virtual, MODAL BERSAMA bot utama) =====================
+// Memakai candle yang sama dengan trader 1J/1H/1M (cache mtf_cache, tidak ada permintaan candle tambahan).
+// Bollinger Band 20 candle, 2 deviasi: MB = garis tengah, UP = garis atas, DN = garis bawah.
+// 4 detektor (satu saja menyala = boleh beli tahap 1):
+//   SQUEEZE     : lebar band termasuk 20% tersempit dari 100 candle, makin sempit dibanding 5 candle lalu, harga >= MB
+//   AKUMULASI   : volume rata-rata 3 candle terakhir >= 1,5x rata-rata 20 candle sebelumnya, minimal 2 dari 3 candle hijau
+//   REVERSAL    : salah satu dari 3 candle terakhir menyentuh DN, candle terakhir hijau, tutup di atas DN dan di atas candle sebelumnya
+//   BREAKOUT    : candle terakhir menembus MB dari bawah, atau menembus UP
+// TANGGA BERGESER (resistance R1, R2, R3, ... di atas harga beli):
+//   - Beli tahap 1 = 40% anggaran saat detektor menyala
+//   - Harga menyentuh R berikutnya  -> jual 1/3 sisa, SL naik ke anak tangga sebelumnya (tangga pertama: titik impas)
+//   - Harga menembus R itu >= 1%     -> tambah beli 20% anggaran (maks 3 kali), target bergeser ke R selanjutnya
+//   - Menyentuh R terakhir           -> jual semua
+var BB = {
+  N: 20, K: 2,
+  SQZ_RANK: 0.2,
+  VOL_X: 1.5,
+  TEMBUS: 0.01,
+  TAHAP1: 0.4, TAMBAH: 0.2, MAKS_TAMBAH: 3,
+  MAKS_R: 5,
+  TF: {
+    "1J": { porsi: 0.08, sl: 0.02, langkah: 0.02, maxMs: 24 * 36e5, maxOpen: 2, jeda: 3 * 36e5 },
+    "1H": { porsi: 0.1, sl: 0.05, langkah: 0.05, maxMs: 10 * 864e5, maxOpen: 2, jeda: 864e5 },
+    "1M": { porsi: 0.12, sl: 0.1, langkah: 0.1, maxMs: 45 * 864e5, maxOpen: 2, jeda: 7 * 864e5 }
+  }
+};
+// Analisa Bollinger dari candle yang sudah tutup. Level dalam Rupiah (f = rasio Rupiah/USDT).
+function bbAnalisa(c, live, hargaIdr) {
+  const n = c.length, N = BB.N;
+  if (n < N + 30) return null;
+  const f = hargaIdr / ((live && live.c) || c[n - 1].c);
+  const band = (i) => {
+    let s = 0, s2 = 0;
+    for (let j = i - N + 1; j <= i; j++) { s += c[j].c; s2 += c[j].c * c[j].c; }
+    const mb = s / N, sd = Math.sqrt(Math.max(0, s2 / N - mb * mb));
+    return { mb, up: mb + BB.K * sd, dn: mb - BB.K * sd };
+  };
+  const B = [];
+  for (let i = N - 1; i < n; i++) B[i] = band(i);
+  const bw = (i) => (B[i].up - B[i].dn) / B[i].mb;
+  const L = n - 1, a = c[L], b = c[L - 1];
+  const daftarBw = [];
+  for (let i = Math.max(N - 1, n - 100); i < n; i++) daftarBw.push(bw(i));
+  const rank = daftarBw.filter((x) => x < bw(L)).length / daftarBw.length;
+  const hijau = (k) => k.c > k.o;
+  const det = [];
+  if (rank <= BB.SQZ_RANK && bw(L) < bw(L - 5) && a.c >= B[L].mb) det.push("SQUEEZE");
+  const vol = (i) => c[i].v || 0;
+  let v3 = 0, v20 = 0;
+  for (let i = L - 2; i <= L; i++) v3 += vol(i);
+  for (let i = L - 22; i <= L - 3; i++) v20 += vol(i);
+  v3 /= 3; v20 /= 20;
+  const volX = v20 > 0 ? v3 / v20 : 0;
+  const hijau3 = [c[L - 2], c[L - 1], a].filter(hijau).length;
+  if (volX >= BB.VOL_X && hijau3 >= 2) det.push("AKUMULASI");
+  const sentuhDn = [L - 2, L - 1, L].some((i) => c[i].l <= B[i].dn);
+  if (sentuhDn && hijau(a) && a.c > B[L].dn && a.c > b.c) det.push("REVERSAL");
+  const tembusMb = b.c < B[L - 1].mb && a.c > B[L].mb, tembusUp = b.c <= B[L - 1].up && a.c > B[L].up;
+  if (tembusMb || tembusUp) det.push("BREAKOUT");
+  // resistance: puncak (pivot 2 kiri/2 kanan) di atas harga + garis UP
+  const highs = [];
+  for (let i = 2; i < n - 2; i++) if (c[i].h >= c[i - 1].h && c[i].h >= c[i - 2].h && c[i].h >= c[i + 1].h && c[i].h >= c[i + 2].h) highs.push(c[i].h);
+  if (B[L].up > a.c * 1.005) highs.push(B[L].up);
+  const R = holdMerge(highs.filter((h) => h > a.c * 1.005), false).slice(0, BB.MAKS_R).map((h) => h * f);
+  return {
+    t: a.t, close: a.c * f, mb: B[L].mb * f, up: B[L].up * f, dn: B[L].dn * f, bw: bw(L), rank, volX, det,
+    tembus: tembusUp ? "UP" : tembusMb ? "MB" : null, R
+  };
+}
+async function bbCycle(env, o) {
+  const db = env.DB, now = o.now, tickers = o.tickers || {};
+  await db.prepare(BB_TABLE).run();
+  const cfg = await getCfg(db);
+  const cache = holdJ(cfg.mtf_cache || "{}", {}) || {};
+  const [qOpen, qKas, qLain, qJeda] = await db.batch([
+    db.prepare("SELECT * FROM bb_pos WHERE status = 'OPEN'"),
+    db.prepare("SELECT " + SQL_KAS + " AS kas"),
+    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN),
+    db.prepare("SELECT pair, MAX(closed_at) AS t FROM bb_pos WHERE status = 'CLOSED' AND closed_at > ? GROUP BY pair").bind(now - 7 * 864e5)
+  ]);
+  let kas = qKas.results[0].kas;
+  const jalan = cfg.bb_run !== "0";
+  // sinyal (koin + jangka waktu + candle) yang sudah pernah dipakai beli tidak dipakai lagi
+  const dipakai = holdJ(cfg.bb_used || "{}", {}) || {};
+  for (const key of Object.keys(dipakai)) if (now - dipakai[key] > 8 * 864e5 * 7) delete dipakai[key];
+  const lainVal = mtfNilai(qLain.results, tickers);
+  const jeda = new Map(qJeda.results.map((r) => [r.pair, r.t])); // jeda per koin, berlaku untuk semua jangka waktu
+  const stmts = [], logs = [];
+  const nama = (k) => MTF.TF[k].nama;
+  const L = (k, action, pair, reason) => {
+    logs.push(db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "BOLLINGER " + k, action, pair, reason));
+    if (["ENTER", "ADD", "TAKE", "EXIT"].includes(action)) o.notif.push({ action: action === "ENTER" || action === "ADD" ? "ENTER" : "EXIT", pair, reason: "[BOLLINGER " + nama(k).toUpperCase() + "] " + reason });
+  };
+  const open = qOpen.results.map((p) => ({ ...p, plan: holdJ(p.plan, {}), buys: holdJ(p.buys, []), sells: holdJ(p.sells, []) }));
+  const jual = (p, q, px, tag) => {
+    const hasil = q * px * (1 - CFG.FEE);
+    kas += hasil; p.qty -= q; p.proceeds = (p.proceeds || 0) + hasil;
+    p.sells.push({ tag, price: px, qty: q, proceeds: hasil, ts: now });
+    return hasil;
+  };
+  const beli = (p, px, size, tag) => {
+    const q = size * (1 - CFG.FEE) / px;
+    kas -= size; p.qty = (p.qty || 0) + q; p.cost = (p.cost || 0) + size;
+    p.buys.push({ tag, price: px, qty: q, cost: size, ts: now });
+  };
+  const nilaiBb = () => open.filter((p) => !p.tutup).reduce((s, p) => s + p.qty * ((tickers[p.pair] || {}).bid || 0), 0);
+  const ekuitas = () => kas + lainVal + nilaiBb();
+  // ---- KELOLA TANGGA ----
+  for (const p of open) {
+    const t = tickers[p.pair], tf = BB.TF[p.tf];
+    if (!t || !tf) continue;
+    const bid = t.bid, ask = t.ask, pl = p.plan, R = pl.R || [];
+    p.peak = Math.max(p.peak || 0, bid);
+    let tutup = null, ubah = false;
+    if (bid <= p.sl) { jual(p, p.qty, bid, "SL"); tutup = p.sl > (pl.entry || 0) ? "SL tangga terkunci " + price(p.sl) : "stop loss " + price(p.sl); }
+    else if (now - p.opened_at >= tf.maxMs) { jual(p, p.qty, bid, "WAKTU"); tutup = "batas waktu " + lama0(tf.maxMs) + " habis"; }
+    else {
+      for (let langkah = 0; langkah < 3 && !tutup; langkah++) {
+        const lv = R[pl.k];
+        if (lv == null) break;
+        const tag = "R" + (pl.k + 1);
+        if (pl.st === "target" && bid >= lv * 0.997) {
+          if (pl.k >= R.length - 1) { jual(p, p.qty, bid, tag); tutup = "semua dijual di " + tag + " " + price(lv); break; }
+          if (bid >= lv * (1 + BB.TEMBUS)) { pl.st = "tembus"; ubah = true; continue; } // langsung tembus: tidak dijual, lanjut tambah beli
+          const q = p.qty / 3, hasil = jual(p, q, bid, tag);
+          p.sl = Math.max(p.sl, pl.k === 0 ? pl.entry * (1 + 2 * CFG.FEE) : R[pl.k - 1]);
+          pl.st = "tembus"; ubah = true;
+          L(p.tf, "TAKE", p.pair, "jual 1/3 di " + tag + " " + price(bid) + " \xB7 " + idr(hasil) + " \xB7 SL naik ke " + price(p.sl));
+          break;
+        }
+        if (pl.st === "tembus" && bid >= lv * (1 + BB.TEMBUS)) {
+          p.sl = Math.max(p.sl, pl.k === 0 ? pl.entry * (1 + 2 * CFG.FEE) : R[pl.k - 1]);
+          if ((pl.tambah || 0) < BB.MAKS_TAMBAH) {
+            const size = Math.min(pl.budget * BB.TAMBAH, kas);
+            if (size >= CFG.MIN_ORDER && jalan && !o.dayHit) {
+              beli(p, ask, size, "tembus " + tag);
+              pl.tambah = (pl.tambah || 0) + 1;
+              L(p.tf, "ADD", p.pair, "tembus " + tag + " " + price(lv) + " \xB7 tambah beli @ " + price(ask) + " \xB7 " + idr(size) + " \xB7 target berikutnya " + (R[pl.k + 1] ? "R" + (pl.k + 2) + " " + price(R[pl.k + 1]) : "-"));
+            }
+          }
+          pl.k++; pl.st = "target"; ubah = true;
+          continue;
+        }
+        break;
+      }
+      if (!tutup && p.qty * bid < 1000) { jual(p, p.qty, bid, "SISA"); tutup = "sisa posisi sangat kecil"; }
+    }
+    if (tutup) {
+      const pnl = p.proceeds - p.cost;
+      p.tutup = true;
+      jeda.set(p.pair, now);
+      stmts.push(db.prepare("UPDATE bb_pos SET status = 'CLOSED', plan = ?, buys = ?, sells = ?, qty = 0, cost = ?, proceeds = ?, sl = ?, peak = ?, pnl = ?, pnl_pct = ?, exit_reason = ?, closed_at = ? WHERE id = ? AND status = 'OPEN'")
+        .bind(JSON.stringify(pl), JSON.stringify(p.buys), JSON.stringify(p.sells), p.cost, p.proceeds, p.sl, p.peak, pnl, pnl / p.cost, tutup, now, p.id));
+      L(p.tf, "EXIT", p.pair, tutup + " \xB7 hasil bersih " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")");
+    } else {
+      stmts.push(db.prepare("UPDATE bb_pos SET plan = ?, buys = ?, sells = ?, qty = ?, cost = ?, proceeds = ?, sl = ?, peak = ? WHERE id = ?")
+        .bind(JSON.stringify(pl), JSON.stringify(p.buys), JSON.stringify(p.sells), p.qty, p.cost, p.proceeds, p.sl, p.peak, p.id));
+    }
+  }
+  const masih = open.filter((p) => !p.tutup);
+  // ---- DETEKSI & BELI TAHAP 1 ----
+  const btcOk = { "1J": !o.marketBad, "1H": !o.marketBad && o.btcDayOk !== false, "1M": !o.marketBad && o.btcDayOk !== false };
+  const view = { ts: now, jalan: jalan, dayHit: !!o.dayHit, btcOk, temuan: {}, hitung: {}, bids: {} };
+  for (const k of Object.keys(BB.TF)) {
+    const tf = BB.TF[k], per = MTF.TF[k].per;
+    const temuan = [];
+    const hit = { SQUEEZE: 0, AKUMULASI: 0, REVERSAL: 0, BREAKOUT: 0 };
+    for (const [pair, x] of Object.entries(cache[k] || {})) {
+      const b = x && x.b, t = tickers[pair];
+      if (!b || !t || !b.det.length) continue;
+      if (now - b.t > 2 * per + 10 * 6e4) continue; // sinyal hanya berlaku untuk candle yang baru tutup
+      for (const d of b.det) hit[d]++;
+      temuan.push({ pair, det: b.det, b, t, note: "" });
+    }
+    view.hitung[k] = hit;
+    temuan.sort((a, b) => b.det.length - a.det.length || b.b.volX - a.b.volX);
+    for (const c of temuan) {
+      const terakhir = jeda.get(c.pair), kunci = k + "|" + c.pair + "|" + c.b.t, spread = (c.t.ask - c.t.bid) / c.t.last;
+      const R = c.b.R.filter((v) => v > c.t.ask * 1.005);
+      if (!jalan) { c.note = "detektor dijeda"; continue; }
+      if (!btcOk[k]) { c.note = k === "1J" ? "ditahan: BTC turun tajam" : "ditahan: BTC harian di bawah SMA20"; continue; }
+      if (o.dayHit) { c.note = "rem harian bot aktif"; continue; }
+      if (masih.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
+      if (terakhir && now - terakhir < tf.jeda) { c.note = "jeda setelah jual"; continue; }
+      if (dipakai[kunci]) { c.note = "sinyal candle ini sudah dipakai"; continue; }
+      if (spread > CFG.MAX_SPREAD) { c.note = "selisih harga " + pct(spread) + " terlalu lebar"; continue; }
+      if (masih.filter((p) => p.tf === k).length >= tf.maxOpen) { c.note = "maks " + tf.maxOpen + " koin"; continue; }
+      // tangga minimal 3 anak: kalau resistance kurang, ditambah tiap +langkah%
+      while (R.length < 3) R.push((R.length ? R[R.length - 1] : c.t.ask) * (1 + tf.langkah));
+      const budget = ekuitas() * tf.porsi, size = Math.min(budget * BB.TAHAP1, kas);
+      if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
+      const ask = c.t.ask, sl = ask * (1 - tf.sl);
+      const p = { tf: k, pair: c.pair, det: c.det.join("+"), plan: { R, k: 0, st: "target", budget, entry: ask, tambah: 0 }, buys: [], sells: [], qty: 0, cost: 0, proceeds: 0, sl, peak: c.t.bid, opened_at: now };
+      beli(p, ask, size, "tahap 1");
+      stmts.push(db.prepare("INSERT INTO bb_pos (tf, pair, status, det, plan, buys, sells, qty, cost, proceeds, sl, peak, opened_at) SELECT ?, ?, 'OPEN', ?, ?, ?, '[]', ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM bb_pos WHERE status = 'OPEN' AND pair = ?)")
+        .bind(k, c.pair, p.det, JSON.stringify(p.plan), JSON.stringify(p.buys), p.qty, p.cost, sl, p.peak, now, c.pair));
+      masih.push(p);
+      dipakai[kunci] = now;
+      c.note = "DIBELI";
+      L(k, "ENTER", c.pair, p.det + " \xB7 beli tahap 1 @ " + price(ask) + " \xB7 " + idr(size) + " \xB7 tangga " + R.map((v, i) => "R" + (i + 1) + " " + price(v)).join(" / ") + " \xB7 SL " + price(sl));
+    }
+    view.temuan[k] = temuan.slice(0, 6).map((c) => ({ pair: c.pair, det: c.det, note: c.note, volX: c.b.volX, rank: c.b.rank, tembus: c.b.tembus, mb: c.b.mb, up: c.b.up, dn: c.b.dn }));
+  }
+  for (const p of masih) view.bids[p.pair] = (tickers[p.pair] || {}).bid || null;
+  stmts.push(cfgStmt(db, "bb_view", JSON.stringify(view)), cfgStmt(db, "bb_used", JSON.stringify(dipakai)));
+  if (cfg.bb_error) stmts.push(cfgStmt(db, "bb_error", ""));
+  stmts.push(simpanKas(db));
+  await db.batch([...stmts, ...logs]);
+}
+async function bbState(db, cfg) {
+  await db.prepare(BB_TABLE).run();
+  const [o, c, s, d] = await db.batch([
+    db.prepare("SELECT * FROM bb_pos WHERE status = 'OPEN' ORDER BY opened_at DESC"),
+    db.prepare("SELECT * FROM bb_pos WHERE status = 'CLOSED' ORDER BY id DESC LIMIT 8"),
+    db.prepare("SELECT tf, COUNT(*) AS n, COALESCE(SUM(pnl > 0), 0) AS menang, COALESCE(SUM(pnl), 0) AS pnl FROM bb_pos WHERE status = 'CLOSED' GROUP BY tf"),
+    db.prepare("SELECT det, COUNT(*) AS n, COALESCE(SUM(pnl > 0), 0) AS menang, COALESCE(SUM(pnl), 0) AS pnl FROM bb_pos WHERE status = 'CLOSED' GROUP BY det")
+  ]);
+  const view = holdJ(cfg.bb_view || "null", null);
+  const open = o.results.map((p) => {
+    const bid = view && view.bids && view.bids[p.pair] || null;
+    const buys = holdJ(p.buys, []), q = buys.reduce((a, b) => a + b.qty, 0);
+    const avg = q > 0 ? buys.reduce((a, b) => a + b.price * b.qty, 0) / q : 0;
+    return { ...p, plan: holdJ(p.plan, {}), buys, sells: holdJ(p.sells, []), avg, bid: bid || avg };
+  });
+  const posValue = open.reduce((a, p) => a + p.qty * p.bid, 0);
+  return { running: cfg.bb_run !== "0", open, closed: c.results, stats: s.results, perDet: d.results, view, posValue, cfg: BB, error: cfg.bb_error || "" };
+}
+
 // ===================== AGEN EVALUATOR: rapor harian ke Telegram (sekitar pukul 21.00 WIB) =====================
 async function evaluatorRun(env, db, now, cfg, force = false) {
   const wib = new Date(now + 7 * 36e5);
@@ -2460,6 +2697,8 @@ async function getState(env) {
   try { ppb = await ppbState(db, cfg); } catch (e) { ppb = { error: e.message }; }
   let mtf = null;
   try { mtf = await mtfState(db, cfg); } catch (e) { mtf = { error: e.message }; }
+  let bb = null;
+  try { bb = await bbState(db, cfg); } catch (e) { bb = { error: e.message }; }
   let hold = null;
   try { hold = await holdState(env); hold.error = cfg.hold_error || ""; } catch (e) { hold = { error: e.message }; }
   const [stats, open, closed, logs, eq, logCount] = await Promise.all([
@@ -2472,7 +2711,7 @@ async function getState(env) {
   ]);
   const cash = await hitungKas(db);
   const openRows = open.results.map((p) => ({ ...p, bid: (cycle && cycle.bids && cycle.bids[p.pair]) || p.entry }));
-  const equity = cash + openRows.reduce((s, p) => s + p.qty * p.bid, 0) + (mtf && mtf.open ? mtf.open.reduce((s, p) => s + p.qty * p.bid, 0) : 0) + (hold && hold.posValue ? hold.posValue : 0);
+  const equity = cash + openRows.reduce((s, p) => s + p.qty * p.bid, 0) + (mtf && mtf.open ? mtf.open.reduce((s, p) => s + p.qty * p.bid, 0) : 0) + (hold && hold.posValue ? hold.posValue : 0) + (bb && bb.posValue ? bb.posValue : 0);
   return {
     running: cfg.running === "1",
     started_at: +cfg.started_at * 1e3,
@@ -2491,6 +2730,7 @@ async function getState(env) {
     hold,
     ppb,
     mtf,
+    bb,
     src_note: cfg.src_note || "",
     eval_brief: cfg.eval_brief || "",
     acc_min: +cfg.acc_min || 0,
@@ -2510,6 +2750,9 @@ async function resetAccount(env) {
     cfgStmt(db, "mtf_view", ""),
     db.prepare(HOLD_TABLE),
     db.prepare("DELETE FROM hold_pos"),
+    db.prepare(BB_TABLE),
+    db.prepare("DELETE FROM bb_pos"),
+    cfgStmt(db, "bb_view", ""),
     cfgStmt(db, "hold_curve", JSON.stringify([{ ts: now, equity: HOLD.START }])),
     db.prepare("DELETE FROM log"),
     db.prepare("DELETE FROM equity"),
@@ -2713,6 +2956,11 @@ var worker_default = {
       if (url.pathname === "/api/ppb/toggle") {
         const next = (await getCfg(env.DB)).ppb_run === "0" ? "1" : "0";
         await env.DB.batch([cfgStmt(env.DB, "ppb_run", next), env.DB.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'PRE-PUMP BUYER', ?, '-', ?)").bind(Date.now(), next === "1" ? "RESUME" : "PAUSE", next === "1" ? "pembeli dijalankan" : "pembeli dijeda (tidak beli baru, posisi tetap dijaga)")]);
+        return json({ running: next === "1" });
+      }
+      if (url.pathname === "/api/bb/toggle") {
+        const next = (await getCfg(env.DB)).bb_run === "0" ? "1" : "0";
+        await env.DB.batch([cfgStmt(env.DB, "bb_run", next), env.DB.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'BOLLINGER', ?, '-', ?)").bind(Date.now(), next === "1" ? "RESUME" : "PAUSE", next === "1" ? "Bollinger detector dijalankan" : "Bollinger detector dijeda (tidak beli baru, tangga posisi tetap dijaga)")]);
         return json({ running: next === "1" });
       }
       if (url.pathname === "/api/mtf/toggle") {
@@ -3236,6 +3484,17 @@ button{font-family:var(--font)}
       <div class="sh">Riwayat</div><div id="ppHist"></div>
       <div class="btns"><button id="ppTog">jeda pembeli</button><button id="ppReset">↺ reset akun ini</button></div>
       <div class="note" id="ppNote"></div>
+    </div>
+    <div class="card" data-tab="flow" style="border-color:#b07aff">
+      <div class="phead"><div><b>BOLLINGER DETECTOR</b><small>4 DETEKTOR · TANGGA BERGESER · MODAL BERSAMA</small></div><span id="bbOn" class="pdon off"></span></div>
+      <div class="note" id="bbInfo"></div>
+      <div id="bbDet"></div>
+      <div class="sh">Posisi tangga (<span id="bbN">0</span>)</div><div id="bbOpen"></div>
+      <div class="sh">Temuan detektor per jangka waktu</div><div id="bbTemu"></div>
+      <div class="sh">Akurasi per detektor</div><div id="bbAkur"></div>
+      <div class="sh">Riwayat</div><div id="bbHist"></div>
+      <div class="btns"><button id="bbTog">jeda detektor</button></div>
+      <div class="note" id="bbNote"></div>
     </div>
     <div class="card" data-tab="flow">
       <div class="phead"><div><b>PUMP DETECTOR</b><small>HARGA RUPIAH · DATA GATE</small></div><span id="pdOn" class="pdon"></span></div>
@@ -3992,6 +4251,53 @@ function renderHold(s){
   $('hNote').textContent = 'Aturan: koin & BTC tren naik (harga & SMA20 di atas SMA50) · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL ' + (h.cfg.SL_BELOW * 100) + '% di bawah support terdalam · jual 1/3 di R1 lalu SL naik ke modal · jual 1/3 di R2 lalu SL naik ke R1 · sisa di R3 · maks ' + h.cfg.MAX_DAYS + ' hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin.' + (h.error ? ' Error: ' + h.error : '');
 }
 
+function renderBb(m){
+  const on = $('bbOn');
+  if (!m || !m.open) { on.className = 'pdon off'; on.textContent = 'MENUNGGU'; $('bbNote').textContent = m && m.error ? 'Error: ' + m.error : ''; return; }
+  const v = m.view, kode = ['1J', '1H', '1M'], NM = {'1J': '1 Jam', '1H': '1 Hari', '1M': '1 Minggu'};
+  const DS = {SQUEEZE: 'Squeeze', AKUMULASI: 'Accumulation', REVERSAL: 'Early Reversal', BREAKOUT: 'Breakout'};
+  const warna = (x) => x >= 0 ? 'up' : 'down';
+  const telat = !v || Date.now() - v.ts > 16 * 6e4;
+  on.className = 'pdon' + (telat || !m.running ? ' off' : '');
+  on.textContent = !m.running ? 'DIJEDA' : !v ? 'MENUNGGU' : telat ? 'DATA ' + tm(v.ts) : 'ONLINE · ' + tm(v.ts);
+  $('bbInfo').textContent = !v ? 'Aktif setelah siklus berikutnya.' : v.dayHit ? 'Rem harian bot utama aktif, pembelian ditahan.' : 'Satu detektor menyala = beli tahap 1. Kas dari saldo bot utama (' + idr(S.equity) + ').';
+  $('bbDet').innerHTML = v ? kode.map((k) => {
+    const h = (v.hitung && v.hitung[k]) || {}, st = (m.stats || []).find((x) => x.tf === k), ok = v.btcOk ? v.btcOk[k] : true;
+    return '<div class="pdc" style="--b:' + (ok ? '#b07aff' : 'var(--gold)') + '"><div class="r"><b>' + NM[k] + '</b><b class="' + (st && st.n ? warna(st.pnl) : '') + '">' + (st && st.n ? sidr(st.pnl) : '–') + '</b></div>' +
+      '<div class="r"><span>Squeeze ' + (h.SQUEEZE || 0) + ' · Accum ' + (h.AKUMULASI || 0) + ' · Reversal ' + (h.REVERSAL || 0) + ' · Breakout ' + (h.BREAKOUT || 0) + '</span></div>' +
+      '<div class="r"><span>' + (st && st.n ? st.menang + ' untung dari ' + st.n + ' (' + Math.round(st.menang / st.n * 100) + '%)' : 'belum ada trade selesai') + (ok ? '' : ' · BTC lemah, beli ditahan') + '</span></div></div>';
+  }).join('') : '';
+  $('bbN').textContent = m.open.length;
+  $('bbOpen').innerHTML = m.open.map((p) => {
+    const pl = p.plan || {}, R = pl.R || [], g = p.avg ? p.bid / p.avg - 1 : 0;
+    const laba = p.qty * p.bid * (1 - S.cfg.FEE) + (p.proceeds || 0) - p.cost;
+    const anak = R.map((x, i) => {
+      const lewat = i < pl.k, kini = i === pl.k;
+      const ket = lewat ? 'ditembus' : kini ? (pl.st === 'tembus' ? 'dijual 1/3 · tunggu tembus' : 'target jual 1/3') : 'berikutnya';
+      return '<div class="pdc" style="--b:' + (lewat ? 'var(--green)' : kini ? 'var(--gold)' : 'var(--line, #2a3644)') + '"><div class="r"><b>R' + (i + 1) + (lewat ? ' ✓' : '') + '</b><span>' + price(x) + '</span></div><div class="r"><span>' + ket + '</span></div></div>';
+    }).join('');
+    return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="bd">' + NM[p.tf] + ' · ' + esc(p.det) + '</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
+      '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + '</span>' +
+      '<span>rata-rata</span><span>' + price(p.avg) + ' · kini ' + price(p.bid) + '</span><span>modal</span><span>' + idr(p.cost) + ' (anggaran ' + idr(pl.budget || 0) + ')</span>' +
+      '<span>tambah beli</span><span>' + (pl.tambah || 0) + ' dari ' + m.cfg.MAKS_TAMBAH + ' kali</span><span>SL</span><span class="down">' + price(p.sl) + '</span>' +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' termasuk yg sudah dijual</span></div>' +
+      '<div class="sh">Tangga resistance</div>' + anak + '</div>';
+  }).join('') || '<div class="empty">Belum ada posisi.</div>';
+  $('bbTemu').innerHTML = v ? kode.map((k) => {
+    const L = (v.temuan && v.temuan[k]) || [];
+    return '<div class="sh" style="margin-top:8px">' + NM[k] + '</div>' + (L.length ? L.map((c) =>
+      '<div class="pdc" style="--b:' + (c.note === 'DIBELI' ? 'var(--green)' : '#b07aff') + '"><div class="r"><b>' + esc(sym(c.pair)) + '/IDR</b><span class="bd">' + c.det.map((d) => DS[d] || d).join(' + ') + '</span></div>' +
+      '<div class="r"><span>MB ' + price(c.mb) + ' · UP ' + price(c.up) + ' · DN ' + price(c.dn) + '</span></div>' +
+      '<div class="r"><span>volume ' + (c.volX || 0).toFixed(1) + '× · lebar band ' + Math.round((c.rank || 0) * 100) + '% tersempit' + (c.tembus ? ' · tembus ' + c.tembus : '') + '</span></div>' +
+      '<div class="r"><span class="' + (c.note === 'DIBELI' ? 'up' : '') + '">' + esc(c.note || 'menunggu') + '</span></div></div>').join('') : '<div class="empty">Belum ada detektor menyala di candle terakhir.</div>');
+  }).join('') : '<div class="empty">Belum ada data.</div>';
+  const pd = m.perDet || [];
+  $('bbAkur').innerHTML = pd.length ? pd.map((x) => '<div class="pdc"><div class="r"><span>' + esc(String(x.det).split('+').map((d) => DS[d] || d).join(' + ')) + ' · ' + x.menang + '/' + x.n + ' untung</span><b class="' + warna(x.pnl) + '">' + sidr(x.pnl) + '</b></div></div>').join('') : '<div class="empty">Belum ada trade selesai.</div>';
+  $('bbHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>$' + esc(sym(p.pair)) + ' · ' + NM[p.tf] + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.det) + ' · ' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
+  $('bbTog').textContent = m.running ? '❚❚ jeda detektor' : '▶ jalankan detektor';
+  $('bbNote').textContent = 'Bollinger 20 candle, 2 deviasi (MB tengah · UP atas · DN bawah). Squeeze: band termasuk 20% tersempit dan makin sempit, harga di atas MB. Accumulation: volume 3 candle terakhir ≥ 1,5× rata-rata, 2 dari 3 candle hijau. Early Reversal: menyentuh DN lalu candle hijau berbalik. Breakout: menembus MB atau UP. Tangga bergeser: beli 40% anggaran saat detektor menyala; menyentuh R berikutnya = jual 1/3 dan SL naik ke anak tangga sebelumnya; menembus R itu ≥ 1% = tambah beli 20% (maks 3 kali) dan target pindah ke R selanjutnya; R terakhir = jual semua. Anggaran per koin 8% (1 Jam) · 10% (1 Hari) · 12% (1 Minggu) ekuitas, SL awal -2% · -5% · -10%, maks 2 koin per jangka waktu.' + (m.error ? ' Error: ' + m.error : '');
+}
+
 function renderMtf(m){
   const on = $('mtOn');
   if (!m || !m.open) { on.className = 'pdon off'; on.textContent = 'MENUNGGU'; $('mtNote').textContent = m && m.error ? 'Error: ' + m.error : ''; return; }
@@ -4215,6 +4521,7 @@ function render(s){
   renderPump(c.pump);
   renderPpb(s.ppb);
   renderMtf(s.mtf);
+  renderBb(s.bb);
   $('flow').innerHTML = (c.top || []).map((t) =>
     '<div class="chip' + (t.flag ? ' flag' : '') + '"><b>$' + esc(sym(t.pair)) + '</b>' + (t.lbl ? '<span class="sc ' + t.lbl + '">' + t.score + '</span>' : '') +
     '<small>vol ' + (t.mult != null ? t.mult.toFixed(1) + '×' : '–') + ' · 15m ' + pct(t.chg15) + '</small>' +
@@ -4339,6 +4646,7 @@ $('hTog').onclick = async () => { if (await post('/api/hold/toggle')) load(); };
 
 $('ppTog').onclick = async () => { if (await post('/api/ppb/toggle')) load(); };
 $('mtTog').onclick = async () => { if (await post('/api/mtf/toggle')) load(); };
+$('bbTog').onclick = async () => { if (await post('/api/bb/toggle')) load(); };
 $('ppReset').onclick = async () => { if (confirm('Reset akun Pre-Pump Buyer ke Rp10.000.000? Posisi & riwayatnya dihapus.')) { if (await post('/api/ppb/reset')) load(); } };
 $('hCand').onclick = (ev) => {
   const el = ev.target.closest('[data-koin]'); if (!el) return;
