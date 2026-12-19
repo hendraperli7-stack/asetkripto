@@ -3267,6 +3267,13 @@ async function getState(env) {
     cash,
     equity,
     stats: { trades: stats.n || 0, wins: stats.wins || 0, losses: stats.losses || 0, pnl: stats.pnl || 0 },
+    statsAll: await (async () => {
+      // semua robot yang satu modal: bot utama + trader 1J/1H/1M + Bollinger + HOLD + saham + MACD
+      const t = (await db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(pnl > 0), 0) AS wins, COALESCE(SUM(pnl <= 0), 0) AS losses, COALESCE(SUM(pnl), 0) AS pnl FROM (" +
+        ["trades", "mtf_pos", "bb_pos", "hold_pos", "saham_pos", "macd_pos"].map((x) => "SELECT pnl FROM " + x + " WHERE status = 'CLOSED'").join(" UNION ALL ") + ")").first()) || {};
+      const o = (await db.prepare("SELECT (" + ["trades", "mtf_pos", "bb_pos", "hold_pos", "saham_pos", "macd_pos"].map((x) => "(SELECT COUNT(*) FROM " + x + " WHERE status = 'OPEN')").join(" + ") + ") AS n").first()) || {};
+      return { trades: t.n || 0, wins: t.wins || 0, losses: t.losses || 0, pnl: t.pnl || 0, open: o.n || 0 };
+    })().catch(() => null),
     open: openRows,
     closed: closed.results,
     log: logs.results,
@@ -5282,11 +5289,12 @@ function render(s){
   $('toggle').classList.toggle('off', !run);
   $('status').classList.toggle('off', !run);
   $('eq').textContent = idr(s.equity);
-  $('tr').textContent = s.stats.trades;
-  $('wn').textContent = s.stats.wins;
-  $('ls').textContent = s.stats.losses;
-  $('pl').textContent = sidr(s.stats.pnl);
-  $('pl').className = s.stats.pnl >= 0 ? 'up' : 'down';
+  const SA = s.statsAll || { ...s.stats, open: s.open.length }; // semua robot (satu modal)
+  $('tr').textContent = SA.trades;
+  $('wn').textContent = SA.wins;
+  $('ls').textContent = SA.losses;
+  $('pl').textContent = sidr(SA.pnl);
+  $('pl').className = SA.pnl >= 0 ? 'up' : 'down';
   const err = $('err');
   if (s.last_error) { err.style.display = 'block'; err.textContent = 'Harga belum bisa diambil, bot mencoba lagi otomatis di siklus berikutnya (tiap 5 menit). Detail: ' + s.last_error; } else err.style.display = 'none';
 
@@ -5299,8 +5307,9 @@ function render(s){
   renderHold(s);
   const pd = pnlToday(s);
   $('kDay').textContent = pct(pd); $('kDay').className = pd >= 0 ? 'up' : 'down';
-  $('kTot').textContent = s.stats.trades + s.open.length;
-  $('kWr').textContent = s.stats.trades ? (s.stats.wins / s.stats.trades * 100).toFixed(1) + '%' : '–';
+  const SA2 = s.statsAll || { ...s.stats, open: s.open.length };
+  $('kTot').textContent = SA2.trades + SA2.open;
+  $('kWr').textContent = SA2.trades ? (SA2.wins / SA2.trades * 100).toFixed(1) + '%' : '–';
 
   agentCards(s);
   renderRamai(s);
