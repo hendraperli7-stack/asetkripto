@@ -1619,7 +1619,8 @@ async function manualBuy(env, b) {
   let tk;
   try { tk = (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
   const t = tk[pair];
-  if (!t) return { ok: false, error: sym(pair) + " tidak ditemukan di sumber harga" };
+  // bukan kripto: coba sebagai saham Amerika / Indonesia (dikelola Robot Saham)
+  if (!t) return await sahamBeliManual(env, sym(pair), b.nominal);
   const cfg = await getCfg(db);
   let cash = await hitungKas(db);
   const open = (await db.prepare("SELECT t.pair, t.qty, t.entry FROM trades t WHERE status = 'OPEN'").all()).results;
@@ -2686,7 +2687,9 @@ async function sahamCycle(env, o) {
   const buka = { US: sahamBuka("US", now), ID: sahamBuka("ID", now) };
   // ---- perbarui data (bergiliran, pasar yang sedang buka didahulukan) ----
   const antre = [];
-  for (const pasar of ["US", "ID"]) for (const kode of SAHAM[pasar]) {
+  const dipegang = (await db.prepare("SELECT DISTINCT pasar, pair FROM saham_pos WHERE status = 'OPEN'").all()).results;
+  const daftarKode = (pasar) => [...new Set([...SAHAM[pasar], ...dipegang.filter((p) => p.pasar === pasar).map((p) => String(p.pair).split(":")[1])])];
+  for (const pasar of ["US", "ID"]) for (const kode of daftarKode(pasar)) {
     const key = pasar + ":" + kode, x = cache[key];
     const umur = x ? now - x.ts : Infinity, batas = buka[pasar] ? SAHAM.SEGAR_BUKA : SAHAM.SEGAR_TUTUP;
     if (umur >= batas || (x && !x.err && x.chg == null)) antre.push({ pasar, kode, key, prio: (buka[pasar] ? 0 : 1e15) + (x && x.chg != null ? x.ts : 0) });
@@ -2799,6 +2802,47 @@ async function sahamCycle(env, o) {
   if (cfg.saham_error) stmts.push(cfgStmt(db, "saham_error", ""));
   stmts.push(simpanKas(db));
   await db.batch([...stmts, ...logs]);
+}
+// Beli manual saham (uang virtual) dari form "Beli manual". Setelah dibeli dikelola Robot Saham: TP +6%, SL -3%, maks 21 hari.
+// Bursa tutup: dicatat di harga penutupan terakhir (ditandai di alasan). Saham AS boleh pecahan lembar, saham BEI per lot.
+async function sahamBeliManual(env, kodeIn, nominalIn) {
+  const db = env.DB;
+  await db.prepare(SAHAM_TABLE).run();
+  let kode = String(kodeIn || "").toUpperCase().replace(/[^A-Z0-9-]/g, "");
+  let urutan = ["US", "ID"];
+  if (/JK$/.test(kode) && kode.length > 4) { kode = kode.replace(/JK$/, ""); urutan = ["ID"]; }
+  else if (SAHAM.ID.includes(kode)) urutan = ["ID", "US"];
+  if (!kode) return { ok: false, error: "isi kode koin atau saham" };
+  const now = Date.now();
+  let r = null, pasar = null;
+  for (const ps of urutan) { r = await sahamCandles(kode, ps, now, sahamBuka(ps, now)); if (r) { pasar = ps; break; } }
+  if (!r) return { ok: false, error: kode + " tidak ditemukan di kripto (OKX/KuCoin/Gate) maupun saham Amerika/Indonesia" };
+  const key = pasar + ":" + kode;
+  if (await db.prepare("SELECT 1 AS x FROM saham_pos WHERE status = 'OPEN' AND pair = ?").bind(key).first()) return { ok: false, error: "Robot Saham sudah memegang " + kode };
+  let kurs = 1;
+  if (pasar === "US") { try { kurs = await ambilKurs(db); } catch (e) { return { ok: false, error: "kurs dolar belum bisa diambil" }; } }
+  const px = r.px * kurs, buka = sahamBuka(pasar, now), fee = SAHAM.FEE[pasar].beli;
+  const kas = await hitungKas(db);
+  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN + " UNION ALL " + SQL_SAHAM_OPEN).all()).results;
+  const ekuitas = kas + mtfNilai(lain, {});
+  const nominal = m3Angka(nominalIn) || ekuitas * SAHAM.PORSI;
+  if (nominal > kas) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
+  let qty = nominal / (px * (1 + fee));
+  qty = pasar === "ID" ? Math.floor(qty / 100) * 100 : Math.floor(qty * 1e4) / 1e4;
+  if (qty <= 0) return { ok: false, error: pasar === "ID" ? "nominal kurang untuk 1 lot " + kode + " (" + idr(px * 100 * (1 + fee)) + ")" : "nominal terlalu kecil" };
+  const cost = qty * px * (1 + fee);
+  if (cost < CFG.MIN_ORDER) return { ok: false, error: "nominal minimal " + idr(CFG.MIN_ORDER) };
+  const tp = px * (1 + SAHAM.TP), sl = px * (1 - SAHAM.SL);
+  const alasan = "manual oleh Anda" + (buka ? "" : " \xB7 bursa tutup, dicatat di harga penutupan terakhir");
+  const ins = await db.prepare("INSERT INTO saham_pos (pasar, pair, status, entry, qty, cost, tp, sl, peak, last, alasan, opened_at) SELECT ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM saham_pos WHERE status = 'OPEN' AND pair = ?)")
+    .bind(pasar, key, px, qty, cost, tp, sl, px, px, alasan, now, key).run();
+  if (!ins.meta || !ins.meta.changes) return { ok: false, error: "Robot Saham sudah memegang " + kode };
+  await db.batch([
+    simpanKas(db),
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "YOU", "MANUAL", key,
+      "beli manual saham " + (pasar === "US" ? "Amerika" : "Indonesia") + " (virtual) " + kode + " \xB7 " + (pasar === "ID" ? qty / 100 + " lot" : qty + " lembar") + " @ " + price(px) + (pasar === "US" ? " ($" + r.px.toFixed(2) + ")" : "") + " \xB7 " + idr(cost) + " \xB7 TP " + price(tp) + " \xB7 SL " + price(sl) + (buka ? "" : " \xB7 bursa tutup"))
+  ]);
+  return { ok: true, saham: true, pasar, kode, qty, harga: px, nominal: cost, bursa_buka: buka };
 }
 async function sahamState(db, cfg) {
   await db.prepare(SAHAM_TABLE).run();
@@ -3043,7 +3087,7 @@ async function perintahAksi(env, b) {
   const posOf = async () => (await db.prepare("SELECT * FROM trades WHERE status = 'OPEN' AND pair = ?").bind(pair).all()).results[0];
   if (aksiCmd === "BELI") {
     const r = await manualBuy(env, { pair, nominal: b.nominal });
-    if (!r.ok) return r;
+    if (!r.ok || r.saham) return r;
     const o = aturIsi(b);
     delete ovAll[pair];
     if (Object.keys(o).length) ovAll[pair] = o;
@@ -3833,7 +3877,7 @@ button{font-family:var(--font)}
       <div class="sh">Beli manual (koin pilihan Anda, tetap dipantau bot)</div>
       <div class="mform">
         <div class="seg"><button data-j="paper" class="on">Virtual (paper)</button><button data-j="asli">Uang asli (sudah beli di Indodax)</button></div>
-        <input id="mPair" placeholder="Koin, mis. BTC" autocapitalize="characters">
+        <input id="mPair" placeholder="Koin atau saham, mis. BTC · NVDA · BBCA" autocapitalize="characters">
         <input id="mNom" inputmode="decimal" placeholder="Nominal Rp (kosong = 25% ekuitas)">
         <div id="mAturan" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <input id="mTp" inputmode="decimal" placeholder="Take profit % (kosong = bot)">
@@ -5039,7 +5083,7 @@ $('mGo').onclick = async (ev) => {
   const k = getKey(); if (!k) return;
   const body = {jenis: mJenis, pair: $('mPair').value, nominal: $('mNom').value, harga: $('mHarga').value, jumlah: $('mJml').value};
   const vBody = {aksi: 'BELI', pair: $('mPair').value, nominal: $('mNom').value, tp: $('mTp').value, sl: $('mSl').value, jam: $('mJam').value, tahan: $('mTahan').checked};
-  if (!body.pair) { alert('Isi nama koin dulu, mis. BTC'); return; }
+  if (!body.pair) { alert('Isi nama koin atau saham dulu, mis. BTC atau NVDA'); return; }
   if (!confirm(mJenis === 'asli' ? 'Catat posisi uang asli ' + body.pair.toUpperCase() + '?' : 'Beli virtual ' + body.pair.toUpperCase() + ' sekarang?')) return;
   const btn = ev.currentTarget; btn.disabled = true;
   try {
@@ -5047,7 +5091,8 @@ $('mGo').onclick = async (ev) => {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { try { localStorage.removeItem('ak_key'); } catch(e) {} alert(j.error || 'gagal'); }
     else if (!j.ok) alert(j.error || 'gagal');
-    else { $('mPair').value = ''; $('mNom').value = ''; $('mHarga').value = ''; $('mJml').value = ''; $('mTp').value = ''; $('mSl').value = ''; $('mJam').value = ''; $('mTahan').checked = false; alert('Tercatat. Bot sekarang memantau posisi ini.'); load(); }
+    else { $('mPair').value = ''; $('mNom').value = ''; $('mHarga').value = ''; $('mJml').value = ''; $('mTp').value = ''; $('mSl').value = ''; $('mJam').value = ''; $('mTahan').checked = false;
+      alert(j.saham ? 'Saham ' + (j.pasar === 'US' ? 'Amerika' : 'Indonesia') + ' ' + j.kode + ' dibeli (virtual): ' + (j.pasar === 'ID' ? (j.qty / 100) + ' lot' : j.qty + ' lembar') + ' · ' + idr(j.nominal) + (j.bursa_buka ? '' : '\\nBursa sedang tutup: dicatat di harga penutupan terakhir.') + '\\nDikelola Robot Saham: TP +6%, SL -3%, maks 21 hari (dicek saat bursa buka).' : 'Tercatat. Bot sekarang memantau posisi ini.'); load(); }
   } finally { btn.disabled = false; }
 };
 $('reset').onclick = async () => { if (confirm('Reset akun paper ke modal awal? Semua trade & log dihapus.')) { if (await post('/api/reset')) load(); } };
