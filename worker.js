@@ -3223,6 +3223,31 @@ async function signalStats(db) {
   return { all, rug: rug.results, grp: grp.results, pending: pend.results, recent: recent.results, lbl: lbl.results };
 }
 __name(signalStats, "signalStats");
+// ===== Semua transaksi selesai dari semua robot satu modal (untuk daftar "Semua Transaksi") =====
+async function semuaTransaksiSelesai(env) {
+  const db = env.DB;
+  await ensureSchema(db);
+  const L = 60, j = (x) => holdJ(x || "[]", []) || [];
+  const rata = (arr, k) => { const q = arr.reduce((a, b) => a + (b.qty || 0), 0); return q > 0 ? arr.reduce((a, b) => a + (b.price || 0) * (b.qty || 0), 0) / q : null; };
+  const NM = { "1J": "1 Jam", "1H": "1 Hari", "1M": "1 Minggu", US: "Saham Amerika", ID: "Saham Indonesia" };
+  const r = await db.batch([
+    db.prepare("SELECT * FROM trades WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT " + L),
+    db.prepare("SELECT * FROM mtf_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT " + L),
+    db.prepare("SELECT * FROM bb_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT " + L),
+    db.prepare("SELECT * FROM hold_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT " + L),
+    db.prepare("SELECT * FROM saham_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT " + L),
+    db.prepare("SELECT * FROM macd_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT " + L)
+  ]);
+  const out = [];
+  for (const p of r[0].results) out.push({ robot: "BOT UTAMA", pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.entry_reason, why: p.exit_reason });
+  for (const p of r[1].results) out.push({ robot: "TRADER " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
+  for (const p of r[2].results) { const b = j(p.buys), se = j(p.sells); out.push({ robot: "BOLLINGER " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: rata(b), exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.det, why: p.exit_reason }); }
+  for (const p of r[3].results) { const b = j(p.buys), se = j(p.sells); out.push({ robot: "HOLD", pair: p.pair, entry: rata(b), exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: "beli bertahap support", why: p.exit_reason }); }
+  for (const p of r[4].results) out.push({ robot: (NM[p.pasar] || p.pasar).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
+  for (const p of r[5].results) out.push({ robot: "MACD " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
+  out.sort((a, b) => (b.closed_at || 0) - (a.closed_at || 0));
+  return { closed: out.slice(0, 200) };
+}
 async function getState(env) {
   const db = env.DB;
   await ensureSchema(db);
@@ -3468,6 +3493,7 @@ var worker_default = {
     if (url.pathname === "/" || url.pathname === "/dashboard") {
       return new Response(DASHBOARD_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
+    if (url.pathname === "/api/transaksi") return json(await semuaTransaksiSelesai(env));
     if (url.pathname === "/api/state") {
       try { return json(await getState(env)); } catch (e) {
         const habis = /daily row|exceeded D1|free tier/i.test(e.message);
@@ -3685,6 +3711,17 @@ button{font-family:var(--font)}
 /* ===== AGEN ===== */
 .agent{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:16px;margin-bottom:9px;border:2px solid var(--a);
   background:linear-gradient(90deg,color-mix(in srgb,var(--a) 22%,#0b1129),#0b1129 80%);box-shadow:0 0 14px color-mix(in srgb,var(--a) 40%,transparent)}
+.txov{position:fixed;inset:0;z-index:80;background:#050816f2;display:none;flex-direction:column}
+.txov.on{display:flex}
+.txhd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #22306a}
+.txhd b{font-size:18px}.txhd button{background:none;border:1.5px solid #3b4a8a;color:#fff;border-radius:10px;padding:6px 12px;font-size:15px}
+.txbody{overflow:auto;padding:10px 14px 40px;flex:1}
+.txsum{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px}
+.txsum div{background:#0a1026;border:1px solid #22306a;border-radius:10px;padding:8px;text-align:center}.txsum b{display:block;font-size:16px}.txsum small{color:var(--mute);font-size:11px}
+.txrow{background:#0a1026;border:1px solid #22306a;border-left:4px solid var(--c,#3b4a8a);border-radius:12px;padding:9px 11px;margin-bottom:8px}
+.txrow .a{display:flex;justify-content:space-between;align-items:center;gap:8px}.txrow .a b{font-size:15px}
+.txrow .rb{font-size:10.5px;font-weight:800;letter-spacing:.4px;padding:1px 7px;border-radius:6px;background:#1a2350;color:#c5cbe6}
+.txrow .m{font-size:12px;color:var(--mute);margin-top:3px;line-height:1.35}
 .agent:last-child{margin-bottom:0}
 /* ===== Robot avatar (Pusat Komando) ===== */
 .rbot{flex:none;width:66px;height:72px;filter:drop-shadow(0 0 10px var(--a))}
@@ -3996,7 +4033,7 @@ button{font-family:var(--font)}
   </div>
   <div class="stats">
     <div class="stat"><b id="eq">–</b><small>Saldo (Ekuitas)</small></div>
-    <div class="stat"><b id="tr">–</b><small>Trades</small></div>
+    <div class="stat" id="trBox" style="cursor:pointer"><b id="tr">–</b><small>Trades ›</small></div>
     <div class="stat"><b id="wn" class="up">–</b><small>Menang</small></div>
     <div class="stat"><b id="ls" class="down">–</b><small>Kalah</small></div>
     <div class="stat"><b id="pl">–</b><small>Total PnL</small></div>
@@ -4014,7 +4051,7 @@ button{font-family:var(--font)}
     <div><small>PnL Hari Ini</small><b id="kDay">–</b></div></div>
   <div class="kpi" style="--k:#9fb2d8">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M7 14h2M11 14h2M15 14h2M7 17h2M11 17h2"/></svg>
-    <div><small>Total Trade</small><b id="kTot">–</b></div></div>
+    <div><small>Total Trade ›</small><b id="kTot">–</b></div></div>
   <div class="kpi" style="--k:#2fe3c8">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v4c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 10v4c0 1.7 3.6 3 8 3s8-1.3 8-3v-4M4 14v4c0 1.7 3.6 3 8 3s8-1.3 8-3v-4"/></svg>
     <div><small>Win Rate</small><b id="kWr" style="color:#2fe3c8">–</b></div></div>
@@ -4251,6 +4288,8 @@ button{font-family:var(--font)}
 
 <div class="foot" id="foot">Paper trading · uang virtual · bukan saran investasi</div>
 
+<div class="txov" id="txOv"><div class="txhd"><b>📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
+<div class="txbody"><div class="txsum" id="txSum"></div><div class="trseg" id="txSeg" style="margin:0 0 10px"><button data-f="all">Semua</button><button data-f="open">Dipegang</button><button data-f="closed">Selesai</button></div><div id="txList"></div></div></div>
 <nav class="nav" id="nav">
   <button data-go="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Beranda</button>
   <button data-go="flow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4v16M12 4v16M18 4v16"/><rect x="4" y="7" width="4" height="4" rx="1" fill="currentColor"/><rect x="10" y="12" width="4" height="4" rx="1" fill="currentColor"/><rect x="16" y="6" width="4" height="4" rx="1" fill="currentColor"/></svg>Screener</button>
@@ -4983,6 +5022,39 @@ function renderWatchSaham(s){
   $('swage').textContent = v && v.ts ? tm(v.ts) : '';
 }
 
+// ===== Daftar Semua Transaksi (semua robot satu modal) =====
+var TX_F = 'all', TX_SELESAI = null;
+function txBuka(){ $('txOv').classList.add('on'); document.body.style.overflow = 'hidden'; txRender(); fetch('/api/transaksi', {cache: 'no-store'}).then((r) => r.json()).then((j) => { TX_SELESAI = j.closed || []; txRender(); }).catch(() => {}); }
+function txTutup(){ $('txOv').classList.remove('on'); document.body.style.overflow = ''; }
+function txDipegang(s){
+  const NM = {'1J': '1 JAM', '1H': '1 HARI', '1M': '1 MINGGU', US: 'SAHAM AMERIKA', ID: 'SAHAM INDONESIA'}, out = [];
+  const add = (robot, p, entry, nilai) => out.push({ robot, pair: p.pair, entry, bid: p.bid, cost: p.cost, pnl: nilai - p.cost, opened_at: p.opened_at, alasan: p.alasan || p.entry_reason || p.det || '', open: true });
+  for (const p of s.open || []) add('BOT UTAMA', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE) + (p.part_proceeds || 0));
+  for (const p of (s.mtf && s.mtf.open) || []) add('TRADER ' + NM[p.tf], p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE));
+  for (const p of (s.bb && s.bb.open) || []) add('BOLLINGER ' + NM[p.tf], p, p.avg, p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0));
+  for (const p of (s.hold && s.hold.open) || []) add('HOLD', p, p.avg || (p.qty ? p.cost / p.qty : 0), p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0));
+  for (const p of (s.saham && s.saham.open) || []) add(NM[p.pasar], p, p.entry, p.qty * p.bid * (1 - (p.pasar === 'ID' ? 0.0025 : 0.001)));
+  for (const p of (s.macd && s.macd.open) || []) add('MACD ' + NM[p.tf], p, p.entry, p.qty * p.bid * (1 - (p.tf === 'ID' ? 0.0025 : p.tf === 'US' ? 0.001 : s.cfg.FEE)));
+  return out.sort((a, b) => (b.opened_at || 0) - (a.opened_at || 0));
+}
+function txRender(){
+  if (!S) return;
+  const W = {'BOT UTAMA': '#ff3fd8', HOLD: '#38e1ff'}, warnaR = (r) => W[r] || (r.startsWith('TRADER') ? '#2fe36b' : r.startsWith('BOLLINGER') ? '#b07aff' : r.startsWith('MACD') ? '#19d3c5' : r.startsWith('SAHAM') ? '#ff8a3d' : '#3b4a8a');
+  const nmP = (pair) => String(pair).includes(':') ? String(pair).split(':')[1] : '$' + sym(pair);
+  const op = txDipegang(S), cl = TX_SELESAI || [];
+  const menang = cl.filter((x) => x.pnl > 0).length, pnlC = cl.reduce((a, x) => a + (+x.pnl || 0), 0), pnlO = op.reduce((a, x) => a + x.pnl, 0);
+  $('txSum').innerHTML = '<div><b>' + (op.length + cl.length) + '</b><small>total transaksi</small></div><div><b>' + op.length + '</b><small>dipegang · <span class="' + (pnlO >= 0 ? 'up' : 'down') + '">' + sidr(pnlO) + '</span></small></div><div><b>' + cl.length + '</b><small>selesai · ' + menang + ' untung</small><small class="' + (pnlC >= 0 ? 'up' : 'down') + '" style="display:block;font-weight:800">' + sidr(pnlC) + '</small></div>';
+  document.querySelectorAll('#txSeg button').forEach((b) => b.classList.toggle('on', b.dataset.f === TX_F));
+  const daftar = (TX_F === 'closed' ? [] : op).concat(TX_F === 'open' ? [] : cl);
+  $('txList').innerHTML = daftar.length ? daftar.map((x) => {
+    const g = x.cost > 0 ? x.pnl / x.cost : (x.pnl_pct || 0); // persen setelah fee, sama dengan hasil Rp
+    return '<div class="txrow" style="--c:' + warnaR(x.robot) + '"><div class="a"><b>' + esc(nmP(x.pair)) + ' <span class="rb">' + esc(x.robot) + '</span></b><b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + pct(g) + '</b></div>' +
+      '<div class="m">' + (x.open ? '🟢 DIPEGANG · beli ' + tglS(x.opened_at) + ' · ' + price(x.entry) + ' → kini ' + price(x.bid) : '✔ SELESAI · ' + tglS(x.opened_at) + ' → ' + tglS(x.closed_at) + ' · ' + price(x.entry) + ' → ' + price(x.exit)) + '</div>' +
+      '<div class="m">modal ' + idr(x.cost) + ' · hasil <b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + sidr(x.pnl) + '</b>' + (x.open ? ' (belum dijual)' : '') + '</div>' +
+      ((x.why || x.alasan) ? '<div class="m">' + esc(x.open ? x.alasan : (x.why || '')) + '</div>' : '') + '</div>';
+  }).join('') : '<div class="empty">' + (TX_SELESAI == null && TX_F !== 'open' ? 'Memuat…' : 'Belum ada transaksi.') + '</div>';
+}
+
 function renderMacd(m){
   const on = $('mcOn');
   if (!m || !m.open) { on.className = 'pdon off'; on.textContent = 'MENUNGGU'; $('mcNote').textContent = m && m.error ? 'Error: ' + m.error : ''; return; }
@@ -5290,7 +5362,7 @@ function render(s){
   $('status').classList.toggle('off', !run);
   $('eq').textContent = idr(s.equity);
   const SA = s.statsAll || { ...s.stats, open: s.open.length }; // semua robot (satu modal)
-  $('tr').textContent = SA.trades;
+  $('tr').textContent = SA.trades + (SA.open || 0); // semua transaksi: selesai + masih dipegang
   $('wn').textContent = SA.wins;
   $('ls').textContent = SA.losses;
   $('pl').textContent = sidr(SA.pnl);
@@ -5461,6 +5533,10 @@ $('mtTog').onclick = async () => { if (await post('/api/mtf/toggle')) load(); };
 $('bbTog').onclick = async () => { if (await post('/api/bb/toggle')) load(); };
 $('shTog').onclick = async () => { if (await post('/api/saham/toggle')) load(); };
 $('mcTog').onclick = async () => { if (await post('/api/macd/toggle')) load(); };
+$('trBox').onclick = txBuka;
+$('kTot').parentElement.parentElement.style.cursor = 'pointer'; $('kTot').parentElement.parentElement.onclick = txBuka;
+$('txX').onclick = txTutup;
+document.querySelectorAll('#txSeg button').forEach((b) => b.onclick = () => { TX_F = b.dataset.f; txRender(); });
 document.querySelectorAll('#swSeg button').forEach((b) => b.onclick = () => { SW_PASAR = b.dataset.w; try { localStorage.setItem('kb_swp', SW_PASAR); } catch (e) {} if (S) renderWatchSaham(S); });
 document.querySelectorAll('#trSeg button').forEach((b) => b.onclick = () => trPilih(b.dataset.s));
 $('ppReset').onclick = async () => { if (confirm('Reset akun Pre-Pump Buyer ke Rp10.000.000? Posisi & riwayatnya dihapus.')) { if (await post('/api/ppb/reset')) load(); } };
