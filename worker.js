@@ -243,7 +243,10 @@ async function fetchTickers(db, sabar = false) {
 __name(fetchTickers, "fetchTickers");
 // ===================== KAS: selalu dihitung dari riwayat trade (satu sumber kebenaran) =====================
 // kas = modal awal + PnL trade yang sudah tutup + (hasil jual separuh - modal) posisi yang masih terbuka
-var SQL_KAS = "(SELECT COALESCE((SELECT CAST(v AS REAL) FROM config WHERE k = 'start_equity'), 10000000) + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE COALESCE(part_proceeds, 0) - cost END), 0) FROM trades)";
+// kas trader 1J/1H/1M (mtf_pos) ikut dihitung: modal bersama
+var SQL_MTF_KAS = "COALESCE((SELECT SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE -cost END) FROM mtf_pos), 0)";
+var MTF_TABLE = "CREATE TABLE IF NOT EXISTS mtf_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, tf TEXT, pair TEXT, status TEXT, skor INTEGER, entry REAL, qty REAL, cost REAL, tp REAL, sl REAL, peak REAL, alasan TEXT, opened_at INTEGER, closed_at INTEGER, exit REAL, pnl REAL, pnl_pct REAL, exit_reason TEXT)";
+var SQL_KAS = "(SELECT COALESCE((SELECT CAST(v AS REAL) FROM config WHERE k = 'start_equity'), 10000000) + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE COALESCE(part_proceeds, 0) - cost END), 0) + " + SQL_MTF_KAS + " FROM trades)";
 async function hitungKas(db) {
   return (await db.prepare("SELECT " + SQL_KAS + " AS kas").first()).kas;
 }
@@ -276,7 +279,8 @@ async function ensureSchema(db) {
     db.prepare("CREATE TABLE IF NOT EXISTS signals (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, ts INTEGER, entry REAL, mult REAL, chg15 REAL, chg1h REAL, chg24 REAL, spread REAL, grp TEXT, rug INTEGER, taken INTEGER DEFAULT 0, status TEXT DEFAULT 'PENDING', max_gain REAL DEFAULT 0, max_dd REAL DEFAULT 0, ret1h REAL, ret4h REAL, ret REAL, resolved_at INTEGER)"),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_signals_status ON signals (status, ts)"),
     // riwayat harga: 1 baris per siklus (dulu ~100 baris per siklus di snap2, menghabiskan jatah baca harian D1)
-    db.prepare("CREATE TABLE IF NOT EXISTS snap3 (ts INTEGER PRIMARY KEY, d TEXT)")
+    db.prepare("CREATE TABLE IF NOT EXISTS snap3 (ts INTEGER PRIMARY KEY, d TEXT)"),
+    db.prepare(MTF_TABLE)
   ]);
   try { await db.prepare("ALTER TABLE signals ADD COLUMN src TEXT").run(); } catch (e) {}
   try { await db.prepare("DELETE FROM snapshots").run(); } catch (e) {}
@@ -516,7 +520,8 @@ async function runCycle(env, source = "cron") {
   const byVol = liquid.slice().sort((a, b) => b.vol - a.vol).slice(0, CFG.TOP_N);
   const movers = liquid.filter((t) => t.p24 > 0 && !byVol.includes(t)).sort((a, b) => b.last / b.p24 - a.last / a.p24).slice(0, CFG.TOP_MOVERS);
   const universe = [...byVol, ...movers];
-  const [qOpen, qKas] = await db.batch([db.prepare("SELECT * FROM trades WHERE status = 'OPEN'"), db.prepare("SELECT " + SQL_KAS + " AS kas")]);
+  const [qOpen, qKas, qMtf] = await db.batch([db.prepare("SELECT * FROM trades WHERE status = 'OPEN'"), db.prepare("SELECT " + SQL_KAS + " AS kas"), db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN'")]);
+  const mtfOpen = qMtf.results; // posisi trader 1J/1H/1M: ikut dihitung di ekuitas bersama
   const open = qOpen.results;
   const kasAwal = qKas.results[0].kas;
   const snapMap = new Map(universe.map((t) => [t.pair, t]));
@@ -649,7 +654,7 @@ async function runCycle(env, source = "cron") {
     }
   }
   const stillOpen = open.filter((p) => !p.closed);
-  const posValue = /* @__PURE__ */ __name(() => stillOpen.reduce((s, p) => s + p.qty * (tickers[p.pair]?.bid ?? p.entry), 0), "posValue");
+  const posValue = /* @__PURE__ */ __name(() => stillOpen.reduce((s, p) => s + p.qty * (tickers[p.pair]?.bid ?? p.entry), 0) + mtfNilai(mtfOpen, tickers), "posValue");
   const equityBefore = cash + posValue();
   // ---------- PENGAMAN: rem harian, istirahat setelah rugi beruntun, belajar dari akurasi ----------
   const dayKey = new Date(now + 7 * 36e5).toISOString().slice(0, 10);
@@ -1000,6 +1005,11 @@ async function runCycle(env, source = "cron") {
     await ppbCycle(env, { now, gate: byEx && byEx.Gate, tickers, pump: pumpSemua, belajar: pump && pump.belajar, menit: pump && pump.menit, btc1h, marketBad, notif });
   } catch (e) {
     try { await cfgStmt(db, "ppb_error", e.message).run(); } catch (e2) {}
+  }
+  try {
+    await mtfCycle(env, { now, tickers, marketBad, btcDayOk, dayHit, notif });
+  } catch (e) {
+    try { await cfgStmt(db, "mtf_error", e.message).run(); } catch (e2) {}
   }
   try { await evaluatorRun(env, db, now, cfg); } catch (e) {}
   if (ramaiBaru.length) {
@@ -1590,7 +1600,8 @@ async function manualBuy(env, b) {
   let cash = await hitungKas(db);
   const open = (await db.prepare("SELECT t.pair, t.qty, t.entry FROM trades t WHERE status = 'OPEN'").all()).results;
   if (open.some((p) => p.pair === pair)) return { ok: false, error: "sudah punya posisi " + sym(pair) };
-  const equity = cash + open.reduce((s, p) => s + p.qty * ((tk[p.pair] || {}).bid || p.entry), 0);
+  const mtfOpen = (await db.prepare("SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN'").all()).results;
+  const equity = cash + open.reduce((s, p) => s + p.qty * ((tk[p.pair] || {}).bid || p.entry), 0) + mtfNilai(mtfOpen, tk);
   const size = Math.min(m3Angka(b.nominal) || equity * CFG.RISK_PCT, cash);
   if (size < CFG.MIN_ORDER) return { ok: false, error: "kas virtual tidak cukup (" + idr(cash) + ")" };
   const slip = (t.ask - t.last) / t.last;
@@ -2119,6 +2130,232 @@ async function ppbReset(db) {
   ]);
 }
 
+// ===================== TRADER 1 JAM · 1 HARI · 1 MINGGU (uang virtual, MODAL BERSAMA bot utama) =====================
+// Tiga trader dengan strategi sama ("beli saat koreksi di tren naik"), beda jangka waktu candle:
+//   - Tren naik : harga candle terakhir > EMA50, EMA20 > EMA50, EMA50 naik dibanding 5 candle lalu
+//   - Koreksi   : harga sekarang dekat EMA20 (antara EMA20 - 0,5 ATR dan EMA20 + 0,6 ATR), tetap di atas EMA50
+//   - Pantulan  : candle terakhir yang sudah tutup berwarna hijau, RSI14 antara 40-65
+//   - BTC       : 1 Jam = BTC tidak sedang jatuh tajam · 1 Hari = BTC harian di atas SMA20 · 1 Minggu = BTC mingguan juga tren naik
+// Target bertingkat: 1 Jam TP +3% / SL -1,5% · 1 Hari TP +7% / SL -3,5% · 1 Minggu TP +15% / SL -7%.
+// Kas diambil dari kas bot utama (SQL_KAS ikut menghitung mtf_pos), jadi ketiganya berbagi satu ekuitas.
+var MTF = {
+  UNIVERSE: 15,          // 15 koin paling likuid (tanpa stablecoin)
+  FETCH_PER_CYCLE: 4,    // maks 4 permintaan candle per siklus 5 menit (hemat jatah permintaan Worker)
+  MIN_CANDLE: 55,
+  RSI_MIN: 40,
+  RSI_MAX: 65,
+  ATR_BAWAH: 0.5,
+  ATR_ATAS: 0.6,
+  MIN_SKOR: 60,
+  TF: {
+    "1J": { nama: "1 Jam", bar: "1H", gate: "1h", per: 36e5, ttl: 60 * 6e4, tp: 0.03, sl: 0.015, kunci: 0.02, maxMs: 12 * 36e5, porsi: 0.08, maxOpen: 2, jeda: 3 * 36e5 },
+    "1H": { nama: "1 Hari", bar: "1Dutc", gate: "1d", per: 864e5, ttl: 4 * 36e5, tp: 0.07, sl: 0.035, kunci: 0.045, maxMs: 5 * 864e5, porsi: 0.1, maxOpen: 2, jeda: 864e5 },
+    "1M": { nama: "1 Minggu", bar: "1Wutc", gate: "7d", per: 7 * 864e5, ttl: 12 * 36e5, tp: 0.15, sl: 0.07, kunci: 0.1, maxMs: 28 * 864e5, porsi: 0.12, maxOpen: 2, jeda: 7 * 864e5 }
+  }
+};
+async function mtfSchema(db) {
+  await db.prepare(MTF_TABLE).run();
+}
+// nilai pasar posisi trader 1J/1H/1M yang masih terbuka (dipakai untuk ekuitas bersama)
+function mtfNilai(rows, tickers, bids) {
+  return rows.reduce((s, p) => s + p.qty * ((tickers && tickers[p.pair] && tickers[p.pair].bid) || (bids && bids[p.pair]) || p.entry), 0);
+}
+async function mtfCandles(symU, tf, now) {
+  const H = { headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" } };
+  const rapikan = (c) => {
+    c.sort((a, b) => a.t - b.t);
+    const live = c.length && c[c.length - 1].t + tf.per > now ? c.pop() : null; // candle yang belum tutup
+    return { c, live };
+  };
+  try {
+    const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + symU + "-USDT&bar=" + tf.bar + "&limit=100", H);
+    if (r.ok) {
+      const j = await r.json();
+      const x = rapikan((j.data || []).map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4] })));
+      if (x.c.length >= MTF.MIN_CANDLE) return { ...x, ex: "OKX" };
+    }
+  } catch (e) {}
+  try {
+    const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + symU + "_USDT&interval=" + tf.gate + "&limit=100", H);
+    if (r.ok) {
+      const j = await r.json();
+      const x = rapikan((Array.isArray(j) ? j : []).map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2] })));
+      if (x.c.length >= MTF.MIN_CANDLE) return { ...x, ex: "Gate" };
+    }
+  } catch (e) {}
+  return null;
+}
+// Hitung EMA20/EMA50, RSI14, ATR14 dari candle yang sudah tutup. Level dikonversi ke Rupiah memakai
+// rasio harga Rupiah sekarang / harga USDT candle berjalan, supaya bisa dibandingkan langsung dengan harga bot.
+function mtfAnalisa(c, live, hargaIdr) {
+  const cl = c.map((k) => k.c), n = cl.length;
+  const ema = (len) => {
+    const k = 2 / (len + 1), out = new Array(n).fill(null);
+    let e = cl.slice(0, len).reduce((a, b) => a + b, 0) / len;
+    out[len - 1] = e;
+    for (let i = len; i < n; i++) { e = cl[i] * k + e * (1 - k); out[i] = e; }
+    return out;
+  };
+  const e20 = ema(20), e50 = ema(50);
+  let g = 0, l = 0;
+  for (let i = 1; i <= 14; i++) { const d = cl[i] - cl[i - 1]; if (d > 0) g += d; else l -= d; }
+  g /= 14; l /= 14;
+  for (let i = 15; i < n; i++) { const d = cl[i] - cl[i - 1]; g = (g * 13 + Math.max(d, 0)) / 14; l = (l * 13 + Math.max(-d, 0)) / 14; }
+  const rsi = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  const tr = (i) => Math.max(c[i].h - c[i].l, Math.abs(c[i].h - c[i - 1].c), Math.abs(c[i].l - c[i - 1].c));
+  let atr = 0;
+  for (let i = 1; i <= 14; i++) atr += tr(i);
+  atr /= 14;
+  for (let i = 15; i < n; i++) atr = (atr * 13 + tr(i)) / 14;
+  const akhir = c[n - 1], f = hargaIdr / ((live && live.c) || akhir.c);
+  return {
+    close: akhir.c * f, e20: e20[n - 1] * f, e50: e50[n - 1] * f, atr: atr * f,
+    rsi, hijau: akhir.c > akhir.o, tren: akhir.c > e50[n - 1] && e20[n - 1] > e50[n - 1] && e50[n - 1] > e50[n - 6], t: akhir.t
+  };
+}
+function mtfNilaiSinyal(a, p, btcOk) {
+  const bawah = a.e20 - MTF.ATR_BAWAH * a.atr, atas = a.e20 + MTF.ATR_ATAS * a.atr;
+  const alasan = [];
+  if (!a.tren) alasan.push("belum tren naik");
+  if (p < bawah) alasan.push("turun terlalu dalam di bawah EMA20");
+  else if (p > atas) alasan.push("belum koreksi (jauh di atas EMA20)");
+  if (p <= a.e50) alasan.push("di bawah EMA50");
+  if (a.rsi < MTF.RSI_MIN) alasan.push("RSI " + a.rsi.toFixed(0) + " terlalu lemah");
+  else if (a.rsi > MTF.RSI_MAX) alasan.push("RSI " + a.rsi.toFixed(0) + " terlalu panas");
+  if (!a.hijau) alasan.push("candle terakhir merah");
+  const dekat = clamp01(1 - Math.abs(p - a.e20) / Math.max(a.atr, 1e-12));
+  const skor = Math.round((a.tren ? 30 : 0) + dekat * 25 + clamp01(1 - Math.abs(a.rsi - 52) / 20) * 20 + (a.hijau ? 15 : 0) + (btcOk ? 10 : 0));
+  if (alasan.length === 0 && skor < MTF.MIN_SKOR) alasan.push("skor " + skor + " < " + MTF.MIN_SKOR);
+  return { ok: alasan.length === 0, skor, note: alasan.join(" \xB7 "), jarak: p / a.e20 - 1 };
+}
+async function mtfCycle(env, o) {
+  const db = env.DB, now = o.now, tickers = o.tickers || {};
+  await mtfSchema(db);
+  const cfg = await getCfg(db);
+  const cache = holdJ(cfg.mtf_cache || "{}", {}) || {};
+  const kode = Object.keys(MTF.TF);
+  for (const k of kode) cache[k] = cache[k] || {};
+  // ---- perbarui candle (bergiliran, yang paling lama dulu) ----
+  const pairs = Object.values(tickers).filter((t) => t.vol > 0 && !holdStable.test(t.pair)).sort((a, b) => b.vol - a.vol).slice(0, MTF.UNIVERSE).map((t) => t.pair);
+  if (tickers.btc_idr && !pairs.includes("btc_idr")) pairs.push("btc_idr");
+  const basi = [];
+  for (const k of kode) {
+    const tf = MTF.TF[k];
+    for (const pair of pairs) {
+      const x = cache[k][pair];
+      if (!x || now - x.ts >= tf.ttl) basi.push({ k, pair, ts: x ? x.ts : 0 });
+    }
+    for (const pair of Object.keys(cache[k])) if (!pairs.includes(pair)) delete cache[k][pair];
+  }
+  basi.sort((a, b) => a.ts - b.ts);
+  await Promise.all(basi.slice(0, MTF.FETCH_PER_CYCLE).map(async (b) => {
+    const t = tickers[b.pair];
+    const r = t ? await mtfCandles(sym(b.pair), MTF.TF[b.k], now) : null;
+    cache[b.k][b.pair] = r ? { ts: now, ex: r.ex, a: mtfAnalisa(r.c, r.live, t.last) } : { ts: now, err: 1 };
+  }));
+  const [qOpen, qKas, qMain, qJeda] = await db.batch([
+    db.prepare("SELECT * FROM mtf_pos WHERE status = 'OPEN'"),
+    db.prepare("SELECT " + SQL_KAS + " AS kas"),
+    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN'"),
+    db.prepare("SELECT tf, pair, MAX(closed_at) AS t FROM mtf_pos WHERE status = 'CLOSED' AND closed_at > ? GROUP BY tf, pair").bind(now - 7 * 864e5)
+  ]);
+  let kas = qKas.results[0].kas;
+  const jeda = new Map(qJeda.results.map((r) => [r.tf + "|" + r.pair, r.t]));
+  const stmts = [], sisa = [];
+  const L = (k, action, pair, reason) => {
+    stmts.push(db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "TRADER " + k, action, pair, reason));
+    if (action === "ENTER" || action === "EXIT") o.notif.push({ action, pair, reason: "[TRADER " + MTF.TF[k].nama.toUpperCase() + "] " + reason });
+  };
+  // ---- JUAL ----
+  for (const p of qOpen.results) {
+    const tf = MTF.TF[p.tf], t = tickers[p.pair];
+    if (!tf || !t) { sisa.push(p); continue; }
+    const bid = t.bid, g = bid / p.entry - 1, peak = Math.max(p.peak || 0, bid);
+    let why = null;
+    if (bid >= p.tp) why = "target tercapai " + pct(g);
+    else if (bid <= p.sl) why = p.sl > p.entry ? "SL impas terkunci " + pct(g) : "stop loss " + pct(g);
+    else if (now - p.opened_at >= tf.maxMs) why = "batas waktu " + lama0(tf.maxMs) + " habis " + pct(g);
+    if (why) {
+      const pnl = p.qty * bid * (1 - CFG.FEE) - p.cost;
+      kas += p.cost + pnl;
+      jeda.set(p.tf + "|" + p.pair, now);
+      stmts.push(db.prepare("UPDATE mtf_pos SET status = 'CLOSED', exit = ?, peak = ?, pnl = ?, pnl_pct = ?, exit_reason = ?, closed_at = ? WHERE id = ? AND status = 'OPEN'").bind(bid, peak, pnl, pnl / p.cost, why, now, p.id));
+      L(p.tf, "EXIT", p.pair, why + " \xB7 bersih " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")");
+      continue;
+    }
+    const sl = peak / p.entry - 1 >= tf.kunci ? Math.max(p.sl, p.entry * (1 + 2 * CFG.FEE)) : p.sl;
+    if (peak > (p.peak || 0) || sl > p.sl) stmts.push(db.prepare("UPDATE mtf_pos SET peak = ?, sl = ? WHERE id = ?").bind(peak, sl, p.id));
+    sisa.push({ ...p, peak, sl });
+  }
+  // ekuitas bersama = kas + posisi bot utama + posisi trader 1J/1H/1M
+  const ekuitas = () => kas + mtfNilai(qMain.results, tickers) + mtfNilai(sisa, tickers);
+  const jalan = cfg.mtf_run !== "0";
+  // BTC per jangka waktu
+  const btcA = (k) => { const x = cache[k].btc_idr; return x && x.a ? x.a : null; };
+  const btcOk = {
+    "1J": !o.marketBad,
+    "1H": !o.marketBad && o.btcDayOk !== false,
+    "1M": !o.marketBad && o.btcDayOk !== false && !!(btcA("1M") && btcA("1M").tren)
+  };
+  const view = { ts: now, jalan, btcOk, dayHit: !!o.dayHit, siap: {}, kandidat: {}, bids: {} };
+  // ---- BELI ----
+  for (const k of kode) {
+    const tf = MTF.TF[k];
+    const daftar = [];
+    let siap = 0;
+    for (const pair of pairs) {
+      const x = cache[k][pair], t = tickers[pair];
+      if (!x || !t) continue;
+      if (x.err) { daftar.push({ pair, skor: null, note: "candle tidak tersedia" }); continue; }
+      siap++;
+      const s = mtfNilaiSinyal(x.a, t.ask, btcOk[k]);
+      daftar.push({ pair, skor: s.skor, note: s.note, ok: s.ok, rsi: x.a.rsi, jarak: s.jarak, a: x.a, t });
+    }
+    view.siap[k] = siap;
+    const calon = daftar.filter((c) => c.ok).sort((a, b) => b.skor - a.skor);
+    for (const c of calon) {
+      const buka = sisa.filter((p) => p.tf === k).length;
+      const terakhir = jeda.get(k + "|" + c.pair);
+      if (!jalan) { c.note = "trader dijeda"; continue; }
+      if (!btcOk[k]) { c.note = k === "1J" ? "ditahan: BTC turun tajam" : k === "1H" ? "ditahan: BTC harian di bawah SMA20" : "ditahan: BTC mingguan belum tren naik"; continue; }
+      if (o.dayHit) { c.note = "rem harian bot aktif"; continue; }
+      if (sisa.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang trader lain"; continue; }
+      if (terakhir && now - terakhir < tf.jeda) { c.note = "jeda setelah jual"; continue; }
+      if (buka >= tf.maxOpen) { c.note = "maks " + tf.maxOpen + " koin"; continue; }
+      const size = Math.min(ekuitas() * tf.porsi, kas);
+      if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
+      const ask = c.t.ask, qty = size * (1 - CFG.FEE) / ask, tp = ask * (1 + tf.tp), sl = ask * (1 - tf.sl);
+      const alasan = "skor " + c.skor + " \xB7 tren naik \xB7 koreksi ke EMA20 (" + pct(c.jarak, 1) + ") \xB7 RSI " + c.rsi.toFixed(0) + " \xB7 candle " + tf.nama + " hijau";
+      stmts.push(db.prepare("INSERT INTO mtf_pos (tf, pair, status, skor, entry, qty, cost, tp, sl, peak, alasan, opened_at) SELECT ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mtf_pos WHERE status = 'OPEN' AND pair = ?)")
+        .bind(k, c.pair, c.skor, ask, qty, size, tp, sl, c.t.bid, alasan, now, c.pair));
+      kas -= size;
+      sisa.push({ tf: k, pair: c.pair, entry: ask, qty, cost: size, tp, sl, peak: c.t.bid, opened_at: now });
+      c.note = "DIBELI";
+      L(k, "ENTER", c.pair, "beli @ " + price(ask) + " \xB7 " + idr(size) + " \xB7 target " + price(tp) + " (" + pct(tf.tp, 0) + ") \xB7 SL " + price(sl) + " (" + pct(sl / ask - 1, 1) + ") \xB7 " + alasan);
+    }
+    view.kandidat[k] = daftar.sort((a, b) => (b.ok ? 1 : 0) - (a.ok ? 1 : 0) || (b.skor ?? -1) - (a.skor ?? -1)).slice(0, 5)
+      .map((c) => ({ pair: c.pair, skor: c.skor, note: c.note || "", rsi: c.rsi ?? null, jarak: c.jarak ?? null }));
+  }
+  for (const p of sisa) view.bids[p.pair] = (tickers[p.pair] || {}).bid || null;
+  stmts.push(cfgStmt(db, "mtf_cache", JSON.stringify(cache)));
+  stmts.push(cfgStmt(db, "mtf_view", JSON.stringify(view)));
+  if (cfg.mtf_error) stmts.push(cfgStmt(db, "mtf_error", ""));
+  stmts.push(simpanKas(db));
+  await db.batch(stmts);
+}
+var lama0 = (ms) => ms >= 864e5 ? Math.round(ms / 864e5) + " hari" : Math.round(ms / 36e5) + " jam";
+async function mtfState(db, cfg) {
+  await mtfSchema(db);
+  const [o, c, s] = await db.batch([
+    db.prepare("SELECT * FROM mtf_pos WHERE status = 'OPEN' ORDER BY opened_at DESC"),
+    db.prepare("SELECT * FROM mtf_pos WHERE status = 'CLOSED' ORDER BY id DESC LIMIT 8"),
+    db.prepare("SELECT tf, COUNT(*) AS n, COALESCE(SUM(pnl > 0), 0) AS menang, COALESCE(SUM(pnl), 0) AS pnl, COALESCE(SUM(cost), 0) AS modal FROM mtf_pos WHERE status = 'CLOSED' GROUP BY tf")
+  ]);
+  const view = holdJ(cfg.mtf_view || "null", null);
+  const open = o.results.map((p) => ({ ...p, bid: view && view.bids && view.bids[p.pair] || p.entry }));
+  return { running: cfg.mtf_run !== "0", open, closed: c.results, stats: s.results, view, cfg: MTF, error: cfg.mtf_error || "" };
+}
+
 // ===================== AGEN EVALUATOR: rapor harian ke Telegram (sekitar pukul 21.00 WIB) =====================
 async function evaluatorRun(env, db, now, cfg, force = false) {
   const wib = new Date(now + 7 * 36e5);
@@ -2205,6 +2442,8 @@ async function getState(env) {
   }
   let ppb = null;
   try { ppb = await ppbState(db, cfg); } catch (e) { ppb = { error: e.message }; }
+  let mtf = null;
+  try { mtf = await mtfState(db, cfg); } catch (e) { mtf = { error: e.message }; }
   let hold = null;
   try { hold = await holdState(env); hold.error = cfg.hold_error || ""; } catch (e) { hold = { error: e.message }; }
   const [stats, open, closed, logs, eq, logCount] = await Promise.all([
@@ -2217,7 +2456,7 @@ async function getState(env) {
   ]);
   const cash = await hitungKas(db);
   const openRows = open.results.map((p) => ({ ...p, bid: (cycle && cycle.bids && cycle.bids[p.pair]) || p.entry }));
-  const equity = cash + openRows.reduce((s, p) => s + p.qty * p.bid, 0);
+  const equity = cash + openRows.reduce((s, p) => s + p.qty * p.bid, 0) + (mtf && mtf.open ? mtf.open.reduce((s, p) => s + p.qty * p.bid, 0) : 0);
   return {
     running: cfg.running === "1",
     started_at: +cfg.started_at * 1e3,
@@ -2235,6 +2474,7 @@ async function getState(env) {
     sig,
     hold,
     ppb,
+    mtf,
     src_note: cfg.src_note || "",
     eval_brief: cfg.eval_brief || "",
     acc_min: +cfg.acc_min || 0,
@@ -2249,6 +2489,9 @@ async function resetAccount(env) {
   const now = Date.now();
   await db.batch([
     db.prepare("DELETE FROM trades"),
+    db.prepare(MTF_TABLE),
+    db.prepare("DELETE FROM mtf_pos"),
+    cfgStmt(db, "mtf_view", ""),
     db.prepare("DELETE FROM log WHERE agent != 'HOLD'"),
     db.prepare("DELETE FROM equity"),
     cfgStmt(db, "cash", start),
@@ -2451,6 +2694,11 @@ var worker_default = {
       if (url.pathname === "/api/ppb/toggle") {
         const next = (await getCfg(env.DB)).ppb_run === "0" ? "1" : "0";
         await env.DB.batch([cfgStmt(env.DB, "ppb_run", next), env.DB.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'PRE-PUMP BUYER', ?, '-', ?)").bind(Date.now(), next === "1" ? "RESUME" : "PAUSE", next === "1" ? "pembeli dijalankan" : "pembeli dijeda (tidak beli baru, posisi tetap dijaga)")]);
+        return json({ running: next === "1" });
+      }
+      if (url.pathname === "/api/mtf/toggle") {
+        const next = (await getCfg(env.DB)).mtf_run === "0" ? "1" : "0";
+        await env.DB.batch([cfgStmt(env.DB, "mtf_run", next), env.DB.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'TRADER 1J/1H/1M', ?, '-', ?)").bind(Date.now(), next === "1" ? "RESUME" : "PAUSE", next === "1" ? "trader 1 jam/1 hari/1 minggu dijalankan" : "trader 1 jam/1 hari/1 minggu dijeda (tidak beli baru, posisi tetap dijaga)")]);
         return json({ running: next === "1" });
       }
       if (url.pathname === "/api/manual") return json(await manualBuy(env, await request.json().catch(() => ({}))));
@@ -3038,6 +3286,17 @@ button{font-family:var(--font)}
       <div class="sh">Hasil terakhir</div><div id="sgRec"></div>
       <div class="btns"><button id="accBtn">filter akurasi: –</button></div>
       <div class="note" id="sgNote"></div>
+    </div>
+
+    <div class="card" data-tab="trade" style="border-color:var(--cyan)">
+      <div class="phead"><div><b>TRADER 1 JAM · 1 HARI · 1 MINGGU</b><small>BELI OTOMATIS · UANG VIRTUAL · MODAL BERSAMA</small></div><span id="mtOn" class="pdon off"></span></div>
+      <div class="note" id="mtInfo"></div>
+      <div id="mtStat"></div>
+      <div class="sh">Posisi dipegang (<span id="mtN">0</span>)</div><div id="mtOpen"></div>
+      <div class="sh">Kandidat per jangka waktu</div><div id="mtCand"></div>
+      <div class="sh">Riwayat</div><div id="mtHist"></div>
+      <div class="btns"><button id="mtTog">jeda trader</button></div>
+      <div class="note" id="mtNote"></div>
     </div>
 
     <div class="card" data-tab="trade">
@@ -3714,6 +3973,46 @@ function renderHold(s){
   $('hNote').textContent = 'Aturan: koin & BTC tren naik (harga & SMA20 di atas SMA50) · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL ' + (h.cfg.SL_BELOW * 100) + '% di bawah support terdalam · jual 1/3 di R1 lalu SL naik ke modal · jual 1/3 di R2 lalu SL naik ke R1 · sisa di R3 · maks ' + h.cfg.MAX_DAYS + ' hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin.' + (h.error ? ' Error: ' + h.error : '');
 }
 
+function renderMtf(m){
+  const on = $('mtOn');
+  if (!m || !m.open) { on.className = 'pdon off'; on.textContent = 'MENUNGGU'; $('mtNote').textContent = m && m.error ? 'Error: ' + m.error : ''; return; }
+  const v = m.view, T = m.cfg.TF, kode = ['1J', '1H', '1M'];
+  const warna = (x) => x >= 0 ? 'up' : 'down';
+  const telat = !v || Date.now() - v.ts > 16 * 6e4;
+  on.className = 'pdon' + (telat || !m.running ? ' off' : '');
+  on.textContent = !m.running ? 'DIJEDA' : !v ? 'MENUNGGU' : telat ? 'DATA ' + tm(v.ts) : 'ONLINE · ' + tm(v.ts);
+  const total = kode.length * (m.cfg.UNIVERSE + 1);
+  const siap = v ? kode.reduce((a, k) => a + ((v.siap && v.siap[k]) || 0), 0) : 0;
+  $('mtInfo').textContent = !v ? 'Aktif setelah siklus berikutnya.' : v.dayHit ? 'Rem harian bot utama aktif, pembelian ditahan.' : (siap < total * 0.8 ? 'Mengumpulkan candle ' + siap + '/' + total + ' (sekitar 1 jam). ' : '') + 'Kas diambil dari saldo bot utama (' + idr(S.equity) + ').';
+  $('mtStat').innerHTML = kode.map((k) => {
+    const t = T[k], st = (m.stats || []).find((x) => x.tf === k), buka = m.open.filter((p) => p.tf === k).length;
+    const ok = v && v.btcOk ? v.btcOk[k] : true;
+    return '<div class="pdc" style="--b:' + (ok ? 'var(--green)' : 'var(--gold)') + '"><div class="r"><b>' + t.nama + '</b><span class="bd">TP +' + Math.round(t.tp * 100) + '% · SL -' + (t.sl * 100).toFixed(1).replace('.0', '').replace('.', ',') + '%</span></div>' +
+      '<div class="r"><span>' + (st && st.n ? st.menang + ' menang dari ' + st.n + ' (' + Math.round(st.menang / st.n * 100) + '%)' : 'belum ada trade selesai') + ' · dipegang ' + buka + '/' + t.maxOpen + '</span>' +
+      (st && st.n ? '<b class="' + warna(st.pnl) + '">' + sidr(st.pnl) + '</b>' : '<b>–</b>') + '</div>' +
+      '<div class="r"><span>' + (ok ? 'BTC aman untuk ' + t.nama.toLowerCase() : k === '1J' ? 'BTC turun tajam, beli ditahan' : k === '1H' ? 'BTC harian di bawah SMA20, beli ditahan' : 'BTC mingguan belum tren naik, beli ditahan') + ' · porsi ' + Math.round(t.porsi * 100) + '% ekuitas</span></div></div>';
+  }).join('');
+  $('mtN').textContent = m.open.length;
+  $('mtOpen').innerHTML = m.open.map((p) => {
+    const t = T[p.tf] || {}, g = p.bid / p.entry - 1, laba = p.qty * p.bid * (1 - S.cfg.FEE) - p.cost;
+    return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="bd">' + esc(t.nama || p.tf) + '</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
+      '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + ' (maks ' + lama(t.maxMs || 0) + ')</span>' +
+      '<span>harga</span><span>' + price(p.entry) + ' · kini ' + price(p.bid) + '</span><span>target</span><span class="up">' + price(p.tp) + '</span>' +
+      '<span>SL</span><span class="down">' + price(p.sl) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div></div>';
+  }).join('') || '<div class="empty">Belum ada posisi.</div>';
+  $('mtCand').innerHTML = v ? kode.map((k) => {
+    const L = (v.kandidat && v.kandidat[k]) || [];
+    return '<div class="sh" style="margin-top:8px">' + T[k].nama + '</div>' + (L.length ? L.map((c) =>
+      '<div class="pdc" style="--b:' + (c.note === 'DIBELI' ? 'var(--green)' : c.note ? 'var(--line, #2a3644)' : 'var(--cyan)') + '"><div class="r"><b>' + esc(sym(c.pair)) + '/IDR</b><b>' + (c.skor != null ? c.skor + '/100' : '–') + '</b></div>' +
+      (c.rsi != null ? '<div class="r"><span>RSI ' + c.rsi.toFixed(0) + ' · jarak ke EMA20 ' + pct(c.jarak, 1) + '</span></div>' : '') +
+      '<div class="r"><span class="' + (c.note === 'DIBELI' ? 'up' : '') + '">' + esc(c.note || 'memenuhi syarat') + '</span></div></div>').join('') : '<div class="empty">Menunggu data candle.</div>');
+  }).join('') : '<div class="empty">Belum ada data.</div>';
+  $('mtHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>$' + esc(sym(p.pair)) + ' · ' + esc((T[p.tf] || {}).nama || p.tf) + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
+  $('mtTog').textContent = m.running ? '❚❚ jeda trader' : '▶ jalankan trader';
+  $('mtNote').textContent = 'Strategi sama untuk ketiganya, beda jangka waktu candle: beli saat koin sedang tren naik (harga > EMA50, EMA20 > EMA50, EMA50 naik), lalu koreksi dekat EMA20, RSI 40-65, dan candle terakhir hijau. 1 Jam: TP +3% / SL -1,5% / maks 12 jam. 1 Hari: TP +7% / SL -3,5% / maks 5 hari. 1 Minggu: TP +15% / SL -7% / maks 28 hari. Sempat naik 2/3 jalan ke target, SL naik ke titik impas. Maks 2 koin per trader, satu koin hanya dipegang satu trader. Modal bersama dengan bot utama, jadi rem harian bot utama juga menahan pembelian trader ini. Hasil di atas sudah dipotong fee.' + (m.error ? ' Error: ' + m.error : '');
+}
+
 function renderPpb(b){
   const on = $('ppOn');
   if (!b || !b.open) { on.className = 'pdon off'; on.textContent = 'MENUNGGU'; $('ppNote').textContent = b && b.error ? 'Error: ' + b.error : ''; return; }
@@ -3896,6 +4195,7 @@ function render(s){
 
   renderPump(c.pump);
   renderPpb(s.ppb);
+  renderMtf(s.mtf);
   $('flow').innerHTML = (c.top || []).map((t) =>
     '<div class="chip' + (t.flag ? ' flag' : '') + '"><b>$' + esc(sym(t.pair)) + '</b>' + (t.lbl ? '<span class="sc ' + t.lbl + '">' + t.score + '</span>' : '') +
     '<small>vol ' + (t.mult != null ? t.mult.toFixed(1) + '×' : '–') + ' · 15m ' + pct(t.chg15) + '</small>' +
@@ -4019,6 +4319,7 @@ $('qTg').onclick = tgTest;
 $('hTog').onclick = async () => { if (await post('/api/hold/toggle')) load(); };
 $('hReset').onclick = async () => { if (confirm('Reset akun HOLD ke Rp10.000.000? Posisi & riwayat HOLD dihapus.')) { if (await post('/api/hold/reset')) load(); } };
 $('ppTog').onclick = async () => { if (await post('/api/ppb/toggle')) load(); };
+$('mtTog').onclick = async () => { if (await post('/api/mtf/toggle')) load(); };
 $('ppReset').onclick = async () => { if (confirm('Reset akun Pre-Pump Buyer ke Rp10.000.000? Posisi & riwayatnya dihapus.')) { if (await post('/api/ppb/reset')) load(); } };
 $('hCand').onclick = (ev) => {
   const el = ev.target.closest('[data-koin]'); if (!el) return;
