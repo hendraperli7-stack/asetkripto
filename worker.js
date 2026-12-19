@@ -1667,7 +1667,7 @@ var HOLD = {
   UNIVERSE: 25,
   COOLDOWN_MS: 24 * 36e5
 };
-var holdStable = /^(usdt|usdc|busd|dai|tusd|fdusd|usde|pyusd|idrt|bidr|eurt|xaut|paxg|wbtc|steth|weth)_idr$/;
+var holdStable = /^(usdt|usdc|busd|dai|tusd|fdusd|usde|pyusd|idrt|bidr|eurt|xaut|paxg|wbtc|steth|weth|usdg|rlusd|usd1|usdd|usds|usdp|gusd|lusd|susd|crvusd|frax|eurc|eurs|usdq|usdr|usdx|usda|usdb|usd0|usdy|ousg|buidl|wsteth|cbbtc|weeth|xsgd|bfusd)_idr$/;
 async function holdSchema(db) {
   await db.prepare(HOLD_TABLE).run();
 }
