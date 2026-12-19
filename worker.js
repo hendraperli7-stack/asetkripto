@@ -3802,14 +3802,14 @@ function renderSig(s){
   $('sgExp').textContent = P(net); $('sgExp').className = net == null ? '' : net >= 0 ? 'up' : 'down';
   $('sgN').textContent = a.n || 0;
   $('sgN2').textContent = a.n >= s.cfg.SIG_MIN_N ? 'data cukup' : 'butuh ' + s.cfg.SIG_MIN_N + ' agar bisa dipercaya';
-  $('sgW').textContent = a.w || 0; $('sgW2').textContent = 'rata ' + P(a.avg_win);
-  $('sgL').textContent = a.l || 0; $('sgL2').textContent = 'rugi rata ' + P(a.avg_loss);
+  $('sgW').textContent = a.w || 0; $('sgW2').textContent = 'rata ' + P(a.avg_win == null ? null : a.avg_win - 2 * s.cfg.FEE);
+  $('sgL').textContent = a.l || 0; $('sgL2').textContent = 'rugi rata ' + P(a.avg_loss == null ? null : a.avg_loss - 2 * s.cfg.FEE);
   $('sgT').textContent = a.t || 0;
   const head = '<div class="srow h"><span>kelompok</span><span>sinyal</span><span>akurasi</span><span>hasil</span></div>';
   const row = (name, r) => {
     const ac = acc(r);
     return '<div class="srow"><span>' + esc(name) + (ac != null ? '<div class="bar2"><i style="width:' + (ac * 100).toFixed(0) + '%"></i></div>' : '') + '</span><span>' + r.n + (r.n < s.cfg.SIG_MIN_N ? '*' : '') + '</span>' +
-      '<span>' + (ac != null ? (ac * 100).toFixed(0) + '%' : '–') + '</span><span class="' + ((r.avg_ret || 0) >= 0 ? 'up' : 'down') + '">' + P(r.avg_ret) + '</span></div>';
+      '<span>' + (ac != null ? (ac * 100).toFixed(0) + '%' : '–') + '</span><span class="' + ((r.avg_ret || 0) - 2 * s.cfg.FEE >= 0 ? 'up' : 'down') + '">' + P(r.avg_ret == null ? null : r.avg_ret - 2 * s.cfg.FEE) + '</span></div>';
   };
   const order = ['2-5x', '5-10x', '10x+'];
   const grp = (g.grp || []).slice().sort((x, y) => order.indexOf(x.grp) - order.indexOf(y.grp));
@@ -3831,7 +3831,7 @@ function renderSig(s){
     '<span></span><span><span class="st2" style="color:' + SC[p.status] + '">' + (p.status === 'WIN' ? 'TP' : p.status === 'LOSS' ? 'SL' : 'WAKTU') + '</span></span><span class="' + ((p.ret || 0) >= 0 ? 'up' : 'down') + '">' + P(p.ret) + '</span></div>').join('') : '<div class="empty">Belum ada hasil.</div>';
   $('accBtn').textContent = 'filter akurasi: ' + (s.acc_min ? 'AKTIF ≥ ' + (s.acc_min * 100).toFixed(0) + '%' : 'MATI') + ' (ketuk untuk ganti)';
   $('accBtn').style.borderColor = s.acc_min ? 'var(--green)' : '';
-  $('sgNote').textContent = 'Akurasi = sinyal uji yang keluar untung setelah fee (TP +' + (s.cfg.TP * 100).toFixed(0) + '%, SL -' + (s.cfg.SL * 100).toFixed(1) + '%, trailing) dalam 12 jam, dicek tiap 5 menit. Hasil rata-rata pada kartu atas sudah dipotong fee ' + (s.cfg.FEE * 200).toFixed(1) + '%. * = data belum cukup. Kalau filter aktif, bot hanya membeli sinyal dari kelompok yang akurasinya sudah terbukti dengan minimal ' + s.cfg.SIG_MIN_N + ' sinyal.';
+  $('sgNote').textContent = 'Akurasi = sinyal uji yang keluar untung setelah fee (TP +' + (s.cfg.TP * 100).toFixed(0) + '%, SL -' + (s.cfg.SL * 100).toFixed(1) + '%, trailing) dalam 12 jam, dicek tiap 5 menit. Semua angka hasil sudah dipotong fee ' + (s.cfg.FEE * 200).toFixed(1) + '%. * = data belum cukup. Kalau filter aktif, bot hanya membeli sinyal dari kelompok yang akurasinya sudah terbukti dengan minimal ' + s.cfg.SIG_MIN_N + ' sinyal.';
   $('sgAge').textContent = s.cycle && s.cycle.ts ? tm(s.cycle.ts) : '';
 }
 
