@@ -3486,17 +3486,6 @@ button{font-family:var(--font)}
       <div class="btns"><button id="ppTog">jeda pembeli</button><button id="ppReset">↺ reset akun ini</button></div>
       <div class="note" id="ppNote"></div>
     </div>
-    <div class="card" data-tab="flow" style="border-color:#b07aff">
-      <div class="phead"><div><b>BOLLINGER DETECTOR</b><small>4 DETEKTOR · TANGGA BERGESER · MODAL BERSAMA</small></div><span id="bbOn" class="pdon off"></span></div>
-      <div class="note" id="bbInfo"></div>
-      <div id="bbDet"></div>
-      <div class="sh">Posisi tangga (<span id="bbN">0</span>)</div><div id="bbOpen"></div>
-      <div class="sh">Temuan detektor per jangka waktu</div><div id="bbTemu"></div>
-      <div class="sh">Akurasi per detektor</div><div id="bbAkur"></div>
-      <div class="sh">Riwayat</div><div id="bbHist"></div>
-      <div class="btns"><button id="bbTog">jeda detektor</button></div>
-      <div class="note" id="bbNote"></div>
-    </div>
     <div class="card" data-tab="flow">
       <div class="phead"><div><b>PUMP DETECTOR</b><small>HARGA RUPIAH · DATA GATE</small></div><span id="pdOn" class="pdon"></span></div>
       <div class="pdk">
@@ -3578,6 +3567,17 @@ button{font-family:var(--font)}
       <div class="note" id="mtNote"></div>
     </div>
 
+    <div class="card" data-tab="trade" style="border-color:#b07aff">
+      <div class="phead"><div><b>BOLLINGER DETECTOR</b><small>4 DETEKTOR · TANGGA BERGESER · MODAL BERSAMA</small></div><span id="bbOn" class="pdon off"></span></div>
+      <div class="note" id="bbInfo"></div>
+      <div id="bbDet"></div>
+      <div class="sh">Posisi tangga (<span id="bbN">0</span>)</div><div id="bbOpen"></div>
+      <div class="sh">Temuan detektor per jangka waktu</div><div id="bbTemu"></div>
+      <div class="sh">Akurasi per detektor</div><div id="bbAkur"></div>
+      <div class="sh">Riwayat</div><div id="bbHist"></div>
+      <div class="btns"><button id="bbTog">jeda detektor</button></div>
+      <div class="note" id="bbNote"></div>
+    </div>
     <div class="card" data-tab="trade">
       <div class="sec"><span>Trade · Entry vs Exit</span><span id="opn"></span></div>
       <a class="pbtn" href="/perintah">🎛️ Perintah AI · Beli / Jual / Atur</a>
@@ -4540,7 +4540,8 @@ function render(s){
 
   // trades
   $('opn').textContent = s.open.length ? s.open.length + ' OPEN' : '';
-  $('nOpen').textContent = s.open.length; $('nOpen').style.display = s.open.length ? 'block' : 'none';
+  const nSemua = s.open.length + ((s.mtf && s.mtf.open) || []).length + ((s.bb && s.bb.open) || []).length; // bot utama + trader 1J/1H/1M + Bollinger
+  $('nOpen').textContent = nSemua; $('nOpen').style.display = nSemua ? 'block' : 'none';
   const card = (p, open) => {
     const now = open ? p.bid : p.exit;
     const g = open ? (p.bid / p.entry - 1) : p.pnl_pct;
