@@ -542,7 +542,8 @@ async function runCycle(env, source = "cron") {
   const byVol = liquid.slice().sort((a, b) => b.vol - a.vol).slice(0, CFG.TOP_N);
   const movers = liquid.filter((t) => t.p24 > 0 && !byVol.includes(t)).sort((a, b) => b.last / b.p24 - a.last / a.p24).slice(0, CFG.TOP_MOVERS);
   const universe = [...byVol, ...movers];
-  const [qOpen, qKas, qMtf] = await db.batch([db.prepare("SELECT * FROM trades WHERE status = 'OPEN'"), db.prepare("SELECT " + SQL_KAS + " AS kas"), db.prepare("SELECT pair, qty, COALESCE(last, entry) AS entry FROM macd_pos WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN + " UNION ALL " + SQL_SAHAM_OPEN)]);
+  const [qOpen, qKas] = await db.batch([db.prepare("SELECT * FROM trades WHERE status = 'OPEN'"), db.prepare("SELECT " + SQL_KAS + " AS kas")]);
+  const qMtf = { results: await posisiLain(db, ["trades"]) };
   const mtfOpen = qMtf.results; // posisi trader 1J/1H/1M + Sistem HOLD // posisi trader 1J/1H/1M: ikut dihitung di ekuitas bersama
   const open = qOpen.results;
   const kasAwal = qKas.results[0].kas;
@@ -1640,7 +1641,7 @@ async function manualBuy(env, b) {
   let cash = await hitungKas(db);
   const open = (await db.prepare("SELECT t.pair, t.qty, t.entry FROM trades t WHERE status = 'OPEN'").all()).results;
   if (open.some((p) => p.pair === pair)) return { ok: false, error: "sudah punya posisi " + sym(pair) };
-  const mtfOpen = (await db.prepare("SELECT pair, qty, COALESCE(last, entry) AS entry FROM macd_pos WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN + " UNION ALL " + SQL_SAHAM_OPEN).all()).results;
+  const mtfOpen = (await posisiLain(db, ["trades"]));
   const equity = cash + open.reduce((s, p) => s + p.qty * ((tk[p.pair] || {}).bid || p.entry), 0) + mtfNilai(mtfOpen, tk);
   const size = Math.min(m3Angka(b.nominal) || equity * CFG.RISK_PCT, cash);
   if (size < CFG.MIN_ORDER) return { ok: false, error: "kas virtual tidak cukup (" + idr(cash) + ")" };
@@ -1751,7 +1752,7 @@ async function holdCycle(env, tickers, notify, semua) {
   const cfg = await getCfg(db);
   // MODAL BERSAMA: kas HOLD = kas bot utama
   let cash = await hitungKas(db);
-  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, COALESCE(last, entry) AS entry FROM macd_pos WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_BB_OPEN + " UNION ALL " + SQL_SAHAM_OPEN).all()).results;
+  const lain = (await posisiLain(db, ["hold_pos"]));
   const lainVal = mtfNilai(lain, harga);
   const cache = holdJ(cfg.hold_cache || "{}", {});
   const universe = Object.values(tickers).filter((t) => !holdStable.test(t.pair) && t.vol > 0).sort((a, b) => b.vol - a.vol).slice(0, HOLD.UNIVERSE);
@@ -1958,7 +1959,7 @@ async function holdBuy(env, b) {
   const h = await holdState(env);
   if (h.open.some((p) => p.pair === pair)) return { ok: false, error: "HOLD sudah memegang " + nama };
   const kas = h.cash; // kas bersama bot utama
-  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, COALESCE(last, entry) AS entry FROM macd_pos WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN + " UNION ALL " + SQL_SAHAM_OPEN).all()).results;
+  const lain = (await posisiLain(db, []));
   const budget = nominal || (kas + mtfNilai(lain, tk)) * HOLD.BUDGET_PCT;
   // kalau tidak ada support di bawah harga, tidak ada tahap 2/3: tetap hanya 30% yang dibeli
   const sekali = !!nominal || S.length < 2;
@@ -2315,12 +2316,12 @@ async function mtfCycle(env, o) {
     const r = t ? await mtfCandles(sym(b.pair), MTF.TF[b.k], now) : null;
     cache[b.k][b.pair] = r ? { ts: now, ex: r.ex, a: mtfAnalisa(r.c, r.live, t.last), b: bbAnalisa(r.c, r.live, t.last) } : { ts: now, err: 1 };
   }));
-  const [qOpen, qKas, qMain, qJeda] = await db.batch([
+  const [qOpen, qKas, qJeda] = await db.batch([
     db.prepare("SELECT * FROM mtf_pos WHERE status = 'OPEN'"),
     db.prepare("SELECT " + SQL_KAS + " AS kas"),
-    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, COALESCE(last, entry) AS entry FROM macd_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN + " UNION ALL " + SQL_SAHAM_OPEN),
     db.prepare("SELECT tf, pair, MAX(closed_at) AS t FROM mtf_pos WHERE status = 'CLOSED' AND closed_at > ? GROUP BY tf, pair").bind(now - 7 * 864e5)
   ]);
+  const qMain = { results: await posisiLain(db, ["mtf_pos"]) };
   let kas = qKas.results[0].kas;
   const jeda = new Map(qJeda.results.map((r) => [r.tf + "|" + r.pair, r.t]));
   const stmts = [], sisa = [];
@@ -2492,12 +2493,12 @@ async function bbCycle(env, o) {
   await db.prepare(BB_TABLE).run();
   const cfg = await getCfg(db);
   const cache = holdJ(cfg.mtf_cache || "{}", {}) || {};
-  const [qOpen, qKas, qLain, qJeda] = await db.batch([
+  const [qOpen, qKas, qJeda] = await db.batch([
     db.prepare("SELECT * FROM bb_pos WHERE status = 'OPEN'"),
     db.prepare("SELECT " + SQL_KAS + " AS kas"),
-    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, COALESCE(last, entry) AS entry FROM macd_pos WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_SAHAM_OPEN),
     db.prepare("SELECT pair, MAX(closed_at) AS t FROM bb_pos WHERE status = 'CLOSED' AND closed_at > ? GROUP BY pair").bind(now - 7 * 864e5)
   ]);
+  const qLain = { results: await posisiLain(db, ["bb_pos"]) };
   let kas = qKas.results[0].kas;
   const jalan = cfg.bb_run !== "0";
   // sinyal (koin + jangka waktu + candle) yang sudah pernah dipakai beli tidak dipakai lagi
@@ -2773,12 +2774,12 @@ async function sahamCycle(env, o) {
     const f = q.pasar === "US" ? kurs : 1;
     cache[q.key] = { ts: now, px: r.px * f, nat: r.px, chg: r.prev > 0 ? r.px / r.prev - 1 : 0, pxTs: r.pxTs, a: mtfAnalisa(r.c, r.live, r.px * f), b: bbAnalisa(r.c, r.live, r.px * f) };
   }));
-  const [qOpen, qKas, qLain, qJeda] = await db.batch([
+  const [qOpen, qKas, qJeda] = await db.batch([
     db.prepare("SELECT * FROM saham_pos WHERE status = 'OPEN'"),
     db.prepare("SELECT " + SQL_KAS + " AS kas"),
-    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, COALESCE(last, entry) AS entry FROM macd_pos WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN),
     db.prepare("SELECT pair, MAX(closed_at) AS t FROM saham_pos WHERE status = 'CLOSED' AND closed_at > ? GROUP BY pair").bind(now - 7 * 864e5)
   ]);
+  const qLain = { results: await posisiLain(db, ["saham_pos"]) };
   let kas = qKas.results[0].kas;
   const lainVal = mtfNilai(qLain.results, o.tickers || {});
   const jeda = new Map(qJeda.results.map((r) => [r.pair, r.t]));
@@ -2933,7 +2934,7 @@ async function sahamBeliManual(env, kodeIn, nominalIn) {
   if (pasar === "US") { try { kurs = await ambilKurs(db); } catch (e) { return { ok: false, error: "kurs dolar belum bisa diambil" }; } }
   const px = r.px * kurs, buka = sahamBuka(pasar, now), fee = SAHAM.FEE[pasar].beli;
   const kas = await hitungKas(db);
-  const lain = (await db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, COALESCE(last, entry) AS entry FROM macd_pos WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN + " UNION ALL " + SQL_SAHAM_OPEN).all()).results;
+  const lain = (await posisiLain(db, []));
   const ekuitas = kas + mtfNilai(lain, {});
   const nominal = m3Angka(nominalIn) || ekuitas * SAHAM.PORSI;
   if (nominal > kas) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
@@ -2986,12 +2987,12 @@ async function macdCycle(env, o) {
   await db.prepare(MACD_TABLE).run();
   const cfg = await getCfg(db);
   const cache = holdJ(cfg.mtf_cache || "{}", {}) || {};
-  const [qOpen, qKas, qLain, qJeda] = await db.batch([
+  const [qOpen, qKas, qJeda] = await db.batch([
     db.prepare("SELECT * FROM macd_pos WHERE status = 'OPEN'"),
     db.prepare("SELECT " + SQL_KAS + " AS kas"),
-    db.prepare("SELECT pair, qty, entry FROM trades WHERE status = 'OPEN' UNION ALL SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN' UNION ALL " + SQL_HOLD_OPEN + " UNION ALL " + SQL_BB_OPEN + " UNION ALL " + SQL_SAHAM_OPEN),
     db.prepare("SELECT pair, MAX(closed_at) AS t FROM macd_pos WHERE status = 'CLOSED' AND closed_at > ? GROUP BY pair").bind(now - 7 * 864e5)
   ]);
+  const qLain = { results: await posisiLain(db, ["macd_pos"]) };
   let kas = qKas.results[0].kas;
   const jalan = cfg.macd_run !== "0";
   const lainVal = mtfNilai(qLain.results, tickers);
@@ -3255,6 +3256,22 @@ async function semuaTransaksiSelesai(env) {
   for (const p of r[5].results) out.push({ robot: "MACD " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
   out.sort((a, b) => (b.closed_at || 0) - (a.closed_at || 0));
   return { closed: out.slice(0, 200) };
+}
+// Posisi terbuka semua robot satu modal, dihitung per tabel (D1 membatasi jumlah UNION dalam satu query).
+// kecuali = daftar tabel yang tidak ikut dihitung (biasanya tabel robot itu sendiri).
+async function posisiLain(db, kecuali = []) {
+  const Q = {
+    trades: "SELECT pair, qty, entry FROM trades WHERE status = 'OPEN'",
+    mtf_pos: "SELECT pair, qty, entry FROM mtf_pos WHERE status = 'OPEN'",
+    macd_pos: "SELECT pair, qty, COALESCE(last, entry) AS entry FROM macd_pos WHERE status = 'OPEN'",
+    hold_pos: SQL_HOLD_OPEN,
+    bb_pos: SQL_BB_OPEN,
+    saham_pos: SQL_SAHAM_OPEN
+  };
+  if (typeof SQL_AIS_OPEN !== "undefined") Q.ais_pos = SQL_AIS_OPEN;
+  const k = Object.keys(Q).filter((t) => !kecuali.includes(t));
+  const r = await db.batch(k.map((t) => db.prepare(Q[t])));
+  return r.flatMap((x) => x.results || []);
 }
 async function getState(env) {
   const db = env.DB;
