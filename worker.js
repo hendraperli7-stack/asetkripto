@@ -42,6 +42,10 @@ var CFG = {
   MAX_CHG24: 0.1,
   // v5: tolak koin yang sudah naik > 10% dalam 24 jam (sebelumnya 20%)
   MAX_CHG1H: 0.03,
+  // v6 FILTER AKURASI (dari 294 sinyal selesai): beli hanya bila volume 2-3x dan naik 1-2% dlm 15 menit.
+  // Hasil data: lolos filter menang 58,7% (n=92) vs semua sinyal 44,9%; volume 3-5x hanya 36%, naik >2%/15m hanya 41-45%.
+  AKURASI_MAX_MULT: 3,
+  AKURASI_MAX_CHG15: 0.02,
   // v5: tolak koin yang sudah naik > 3% dalam 1 jam (anti kejar pucuk)
   BTC_WAJIB_NAIK: true,
   // v5 (aturan HOLD): bot utama hanya beli saat BTC harian di atas SMA20
@@ -886,7 +890,7 @@ async function runCycle(env, source = "cron") {
   const lolos = [];
   for (const c of flagged) {
     // usulan uang asli (Mode 3) tetap memakai aturan ketat: tidak ada usulan selama BTC harian turun
-    if (c.spread <= CFG.MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 && (c.ask - c.last) / c.last <= CFG.SLIP_CAP && !marketBad && btcDayOk !== false && c.score >= CFG.MIN_SCORE && !(learn[c.lbl] && learn[c.lbl].blocked) && !(dewanOf[c.pair] && !dewanOf[c.pair].ok)) {
+    if (c.spread <= CFG.MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 && c.mult <= CFG.AKURASI_MAX_MULT && c.chg15 <= CFG.AKURASI_MAX_CHG15 && (c.ask - c.last) / c.last <= CFG.SLIP_CAP && !marketBad && btcDayOk !== false && c.score >= CFG.MIN_SCORE && !(learn[c.lbl] && learn[c.lbl].blocked) && !(dewanOf[c.pair] && !dewanOf[c.pair].ok)) {
       lolos.push({ pair: c.pair, ask: c.ask, bid: c.bid, last: c.last, alasan: "skor " + c.score + " (" + c.lbl + ") \xB7 vol " + c.mult.toFixed(1) + "\xD7 \xB7 " + pct(c.chg15) + " dlm 15m \xB7 " + pct(c.chg1h) + " dlm 1j \xB7 spread " + pct(c.spread) });
     }
     if (stillOpen.some((p) => p.pair === c.pair)) continue;
@@ -904,6 +908,8 @@ async function runCycle(env, source = "cron") {
     if (c.spread > CFG.MAX_SPREAD) fails.push(`spread ${pct(c.spread)} terlalu lebar`);
     if (c.chg24 > CFG.MAX_CHG24) fails.push(`sudah ${pct(c.chg24)} dlm 24j (kejar pucuk)`);
     if (c.chg1h != null && c.chg1h > CFG.MAX_CHG1H) fails.push(`sudah ${pct(c.chg1h)} dlm 1j (kejar pucuk)`);
+    if (c.mult > CFG.AKURASI_MAX_MULT) fails.push(`filter akurasi: volume ${c.mult.toFixed(1)}\xD7 > ${CFG.AKURASI_MAX_MULT}\xD7 (data: hanya menang 36%)`);
+    if (c.chg15 > CFG.AKURASI_MAX_CHG15) fails.push(`filter akurasi: naik ${pct(c.chg15)} dlm 15m > ${pct(CFG.AKURASI_MAX_CHG15, 0)} (data: menang 41-45%)`);
     if (stillOpen.some((p) => p.pair === c.pair)) fails.push("sudah punya posisi");
     if (cool.has(c.pair)) fails.push("cooldown 60m setelah exit");
     if (stillOpen.length >= CFG.MAX_OPEN) fails.push(`maks ${CFG.MAX_OPEN} posisi terbuka`);
@@ -3212,6 +3218,8 @@ __name(evaluatorRun, "evaluatorRun");
 async function signalStats(db) {
   const agg = "COUNT(*) AS n, SUM(CASE WHEN status = 'WIN' THEN 1 ELSE 0 END) AS w, SUM(CASE WHEN status = 'LOSS' THEN 1 ELSE 0 END) AS l, SUM(CASE WHEN status = 'TIMEOUT' THEN 1 ELSE 0 END) AS t, AVG(ret) AS avg_ret, AVG(CASE WHEN status = 'WIN' THEN ret END) AS avg_win, AVG(CASE WHEN status != 'WIN' THEN ret END) AS avg_loss";
   const done = `status != 'PENDING' AND COALESCE(ver, 1) >= ${CFG.SIG_VER}`;
+  const akurSql = `CASE WHEN mult <= ${CFG.AKURASI_MAX_MULT} AND chg15 >= ${CFG.MIN_CHG15} AND chg15 <= ${CFG.AKURASI_MAX_CHG15} AND spread <= ${CFG.MAX_SPREAD} THEN 1 ELSE 0 END`;
+  const fak = (await db.prepare(`SELECT ${akurSql} AS ok, ${agg} FROM signals WHERE status != 'PENDING' GROUP BY ok`).all()).results;
   const [all, rug, grp, pend, recent, lbl] = await Promise.all([
     db.prepare(`SELECT ${agg} FROM signals WHERE ${done}`).first(),
     db.prepare(`SELECT rug, ${agg} FROM signals WHERE ${done} GROUP BY rug`).all(),
@@ -3220,7 +3228,7 @@ async function signalStats(db) {
     db.prepare(`SELECT pair, ts, entry, mult, grp, rug, taken, status, max_gain, max_dd, ret, resolved_at, score, lbl FROM signals WHERE ${done} ORDER BY resolved_at DESC LIMIT 15`).all(),
     db.prepare(`SELECT lbl, ${agg} FROM signals WHERE ${done} AND lbl IS NOT NULL GROUP BY lbl`).all()
   ]);
-  return { all, rug: rug.results, grp: grp.results, pending: pend.results, recent: recent.results, lbl: lbl.results };
+  return { all, rug: rug.results, grp: grp.results, pending: pend.results, recent: recent.results, lbl: lbl.results, fak };
 }
 __name(signalStats, "signalStats");
 // ===== Semua transaksi selesai dari semua robot satu modal (untuk daftar "Semua Transaksi") =====
@@ -4191,6 +4199,7 @@ button{font-family:var(--font)}
       <div class="sh">Per skor sinyal (KUAT ≥70 · SEDANG 50–69 · LEMAH &lt;50)</div><div id="sgLbl"></div>
       <div class="sh">Per kekuatan lonjakan volume</div><div id="sgGrp"></div>
       <div class="sh">Lolos vs gagal Rug Check</div><div id="sgRug"></div>
+      <div class="sh">Filter Akurasi v6 (volume 2–3× · naik 1–2% dlm 15m · semua data)</div><div id="sgFak"></div>
       <div class="sh">Sedang dipantau (<span id="sgPn">0</span>)</div><div id="sgPend"></div>
       <div class="sh">Hasil terakhir</div><div id="sgRec"></div>
       <div class="btns"><button id="accBtn">filter akurasi: –</button></div>
@@ -5320,6 +5329,8 @@ function renderSig(s){
   $('sgLbl').innerHTML = lb.length ? head + lb.map((r) => row('skor ' + r.lbl, r)).join('') : '<div class="empty">Belum ada sinyal berskor yang selesai.</div>';
   const rug = g.rug || [];
   $('sgRug').innerHTML = rug.length ? head + rug.map((r) => row(r.rug ? 'lolos rug check' : 'diblokir rug check', r)).join('') : '<div class="empty">Belum ada data.</div>';
+  const fak = g.fak || [];
+  $('sgFak').innerHTML = fak.length ? head + fak.slice().sort((a, b) => b.ok - a.ok).map((r) => row(r.ok ? 'lolos filter akurasi' : 'tidak lolos (diblokir)', r)).join('') : '<div class="empty">Belum ada data.</div>';
   const pend = g.pending || [];
   $('sgPn').textContent = pend.length;
   $('sgPend').innerHTML = pend.length ? pend.map((p) =>
