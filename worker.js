@@ -625,6 +625,7 @@ async function runCycle(env, source = "cron") {
   const regimeNote = regime === "TURUN" ? "BTC harian di bawah SMA20 \xB7 hanya beli koin berpeluang naik 2%+ \xB7 ukuran 50%" : regime === "NAIK" ? "BTC harian tren naik \xB7 ukuran normal" : regime === "DATAR" ? "BTC di atas SMA20 tapi belum tren naik \xB7 ukuran 60%" : "data candle BTC belum ada \xB7 ukuran 80%";
   const marketBad = btc1h != null && btc1h <= CFG.BTC_DROP_1H || btc15 != null && btc15 <= CFG.BTC_DROP_15M;
   HOLD_CAD = +cfg.hold_cadangan || 0;
+  BTC_1J_STOP = btc1h != null && btc1h <= -0.005;
   {
     const btc24 = naik24(tickers.btc_idr), al = [];
     if (btcDayOk === false) al.push("BTC harian di bawah SMA20");
@@ -2303,6 +2304,7 @@ async function ppbReset(db) {
 //   2. Batas rugi per transaksi: ukuran posisi dibatasi supaya bila kena SL, rugi maks 0,5% ekuitas
 // mode hati-hati BTC: dihitung tiap siklus; semua robot beli setengah ukuran saat BTC melemah
 var BTC_HATI = { on: false, alasan: "" };
+var BTC_1J_STOP = false; // robot 1 Jam berhenti beli saat BTC turun >= 0,5% dalam 1 jam
 function hatiX() { return BTC_HATI.on ? 0.5 : 1; }
 var RISIKO = { MAX_RUGI: 0.005, MAX_NAIK24: 0.15, KEJAR_PORSI: 1 / 3, KEJAR_SL: 0.03 };
 function naik24(t) { return t && t.p24 > 0 ? t.last / t.p24 - 1 : 0; }
@@ -2503,7 +2505,7 @@ async function mtfCycle(env, o) {
   // BTC per jangka waktu
   const btcA = (k) => { const x = cache[k].btc_idr; return x && x.a ? x.a : null; };
   const btcOk = {
-    "1J": !o.marketBad,
+    "1J": !o.marketBad && !BTC_1J_STOP,
     "1H": !o.marketBad && o.btcDayOk !== false,
     "1M": !o.marketBad && o.btcDayOk !== false && !!(btcA("1M") && btcA("1M").tren)
   };
@@ -2736,7 +2738,7 @@ async function bbCycle(env, o) {
   }
   const masih = open.filter((p) => !p.tutup);
   // ---- DETEKSI & BELI TAHAP 1 ----
-  const btcOk = { "1J": !o.marketBad, "1H": !o.marketBad && o.btcDayOk !== false, "1M": !o.marketBad && o.btcDayOk !== false };
+  const btcOk = { "1J": !o.marketBad && !BTC_1J_STOP, "1H": !o.marketBad && o.btcDayOk !== false, "1M": !o.marketBad && o.btcDayOk !== false };
   const view = { ts: now, jalan: jalan, dayHit: !!o.dayHit, btcOk, temuan: {}, hitung: {}, bids: {} };
   for (const k of Object.keys(BB.TF)) {
     const tf = BB.TF[k], per = MTF.TF[k].per;
@@ -3219,7 +3221,7 @@ async function macdCycle(env, o) {
   }
   const ekuitas = () => kas + lainVal + sisa.reduce((t2, p) => t2 + p.qty * (MACD.TF[p.tf] && MACD.TF[p.tf].saham ? (p.last || p.entry) : ((tickers[p.pair] || {}).bid || p.entry)), 0);
   // ---- BELI ----
-  const btcOk = { "1J": !o.marketBad, "1H": !o.marketBad && o.btcDayOk !== false, "1M": !o.marketBad && o.btcDayOk !== false };
+  const btcOk = { "1J": !o.marketBad && !BTC_1J_STOP, "1H": !o.marketBad && o.btcDayOk !== false, "1M": !o.marketBad && o.btcDayOk !== false };
   const view = { ts: now, jalan, btcOk, dayHit: !!o.dayHit, daftar: {}, hitung: {}, bids: {} };
   for (const k of ["1J", "1H", "1M"]) {
     const tf = MACD.TF[k], semua = [];
@@ -5924,7 +5926,7 @@ function renderMtf(m){
     return '<div class="pdc" style="--b:' + (ok ? 'var(--green)' : 'var(--gold)') + '"><div class="r"><b>' + t.nama + '</b><span class="bd">TP +' + Math.round(t.tp * 100) + '% · SL -' + (t.sl * 100).toFixed(1).replace('.0', '').replace('.', ',') + '%</span></div>' +
       '<div class="r"><span>' + (st && st.n ? st.menang + ' menang dari ' + st.n + ' (' + Math.round(st.menang / st.n * 100) + '%)' : 'belum ada trade selesai') + ' · dipegang ' + buka + '/' + t.maxOpen + '</span>' +
       (st && st.n ? '<b class="' + warna(st.pnl) + '">' + sidr(st.pnl) + '</b>' : '<b>–</b>') + '</div>' +
-      '<div class="r"><span>' + (ok ? 'BTC aman untuk ' + t.nama.toLowerCase() : k === '1J' ? 'BTC turun tajam, beli ditahan' : k === '1H' ? 'BTC harian di bawah SMA20, beli ditahan' : 'BTC mingguan belum tren naik, beli ditahan') + ' · porsi ' + Math.round(t.porsi * 100) + '% ekuitas</span></div></div>';
+      '<div class="r"><span>' + (ok ? 'BTC aman untuk ' + t.nama.toLowerCase() : k === '1J' ? 'BTC turun ≥0,5%/1 jam, beli 1 Jam ditahan' : k === '1H' ? 'BTC harian di bawah SMA20, beli ditahan' : 'BTC mingguan belum tren naik, beli ditahan') + ' · porsi ' + Math.round(t.porsi * 100) + '% ekuitas</span></div></div>';
   }).join('');
   $('mtN').textContent = m.open.length;
   $('mtOpen').innerHTML = m.open.map((p) => {
@@ -6106,7 +6108,7 @@ function render(s){
 
   // KPI (data asli)
   const sa = (s.sig && s.sig.all) || {};
-  { const bh = s.btc_hati, el = $('btcHati'); if (bh && bh.on) { el.innerHTML = '⚠️ <b style="color:#ff8aa5">BTC TURUN · MODE HATI-HATI</b><br>' + esc(bh.alasan) + '<br><span style="color:var(--mute)">Semua robot beli setengah ukuran · AI Score hanya BUY KUAT · beli manual sebaiknya nominal kecil</span>'; el.style.display = ''; } else el.style.display = 'none'; }
+  { const bh = s.btc_hati, el = $('btcHati'); if (bh && bh.on) { el.innerHTML = '⚠️ <b style="color:#ff8aa5">BTC TURUN · MODE HATI-HATI</b><br>' + esc(bh.alasan) + '<br><span style="color:var(--mute)">Semua robot beli setengah ukuran · robot 1 Jam berhenti beli bila BTC turun ≥0,5%/1 jam · AI Score hanya BUY KUAT · beli manual sebaiknya nominal kecil</span>'; el.style.display = ''; } else el.style.display = 'none'; }
   $('kAcc').textContent = sa.n ? (sa.w / sa.n * 100).toFixed(1) + '%' : '–';
   $('kAccN').textContent = sa.n ? 'dari ' + sa.n + ' sinyal' + (sa.n < s.cfg.SIG_MIN_N ? ' (belum cukup)' : '') : 'mengumpulkan data…';
   renderSig(s);
