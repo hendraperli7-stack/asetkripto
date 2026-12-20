@@ -862,6 +862,8 @@ async function runCycle(env, source = "cron") {
     for (const k of Object.keys(alertMap)) if (now - alertMap[k] > 864e5) delete alertMap[k];
     stmts.push(cfgStmt(db, "buy_alert", JSON.stringify(alertMap)));
   }
+  // AI SELLER DETECTOR: jaga posisi semua robot sebelum robot-robot dijalankan di siklus ini
+  try { await sellerCycle(env, { now, tickers, byEx, radar: { ...(radar || {}), ...(radar2 || {}) }, notif }); } catch (e) { try { await cfgStmt(db, "seller_error", e.message).run(); } catch (e2) {} }
   const cool = new Set((await db.prepare("SELECT DISTINCT pair FROM trades WHERE closed_at > ?").bind(now - CFG.COOLDOWN_MS).all()).results.map((r) => r.pair));
   const muted = new Set((await db.prepare("SELECT DISTINCT pair FROM log WHERE id > (SELECT COALESCE(MAX(id), 0) FROM log) - 1500 AND action = 'BLOCK' AND ts > ? AND reason NOT LIKE 'maks % posisi terbuka'").bind(now - CFG.BLOCK_MUTE_MS).all()).results.map((r) => r.pair));
   const pending = (await db.prepare("SELECT * FROM signals WHERE status = 'PENDING'").all()).results;
@@ -3536,6 +3538,65 @@ async function pausState(db, cfg) {
   const open = o.results.map((p) => ({ ...p, bid: view && view.bids && view.bids[p.pair] || p.entry }));
   return { running: cfg.paus_run !== "0", open, closed: c.results, stats: s.results[0] || {}, view, posValue: open.reduce((a, p) => a + p.qty * p.bid, 0), cfg: PAUS, error: cfg.paus_error || "" };
 }
+// ===================== AI SELLER DETECTOR (menjaga posisi semua robot kripto) =====================
+// Memindai transaksi 15 menit terakhir (Buy Radar) untuk setiap koin yang sedang dipegang robot mana pun.
+//   BAHAYA  : beli agresif <= 35% DAN penjual besar mendominasi (transaksi >= $2rb jual > beli dan minimal 2, atau paus >= $10rb jual bersih)
+//             -> SL dinaikkan tepat di atas harga sekarang, robot pemilik langsung menjual di siklus ini
+//   WASPADA : beli agresif <= 45% DAN transaksi besar jual > beli
+//             -> SL dikencangkan ke 1% di bawah harga sekarang (tidak pernah diturunkan)
+// Bot utama sudah punya Dewan AI jual sendiri, saham tidak dipindai (data transaksi tidak tersedia).
+var SELLER = { BAHAYA: 0.35, WASPADA: 0.45, MIN_TRADES: 20, SCAN_PER_CYCLE: 6, RESCAN_MS: 10 * 6e4, KETAT: 0.01 };
+var SELLER_TABEL = { mtf_pos: "TRADER", bb_pos: "BOLLINGER", hold_pos: "HOLD", macd_pos: "MACD", ais_pos: "AI SCORE", paus_pos: "ROBOT PAUS" };
+async function sellerCycle(env, o) {
+  const db = env.DB, now = o.now, tickers = o.tickers || {};
+  const cfg = await getCfg(db);
+  const tabel = Object.keys(SELLER_TABEL);
+  const r = await db.batch(tabel.map((t) => db.prepare("SELECT id, pair, sl" + (t === "macd_pos" ? ", tf" : "") + " FROM " + t + " WHERE status = 'OPEN'")));
+  const pos = [];
+  r.forEach((q, i) => { for (const p of q.results) if (!(tabel[i] === "macd_pos" && (p.tf === "US" || p.tf === "ID"))) pos.push({ ...p, tabel: tabel[i] }); });
+  const pairs = [...new Set(pos.map((p) => p.pair))].filter((p) => tickers[p]);
+  const last = holdJ(cfg.seller_ts || "{}", {}) || {};
+  const hasil = {};
+  for (const p of pairs) if (o.radar && o.radar[p] && o.radar[p].ratio != null) { hasil[p] = o.radar[p]; last[p] = now; }
+  const perlu = pairs.filter((p) => !hasil[p] && !(last[p] && now - last[p] < SELLER.RESCAN_MS)).sort((a, b) => (last[a] || 0) - (last[b] || 0)).slice(0, SELLER.SCAN_PER_CYCLE);
+  if (perlu.length) {
+    let extra = {};
+    try { extra = await buyRadarScan(perlu.map((p) => ({ pair: p, mult: null, chg15: null })), o.byEx, now); } catch (e) {}
+    for (const p of perlu) { last[p] = now; if (extra[p]) hasil[p] = extra[p]; }
+  }
+  const lama = holdJ(cfg.seller_view || "null", null), lamaMap = {};
+  for (const x of (lama && lama.daftar) || []) lamaMap[x.pair] = x;
+  const stmts = [], daftar = [];
+  for (const pair of pairs) {
+    const x = hasil[pair], t = tickers[pair], bid = t.bid;
+    const robot = [...new Set(pos.filter((p) => p.pair === pair).map((p) => SELLER_TABEL[p.tabel]))].join(", ");
+    if (!x) { daftar.push({ ...(lamaMap[pair] || {}), pair, robot, status: lamaMap[pair] ? lamaMap[pair].status : "MENUNGGU", ts: lamaMap[pair] ? lamaMap[pair].ts : null }); continue; }
+    const ratio = x.ratio, n = x.n || 0, bB = x.bigB || 0, bS = x.bigS || 0, paus = (x.wS || 0) - (x.wB || 0);
+    let status = "AMAN", why = "";
+    if (n < SELLER.MIN_TRADES || ratio == null) { status = "SEPI"; why = "transaksi sedikit"; }
+    else if (ratio <= SELLER.BAHAYA && ((bS >= 2 && bS > bB) || paus >= 1e4)) { status = "BAHAYA"; why = Math.round(ratio * 100) + "% beli \xB7 penjual besar " + bS + " vs pembeli " + bB + (paus >= 1e4 ? " \xB7 paus jual bersih $" + Math.round(paus).toLocaleString("id-ID") : ""); }
+    else if (ratio <= SELLER.WASPADA && bS > bB) { status = "WASPADA"; why = Math.round(ratio * 100) + "% beli \xB7 penjual besar " + bS + " vs pembeli " + bB; }
+    else why = Math.round(ratio * 100) + "% beli \xB7 besar beli " + bB + " vs jual " + bS;
+    let aksi = "";
+    if (status === "BAHAYA" || status === "WASPADA") {
+      const slBaru = status === "BAHAYA" ? bid * 1.0005 : bid * (1 - SELLER.KETAT);
+      for (const p of pos.filter((q) => q.pair === pair)) {
+        if (slBaru > (p.sl || 0)) {
+          stmts.push(db.prepare("UPDATE " + p.tabel + " SET sl = ? WHERE id = ? AND status = 'OPEN'").bind(slBaru, p.id));
+          aksi = status === "BAHAYA" ? "dijual sekarang" : "SL dikencangkan ke " + price(slBaru);
+        }
+      }
+      if (aksi && !(lamaMap[pair] && lamaMap[pair].status === status && lamaMap[pair].ts && now - lamaMap[pair].ts < 30 * 6e4)) {
+        stmts.push(db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'SELLER DETECTOR', ?, ?, ?)").bind(now, status === "BAHAYA" ? "JUAL" : "WASPADA", pair, why + " \xB7 " + robot + ": " + aksi));
+        o.notif.push({ action: status === "BAHAYA" ? "EXIT" : "WHALE", pair, reason: "[SELLER DETECTOR] " + (status === "BAHAYA" ? "PENJUAL MENDOMINASI" : "WASPADA PENJUAL") + " \xB7 " + why + " \xB7 " + robot + ": " + aksi });
+      }
+    }
+    daftar.push({ pair, robot, status, why, aksi, ratio, n, bB, bS, ts: now });
+  }
+  for (const k of Object.keys(last)) if (now - last[k] > 864e5) delete last[k];
+  stmts.push(cfgStmt(db, "seller_ts", JSON.stringify(last)), cfgStmt(db, "seller_view", JSON.stringify({ ts: now, daftar })));
+  await db.batch(stmts);
+}
 
 // ===================== AGEN EVALUATOR: rapor harian ke Telegram (sekitar pukul 21.00 WIB) =====================
 async function evaluatorRun(env, db, now, cfg, force = false) {
@@ -3734,6 +3795,7 @@ async function getState(env) {
     macd,
     ais,
     paus,
+    seller: holdJ(cfg.seller_view || "null", null),
     src_note: cfg.src_note || "",
     eval_brief: cfg.eval_brief || "",
     acc_min: +cfg.acc_min || 0,
@@ -4641,7 +4703,7 @@ button{font-family:var(--font)}
       <div class="sbig" style="margin-top:12px"><div><b id="trEq" style="font-size:20px;line-height:31px">–</b><small>ekuitas bersama · <span id="trPnl"></span></small></div><div><b id="trPos">–</b><small id="trPosN">posisi dipegang semua robot</small></div></div>
       <div class="sh">🤖 Tim robot trader (ketuk robot untuk lihat kerjanya)</div>
       <div id="trBots"></div>
-      <div class="trseg" id="trSeg"><button data-s="all">Semua</button><button data-s="main">Bot Utama</button><button data-s="mtf">1J·1H·1M</button><button data-s="bb">Bollinger</button><button data-s="saham">Saham</button><button data-s="macd">MACD</button><button data-s="ais">AI Score</button><button data-s="paus">Paus</button></div>
+      <div class="trseg" id="trSeg"><button data-s="all">Semua</button><button data-s="main">Bot Utama</button><button data-s="mtf">1J·1H·1M</button><button data-s="bb">Bollinger</button><button data-s="saham">Saham</button><button data-s="macd">MACD</button><button data-s="ais">AI Score</button><button data-s="paus">Paus</button><button data-s="seller">Seller 🛡️</button></div>
     </div>
 
     <div class="card" data-tab="trade" data-sub="mtf" style="border-color:var(--cyan)">
@@ -4666,6 +4728,13 @@ button{font-family:var(--font)}
       <details class="kdaftar"><summary>⚙️ Aturan robot</summary><div class="note" id="bbNote"></div></details>
       <div class="btns"><button id="bbTog">jeda detektor</button></div>
     </div>
+    <div class="card" data-tab="trade" data-sub="seller" style="border-color:#ff4d5e">
+      <div class="phead"><div><b>🛡️ AI SELLER DETECTOR</b><small>MENJAGA POSISI SEMUA ROBOT · BEKERJA SECARA OTOMATIS</small></div><span id="slOn" class="pdon off"></span></div>
+      <div class="note" id="slInfo"></div>
+      <div id="slList"></div>
+      <details class="kdaftar"><summary>⚙️ Aturan</summary><div class="note">Setiap koin yang dipegang robot (Trader 1J/1H/1M, Bollinger, HOLD, MACD, AI Score, Paus) dipindai transaksinya 15 menit terakhir, bergiliran tiap ±10 menit. BAHAYA: beli agresif ≤35% dan penjual besar mendominasi (transaksi ≥$2.000 jual lebih banyak, minimal 2, atau paus ≥$10.000 jual bersih) → robot pemilik langsung menjual. WASPADA: beli agresif ≤45% dan transaksi besar jual lebih banyak → SL dikencangkan ke 1% di bawah harga (tidak pernah diturunkan). AMAN: tidak ada tindakan. Bot utama memakai Dewan AI jual sendiri; saham tidak dipindai.</div></details>
+    </div>
+
     <div class="card" data-tab="trade" data-sub="paus" style="border-color:#3d9bff">
       <div class="phead"><div><b>ROBOT PAUS 🐋</b><small>~100% BELI AGRESIF + PAUS BELI · BEKERJA SECARA OTOMATIS</small></div><span id="paOn" class="pdon off"></span></div>
       <div class="note" id="paInfo"></div>
@@ -5537,6 +5606,19 @@ function txRender(){
   }).join('') : '<div class="empty">' + (TX_SELESAI == null && TX_F !== 'open' ? 'Memuat…' : 'Belum ada transaksi.') + '</div>';
 }
 
+function renderSeller(v){
+  const on = $('slOn');
+  const telat = !v || Date.now() - v.ts > 16 * 6e4;
+  on.className = 'pdon' + (telat ? ' off' : ''); on.textContent = !v ? 'MENUNGGU' : telat ? 'DATA ' + tm(v.ts) : 'ONLINE · ' + tm(v.ts);
+  const D = (v && v.daftar) || [], W = {BAHAYA: 'var(--red)', WASPADA: 'var(--gold)', AMAN: 'var(--green)', SEPI: '#3b4a8a', MENUNGGU: '#3b4a8a'};
+  const nB = D.filter((x) => x.status === 'BAHAYA').length, nW = D.filter((x) => x.status === 'WASPADA').length;
+  $('slInfo').textContent = !D.length ? 'Belum ada posisi robot kripto yang perlu dijaga.' : D.length + ' koin dijaga · ' + (nB ? nB + ' BAHAYA · ' : '') + (nW ? nW + ' WASPADA · ' : '') + D.filter((x) => x.status === 'AMAN').length + ' aman';
+  $('slList').innerHTML = D.map((x) => '<div class="pdc" style="--b:' + (W[x.status] || '#3b4a8a') + '"><div class="r"><b>$' + esc(sym(x.pair)) + '</b><span class="bd">' + esc(x.status) + '</span></div>' +
+    '<div class="r"><span>' + esc(x.robot || '') + (x.why ? ' · ' + esc(x.why) : '') + '</span></div>' +
+    (x.aksi ? '<div class="r"><span class="' + (x.status === 'BAHAYA' ? 'down' : '') + '">tindakan: ' + esc(x.aksi) + '</span></div>' : '') +
+    (x.ts ? '<div class="r"><span>dicek ' + tm(x.ts) + '</span></div>' : '') + '</div>').join('');
+}
+
 function renderPaus(m){
   const on = $('paOn');
   if (!m || !m.open) { on.className = 'pdon off'; on.textContent = 'MENUNGGU'; $('paNote').textContent = m && m.error ? 'Error: ' + m.error : ''; return; }
@@ -5952,6 +6034,7 @@ function render(s){
   renderMacd(s.macd);
   renderAis(s.ais);
   renderPaus(s.paus);
+  try { renderSeller(s.seller); } catch (e) { console.error(e); }
   try { renderWatchSaham(s); } catch (e) { console.error(e); }
   try { renderTrans(s); } catch (e) { console.error(e); }
   $('flow').innerHTML = (c.top || []).map((t) =>
