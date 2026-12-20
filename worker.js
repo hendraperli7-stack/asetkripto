@@ -2333,11 +2333,14 @@ function polaGerbang(k) {
 }
 // KONFIRMASI 7 INDIKATOR (candle 1 jam): syarat tambahan sebelum robot mana pun membeli.
 // Volume wajib, lalu minimal 5 dari 7 terpenuhi.
-var K7 = {}, K7_RADAR = {}, K7_MIN = 5;
+var K7 = {}, K7_RADAR = {}, K7_MIN = 5, K7_MAX_ATR = 0.05;
 function konfirmasi7(pair) {
   const x = K7[pair];
   if (!x || x.err || !x.a || !x.b) return { ok: false, note: "7 indikator: data candle 1 jam belum ada" };
   const a = x.a, b = x.b, m = a.macd || {}, r = K7_RADAR[pair];
+  // filter volatilitas ekstrem: rata-rata rentang candle 1 jam (ATR14) > 5% harga = terlalu liar, SL mudah tersapu
+  const atrPct = a.atr > 0 && a.close > 0 ? a.atr / a.close : 0;
+  if (atrPct > K7_MAX_ATR) return { ok: false, note: "volatilitas ekstrem: ATR 1 jam " + (atrPct * 100).toFixed(1) + "% > " + K7_MAX_ATR * 100 + "%" };
   const cek = [
     ["RSI", a.rsi >= 50 && a.rsi <= 65 && a.rsi > (a.rsiP ?? a.rsi)],
     ["MACD", m.m > m.s && m.h > 0],
