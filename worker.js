@@ -882,26 +882,7 @@ async function runCycle(env, source = "cron") {
   K7_RADAR = { ...(radar || {}), ...(radar2 || {}) };
   // ---------- RINGKASAN AI HARI INI (kartu Beranda) ----------
   try {
-    let glob = holdJ(cfg.global_mkt || "null", null);
-    if (!glob || now - glob.ts > 30 * 6e4) {
-      try {
-        const gj = await (await fetch("https://api.coingecko.com/api/v3/global", { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } })).json();
-        const d = gj && gj.data;
-        if (d && d.total_market_cap && d.total_market_cap.usd) {
-          glob = { ts: now, mcap: d.total_market_cap.usd, dom: (d.market_cap_percentage || {}).btc, chg: d.market_cap_change_percentage_24h_usd };
-          await cfgStmt(db, "global_mkt", JSON.stringify(glob)).run();
-        }
-      } catch (e) {}
-      if (!glob || now - glob.ts > 30 * 6e4) { // cadangan bila CoinGecko menolak
-        try {
-          const pj = await (await fetch("https://api.coinpaprika.com/v1/global", { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } })).json();
-          if (pj && pj.market_cap_usd) {
-            glob = { ts: now, mcap: pj.market_cap_usd, dom: pj.bitcoin_dominance_percentage, chg: pj.market_cap_change_24h };
-            await cfgStmt(db, "global_mkt", JSON.stringify(glob)).run();
-          }
-        } catch (e) {}
-      }
-    }
+    const glob = null; // data pasar global diambil langsung oleh browser (hemat kuota permintaan worker)
     const likuid = Object.values(tickers).filter((t) => t.vol > 0 && t.p24 > 0 && t.last > 0 && !holdStable.test(t.pair)).sort((a, b) => b.vol - a.vol);
     const top = likuid.slice(0, 80), ringkas = (t) => t ? { pair: t.pair, chg: naik24(t), vol: t.vol, rank: likuid.indexOf(t) + 1 } : null;
     const mover = top.slice().sort((a, b) => naik24(b) - naik24(a))[0];
@@ -5462,10 +5443,16 @@ const ICONS = {
   EVALUATOR:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16l2 2 4-4"/>'
 };
 
+var GLOB = null, GLOB_TS = 0;
 function renderBrief(b){
   const el = $('brief'); if (!el) return;
   if (!b || !b.ts) { el.style.display = 'none'; return; }
-  const g = b.glob || {}, f = b.fng || {};
+  if (!GLOB_TS || Date.now() - GLOB_TS > 10 * 6e4) {
+    GLOB_TS = Date.now();
+    fetch('https://api.coingecko.com/api/v3/global').then((r) => r.json()).then((j) => { const d = j && j.data; if (d && d.total_market_cap) { GLOB = { mcap: d.total_market_cap.usd, dom: (d.market_cap_percentage || {}).btc, chg: d.market_cap_change_percentage_24h_usd }; renderBrief(b); } })
+      .catch(() => fetch('https://api.coinpaprika.com/v1/global').then((r) => r.json()).then((p) => { if (p && p.market_cap_usd) { GLOB = { mcap: p.market_cap_usd, dom: p.bitcoin_dominance_percentage, chg: p.market_cap_change_24h }; renderBrief(b); } }).catch(() => {}));
+  }
+  const g = GLOB || b.glob || {}, f = b.fng || {};
   const usd = (x) => x >= 1e12 ? '$' + (x / 1e12).toFixed(2).replace('.', ',') + ' T' : x >= 1e9 ? '$' + (x / 1e9).toFixed(1).replace('.', ',') + ' M' : '$' + Math.round(x).toLocaleString('id-ID');
   const rpS = (x) => x >= 1e12 ? 'Rp' + (x / 1e12).toFixed(1).replace('.', ',') + ' T' : x >= 1e9 ? 'Rp' + (x / 1e9).toFixed(1).replace('.', ',') + ' M' : 'Rp' + (x / 1e6).toFixed(0) + ' jt';
   const fv = f.v, fNama = fv == null ? '–' : fv < 25 ? 'Takut Ekstrem' : fv < 45 ? 'Takut' : fv < 55 ? 'Netral' : fv < 75 ? 'Serakah' : 'Serakah Ekstrem';
