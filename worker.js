@@ -1771,7 +1771,8 @@ async function holdCycle(env, tickers, notify, semua) {
   const todo = [...new Set([...stale.filter((p) => p === "btc_idr" || open.some((o) => o.pair === p)), ...stale])].slice(0, HOLD.PER_CYCLE);
   await Promise.all(todo.map(async (pair) => {
     const k = await holdCandles(pair.replace("_idr", "").toUpperCase());
-    if (!k) { cache[pair] = { ts: now, err: 1 }; return; }
+    // gagal ambil candle (mis. dibatasi bursa): pakai data lama yang masih bagus, coba lagi 10 menit lagi
+    if (!k) { const lama = cache[pair]; cache[pair] = lama && !lama.err ? { ...lama, ts: now - HOLD.REFRESH_MS + 10 * 6e4 } : { ts: now - HOLD.REFRESH_MS + 10 * 6e4, err: 1 }; return; }
     const an = holdAnalyze(k.c);
     const t = tickers[pair];
     // faktor USDT -> IDR dikunci saat candle diambil (supaya level support/resistance tidak ikut bergeser dengan harga)
@@ -1843,8 +1844,13 @@ async function holdCycle(env, tickers, notify, semua) {
           const tag = "S" + (k + 1);
           if (bought.includes(tag)) continue;
           if (ask <= p.plan.S[k] * (1 + HOLD.NEAR / 2) && bid > p.sl) {
-            const size = Math.min(p.plan.budget * HOLD.SPLIT[k], cash);
-            if (size < CFG.MIN_ORDER) { L("SKIP", p.pair, `${tag}: kas HOLD tidak cukup`); break; }
+            // batas risiko: total modal koin ini tidak boleh melewati batas rugi 1% ekuitas bila kena SL
+            const batas = batasRisikoHold(cash + lainVal + open.reduce((t, q) => t + (q.qty || 0) * ((harga[q.pair] || {}).bid || 0), 0), p.plan.S, p.sl);
+            const size = Math.min(p.plan.budget * HOLD.SPLIT[k], cash, Math.max(0, batas - p.cost));
+            if (size < CFG.MIN_ORDER) {
+              if (!p.plan.sekali) { p.plan.sekali = true; stmts.push(db.prepare("UPDATE hold_pos SET plan = ? WHERE id = ?").bind(JSON.stringify(p.plan), p.id)); L("SKIP", p.pair, `${tag} dibatalkan: modal koin ini sudah mencapai batas risiko (rugi maks 1% ekuitas bila kena SL)`); }
+              break;
+            }
             buyPart(p, k, ask, size);
             L("ADD", p.pair, `beli tahap ${tag} ${price(p.plan.S[k])} @ ${price(ask)} \xB7 ${idr(size)} \xB7 rata-rata kini ${price(avgOf(p))}`);
             break;
@@ -1901,7 +1907,7 @@ async function holdCycle(env, tickers, notify, semua) {
     if (still.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
     if (recent.has(c.pair)) { c.note = "jeda 24 jam setelah keluar"; continue; }
     if (still.length >= HOLD.MAX_OPEN) { c.note = `maks ${HOLD.MAX_OPEN} koin`; continue; }
-    const budget = (cash + posVal() + lainVal) * HOLD.BUDGET_PCT;
+    const budget = Math.min((cash + posVal() + lainVal) * HOLD.BUDGET_PCT, batasRisikoHold(cash + posVal() + lainVal, c.S, c.sl));
     const size = Math.min(budget * HOLD.SPLIT[0], cash);
     if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
     const plan = { S: c.S, R: c.R, budget, sl0: c.sl };
@@ -2196,6 +2202,12 @@ async function ppbReset(db) {
 //   2. Batas rugi per transaksi: ukuran posisi dibatasi supaya bila kena SL, rugi maks 0,5% ekuitas
 var RISIKO = { MAX_RUGI: 0.005, MAX_NAIK24: 0.15 };
 function naik24(t) { return t && t.p24 > 0 ? t.last / t.p24 - 1 : 0; }
+// HOLD: batas modal per koin supaya bila semua tahap S1-S3 terbeli lalu kena SL, rugi maks 1% ekuitas
+function batasRisikoHold(ekuitas, S, sl) {
+  const w = HOLD.SPLIT, rata = S.reduce((t, v, i) => t + v * (w[i] || 0), 0) / w.slice(0, S.length).reduce((t, x) => t + x, 0);
+  const turun = rata > 0 ? Math.max(0.02, (rata - sl) / rata) : 0.1;
+  return ekuitas * 0.01 / turun;
+}
 function batasRisiko(ekuitas, slPct) { return ekuitas * RISIKO.MAX_RUGI / Math.max(slPct, 0.005); }
 // 3. Rem rugi beruntun: robot yang 3 transaksi terakhirnya rugi semua berhenti beli 12 jam sejak rugi terakhir
 async function rugiBeruntun(db, tabel, now, n = 3, jam = 12) {
