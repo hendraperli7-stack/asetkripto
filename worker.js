@@ -2191,6 +2191,12 @@ async function ppbReset(db) {
   ]);
 }
 
+// ===== PENGAMAN RISIKO SEMUA ROBOT (setelah kasus MMT: dibeli saat sudah +48%/24j lalu kena SL -10%, rugi Rp657rb) =====
+//   1. Anti kejar pucuk: koin yang sudah naik > 15% dalam 24 jam tidak dibeli robot mana pun
+//   2. Batas rugi per transaksi: ukuran posisi dibatasi supaya bila kena SL, rugi maks 0,5% ekuitas
+var RISIKO = { MAX_RUGI: 0.005, MAX_NAIK24: 0.15 };
+function naik24(t) { return t && t.p24 > 0 ? t.last / t.p24 - 1 : 0; }
+function batasRisiko(ekuitas, slPct) { return ekuitas * RISIKO.MAX_RUGI / Math.max(slPct, 0.005); }
 // ===================== TRADER 1 JAM · 1 HARI · 1 MINGGU (uang virtual, MODAL BERSAMA bot utama) =====================
 // Tiga trader dengan strategi sama ("beli saat koreksi di tren naik"), beda jangka waktu candle:
 //   - Tren naik : harga candle terakhir > EMA50, EMA20 > EMA50, EMA50 naik dibanding 5 candle lalu
@@ -2400,7 +2406,8 @@ async function mtfCycle(env, o) {
       if (sisa.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang trader lain"; continue; }
       if (terakhir && now - terakhir < tf.jeda) { c.note = "jeda setelah jual"; continue; }
       if (buka >= tf.maxOpen) { c.note = "maks " + tf.maxOpen + " koin"; continue; }
-      const size = Math.min(ekuitas() * tf.porsi, kas);
+      if (naik24(c.t) > RISIKO.MAX_NAIK24) { c.note = "anti kejar pucuk: sudah " + pct(naik24(c.t), 0) + " dlm 24j"; continue; }
+      const size = Math.min(ekuitas() * tf.porsi, batasRisiko(ekuitas(), tf.sl), kas);
       if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
       const ask = c.t.ask, qty = size * (1 - CFG.FEE) / ask, tp = ask * (1 + tf.tp), sl = ask * (1 - tf.sl);
       const alasan = "skor " + c.skor + " \xB7 tren naik \xB7 koreksi ke EMA20 (" + pct(c.jarak, 1) + ") \xB7 RSI " + c.rsi.toFixed(0) + " \xB7 candle " + tf.nama + " hijau";
@@ -2623,7 +2630,8 @@ async function bbCycle(env, o) {
       if (masih.filter((p) => p.tf === k).length >= tf.maxOpen) { c.note = "maks " + tf.maxOpen + " koin"; continue; }
       // tangga minimal 3 anak: kalau resistance kurang, ditambah tiap +langkah%
       while (R.length < 3) R.push((R.length ? R[R.length - 1] : c.t.ask) * (1 + tf.langkah));
-      const budget = ekuitas() * tf.porsi, size = Math.min(budget * BB.TAHAP1, kas);
+      if (naik24(c.t) > RISIKO.MAX_NAIK24) { c.note = "anti kejar pucuk: sudah " + pct(naik24(c.t), 0) + " dlm 24j"; continue; }
+      const budget = Math.min(ekuitas() * tf.porsi, batasRisiko(ekuitas(), tf.sl)), size = Math.min(budget * BB.TAHAP1, kas);
       if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
       const ask = c.t.ask, sl = ask * (1 - tf.sl);
       const p = { tf: k, pair: c.pair, det: c.det.join("+"), plan: { R, k: 0, st: "target", budget, entry: ask, tambah: 0 }, buys: [], sells: [], qty: 0, cost: 0, proceeds: 0, sl, peak: c.t.bid, opened_at: now };
@@ -3093,7 +3101,8 @@ async function macdCycle(env, o) {
       if (terakhir && now - terakhir < tf.jeda) { c.note = "jeda setelah jual"; continue; }
       if (dipakai[kunci]) { c.note = "sinyal candle ini sudah dipakai"; continue; }
       if (sisa.filter((p) => p.tf === k).length >= tf.maxOpen) { c.note = "maks " + tf.maxOpen + " koin"; continue; }
-      const size = Math.min(ekuitas() * tf.porsi, kas);
+      if (naik24(c.t) > RISIKO.MAX_NAIK24) { c.note = "anti kejar pucuk: sudah " + pct(naik24(c.t), 0) + " dlm 24j"; continue; }
+      const size = Math.min(ekuitas() * tf.porsi, batasRisiko(ekuitas(), tf.sl), kas);
       if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
       const ask = c.t.ask, qty = size * (1 - CFG.FEE) / ask, sl = ask * (1 - tf.sl);
       const alasan = "MACD cross naik di candle " + nama(k) + " \xB7 histogram " + (c.m.h >= 0 ? "+" : "") + (c.m.h / c.t.last * 100).toFixed(3) + "% \xB7 MACD " + (c.m.m >= 0 ? "di atas" : "di bawah") + " nol";
@@ -3321,7 +3330,8 @@ async function aisCycle(env, o) {
     if (terakhir && now - terakhir < AIS.JEDA) { c.note = "jeda 6 jam setelah jual"; continue; }
     if ((c.t.ask - c.t.bid) / c.t.last > CFG.MAX_SPREAD) { c.note = "spread terlalu lebar"; continue; }
     if (sisa.length >= AIS.MAX_OPEN) { c.note = "maks " + AIS.MAX_OPEN + " posisi"; continue; }
-    const size = Math.min(ekuitas() * (c.skor >= AIS.KUAT ? AIS.PORSI_KUAT : AIS.PORSI), kas);
+    if (naik24(c.t) > RISIKO.MAX_NAIK24) { c.note = "anti kejar pucuk: sudah " + pct(naik24(c.t), 0) + " dlm 24j"; continue; }
+    const size = Math.min(ekuitas() * (c.skor >= AIS.KUAT ? AIS.PORSI_KUAT : AIS.PORSI), batasRisiko(ekuitas(), AIS.SL), kas);
     if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
     const ask = c.t.ask, qty = size * (1 - CFG.FEE) / ask, sl = ask * (1 - AIS.SL);
     const alasan = "skor " + c.skor + " " + c.label + " \xB7 " + c.cat.join(" \xB7 ");
