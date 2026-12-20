@@ -4534,8 +4534,8 @@ button{font-family:var(--font)}
   <div class="stats">
     <div class="stat"><b id="eq">–</b><small>Saldo (Ekuitas)</small></div>
     <div class="stat" id="trBox" style="cursor:pointer"><b id="tr">–</b><small>Trades ›</small></div>
-    <div class="stat"><b id="wn" class="up">–</b><small>Menang</small></div>
-    <div class="stat"><b id="ls" class="down">–</b><small>Kalah</small></div>
+    <div class="stat" id="wnBox" style="cursor:pointer"><b id="wn" class="up">–</b><small>Menang ›</small></div>
+    <div class="stat" id="lsBox" style="cursor:pointer"><b id="ls" class="down">–</b><small>Kalah ›</small></div>
     <div class="stat"><b id="pl">–</b><small>Total PnL</small></div>
   </div>
   <div class="err" id="err"></div>
@@ -4554,7 +4554,7 @@ button{font-family:var(--font)}
     <div><small>Total Trade ›</small><b id="kTot">–</b></div></div>
   <div class="kpi" style="--k:#2fe3c8">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v4c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 10v4c0 1.7 3.6 3 8 3s8-1.3 8-3v-4M4 14v4c0 1.7 3.6 3 8 3s8-1.3 8-3v-4"/></svg>
-    <div><small>Win Rate</small><b id="kWr" style="color:#2fe3c8">–</b></div></div>
+    <div><small>Win Rate ›</small><b id="kWr" style="color:#2fe3c8">–</b></div></div>
 </div>
 
 <div class="grid">
@@ -4818,8 +4818,8 @@ button{font-family:var(--font)}
 
 <div class="foot" id="foot">Paper trading · uang virtual · bukan saran investasi</div>
 
-<div class="txov" id="txOv"><div class="txhd"><b>📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
-<div class="txbody"><div class="txsum" id="txSum"></div><div class="trseg" id="txSeg" style="margin:0 0 10px;grid-template-columns:repeat(3,1fr)"><button data-f="all">Semua</button><button data-f="open">Dipegang</button><button data-f="closed">Selesai</button></div><div id="txList"></div></div></div>
+<div class="txov" id="txOv"><div class="txhd"><b id="txJudul">📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
+<div class="txbody"><div class="txsum" id="txSum"></div><div class="trseg" id="txSeg" style="margin:0 0 10px;grid-template-columns:repeat(3,1fr)"><button data-f="all">Semua</button><button data-f="open">Dipegang</button><button data-f="closed">Selesai</button><button data-f="menang">✅ Menang</button><button data-f="kalah">❌ Kalah</button></div><div id="txList"></div></div></div>
 <nav class="nav" id="nav">
   <button data-go="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Beranda</button>
   <button data-go="flow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4v16M12 4v16M18 4v16"/><rect x="4" y="7" width="4" height="4" rx="1" fill="currentColor"/><rect x="10" y="12" width="4" height="4" rx="1" fill="currentColor"/><rect x="16" y="6" width="4" height="4" rx="1" fill="currentColor"/></svg>Screener</button>
@@ -5573,7 +5573,7 @@ function renderWatchSaham(s){
 
 // ===== Daftar Semua Transaksi (semua robot satu modal) =====
 var TX_F = 'all', TX_SELESAI = null;
-function txBuka(){ $('txOv').classList.add('on'); document.body.style.overflow = 'hidden'; txRender(); fetch('/api/transaksi', {cache: 'no-store'}).then((r) => r.json()).then((j) => { TX_SELESAI = j.closed || []; txRender(); }).catch(() => {}); }
+function txBuka(f){ if (typeof f === 'string') TX_F = f; $('txOv').classList.add('on'); document.body.style.overflow = 'hidden'; txRender(); fetch('/api/transaksi', {cache: 'no-store'}).then((r) => r.json()).then((j) => { TX_SELESAI = j.closed || []; txRender(); }).catch(() => {}); }
 function txTutup(){ $('txOv').classList.remove('on'); document.body.style.overflow = ''; }
 function txDipegang(s){
   const NM = {'1J': '1 JAM', '1H': '1 HARI', '1M': '1 MINGGU', US: 'SAHAM AMERIKA', ID: 'SAHAM INDONESIA'}, out = [];
@@ -5596,7 +5596,13 @@ function txRender(){
   const menang = cl.filter((x) => x.pnl > 0).length, pnlC = cl.reduce((a, x) => a + (+x.pnl || 0), 0), pnlO = op.reduce((a, x) => a + x.pnl, 0);
   $('txSum').innerHTML = '<div><b>' + (op.length + cl.length) + '</b><small>total transaksi</small></div><div><b>' + op.length + '</b><small>dipegang · <span class="' + (pnlO >= 0 ? 'up' : 'down') + '">' + sidr(pnlO) + '</span></small></div><div><b>' + cl.length + '</b><small>selesai · ' + menang + ' untung</small><small class="' + (pnlC >= 0 ? 'up' : 'down') + '" style="display:block;font-weight:800">' + sidr(pnlC) + '</small></div>';
   document.querySelectorAll('#txSeg button').forEach((b) => b.classList.toggle('on', b.dataset.f === TX_F));
-  const daftar = (TX_F === 'closed' ? [] : op).concat(TX_F === 'open' ? [] : cl);
+  const daftar = TX_F === 'menang' ? cl.filter((x) => x.pnl > 0) : TX_F === 'kalah' ? cl.filter((x) => !(x.pnl > 0)) : (TX_F === 'closed' ? [] : op).concat(TX_F === 'open' ? [] : cl);
+  $('txJudul').textContent = TX_F === 'menang' ? '✅ Transaksi Menang' : TX_F === 'kalah' ? '❌ Transaksi Kalah' : '📋 Semua Transaksi';
+  if (TX_F === 'menang' || TX_F === 'kalah') {
+    const tot = daftar.reduce((a, x) => a + (+x.pnl || 0), 0);
+    const per = {}; daftar.forEach((x) => { per[x.robot] = (per[x.robot] || 0) + 1; });
+    $('txSum').innerHTML += '<div style="grid-column:1/-1"><b class="' + (tot >= 0 ? 'up' : 'down') + '">' + daftar.length + ' transaksi · ' + sidr(tot) + '</b><small>win rate ' + (cl.length ? Math.round(menang / cl.length * 100) : 0) + '% (' + menang + ' dari ' + cl.length + ' selesai) · ' + Object.entries(per).map(([k, n]) => k + ' ' + n).join(' · ') + '</small></div>';
+  }
   $('txList').innerHTML = daftar.length ? daftar.map((x) => {
     const g = x.cost > 0 ? x.pnl / x.cost : (x.pnl_pct || 0); // persen setelah fee, sama dengan hasil Rp
     return '<div class="txrow" style="--c:' + warnaR(x.robot) + '"><div class="a"><b>' + esc(nmP(x.pair)) + ' <span class="rb">' + esc(x.robot) + '</span></b><b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + pct(g) + '</b></div>' +
@@ -6167,8 +6173,11 @@ $('shTog').onclick = async () => { if (await post('/api/saham/toggle')) load(); 
 $('mcTog').onclick = async () => { if (await post('/api/macd/toggle')) load(); };
 $('aiTog').onclick = async () => { if (await post('/api/ais/toggle')) load(); };
 $('paTog').onclick = async () => { if (await post('/api/paus/toggle')) load(); };
-$('trBox').onclick = txBuka;
-$('kTot').parentElement.parentElement.style.cursor = 'pointer'; $('kTot').parentElement.parentElement.onclick = txBuka;
+$('trBox').onclick = () => txBuka('all');
+$('wnBox').onclick = () => txBuka('menang');
+$('lsBox').onclick = () => txBuka('kalah');
+$('kWr').parentElement.parentElement.style.cursor = 'pointer'; $('kWr').parentElement.parentElement.onclick = () => txBuka('menang');
+$('kTot').parentElement.parentElement.style.cursor = 'pointer'; $('kTot').parentElement.parentElement.onclick = () => txBuka('all');
 $('txX').onclick = txTutup;
 document.querySelectorAll('#txSeg button').forEach((b) => b.onclick = () => { TX_F = b.dataset.f; txRender(); });
 document.querySelectorAll('#swSeg button').forEach((b) => b.onclick = () => { SW_PASAR = b.dataset.w; try { localStorage.setItem('kb_swp', SW_PASAR); } catch (e) {} if (S) renderWatchSaham(S); });
