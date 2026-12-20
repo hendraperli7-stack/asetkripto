@@ -1046,6 +1046,7 @@ async function runCycle(env, source = "cron") {
     stmts.push(db.prepare("DELETE FROM pump_log WHERE ts < ?").bind(now - 30 * 864e5));
   }
   await db.batch([...stmts, ...logs]);
+  try { POLA = await muatPola(db, now); } catch (e) {}
   try {
     await holdCycle(env, (byEx && byEx[ex]) || tickers, notif, tickers);
     if (cfg.hold_error) await cfgStmt(db, "hold_error", "").run();
@@ -2304,6 +2305,28 @@ async function ppbReset(db) {
 //   2. Batas rugi per transaksi: ukuran posisi dibatasi supaya bila kena SL, rugi maks 0,5% ekuitas
 // mode hati-hati BTC: dihitung tiap siklus; semua robot beli setengah ukuran saat BTC melemah
 var BTC_HATI = { on: false, alasan: "" };
+// GERBANG AKURASI: tiap pola (robot + timeframe + jenis sinyal) dinilai dari hasil 30 hari terakhir
+var POLA = {}, POLA_SET = { MIN_N: 10, MIN_WR: 0.6, UJI: 0.25, HARI: 30 };
+async function muatPola(db, now) {
+  const t0 = now - POLA_SET.HARI * 864e5, W = "WHERE status = 'CLOSED' AND closed_at > ?";
+  const r = await db.batch([
+    db.prepare("SELECT 'MTF|' || tf AS k, pnl FROM mtf_pos " + W).bind(t0),
+    db.prepare("SELECT 'BB|' || tf || '|' || det AS k, pnl FROM bb_pos " + W).bind(t0),
+    db.prepare("SELECT 'MACD|' || tf AS k, pnl FROM macd_pos " + W).bind(t0),
+    db.prepare("SELECT 'AIS|' || label AS k, pnl FROM ais_pos " + W).bind(t0),
+    db.prepare("SELECT 'PAUS' AS k, pnl FROM paus_pos " + W).bind(t0)
+  ]);
+  const m = {};
+  for (const x of r) for (const row of x.results || []) { const s = m[row.k] || (m[row.k] = { n: 0, w: 0 }); s.n++; if (row.pnl > 0) s.w++; }
+  return m;
+}
+function polaGerbang(k) {
+  const s = POLA[k] || { n: 0, w: 0 };
+  if (s.n < POLA_SET.MIN_N) return { x: POLA_SET.UJI, note: "pola baru (" + s.n + "/" + POLA_SET.MIN_N + " trade) \xB7 ukuran uji 1/4" };
+  const wr = s.w / s.n;
+  if (wr < POLA_SET.MIN_WR) return { x: 0, note: "akurasi pola " + Math.round(wr * 100) + "% < " + POLA_SET.MIN_WR * 100 + "% (" + s.w + "/" + s.n + ") \xB7 diblokir" };
+  return { x: 1, note: "akurasi pola " + Math.round(wr * 100) + "% (" + s.w + "/" + s.n + ")" };
+}
 var BTC_1J_STOP = false; // robot 1 Jam berhenti beli saat BTC turun >= 0,5% dalam 1 jam
 function hatiX() { return BTC_HATI.on ? 0.5 : 1; }
 var RISIKO = { MAX_RUGI: 0.005, MAX_NAIK24: 0.15, KEJAR_PORSI: 1 / 3, KEJAR_SL: 0.03 };
@@ -2541,8 +2564,10 @@ async function mtfCycle(env, o) {
       if (bx && (bx.volX || 0) < 1) { c.note = "volume melemah (" + (bx.volX || 0).toFixed(1) + "\xD7)"; continue; }
       if (c.a.rsiP != null && c.a.rsi <= c.a.rsiP) { c.note = "RSI belum mulai naik"; continue; }
       if (remBeruntun) { c.note = "jeda 12 jam: 3 kali rugi beruntun"; continue; }
+      const pg = polaGerbang("MTF|" + k);
+      if (!pg.x) { c.note = pg.note; continue; }
       const slK = slKejar(c.t, tf.sl);
-      const size = Math.min(ekuitas() * tf.porsi * hatiX() * kejarX(c.t), batasRisiko(ekuitas(), slK), kas - HOLD_CAD);
+      const size = Math.min(ekuitas() * tf.porsi * hatiX() * kejarX(c.t) * pg.x, batasRisiko(ekuitas(), slK), kas - HOLD_CAD);
       if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
       const ask = c.t.ask, qty = size * (1 - CFG.FEE) / ask, tp = ask * (1 + tf.tp), sl = ask * (1 - slK);
       const alasan = (kejarX(c.t) < 1 ? "TREN KUAT " + pct(naik24(c.t), 0) + "/24j (ukuran 1/3, SL " + pct(-slK, 0) + ") \xB7 " : "") + "skor " + c.skor + " \xB7 tren naik \xB7 koreksi ke EMA20 (" + pct(c.jarak, 1) + ") \xB7 RSI " + c.rsi.toFixed(0) + " \xB7 candle " + tf.nama + " hijau";
@@ -2772,7 +2797,9 @@ async function bbCycle(env, o) {
       if (c.det.length < 2 && !(ax && ax.close > ax.e50)) { c.note = "1 detektor di bawah EMA50 (butuh 2 detektor)"; continue; }
       if (remBeruntun) { c.note = "jeda 12 jam: 3 kali rugi beruntun"; continue; }
       const slK = slKejar(c.t, tf.sl);
-      const budget = Math.min(ekuitas() * tf.porsi * hatiX() * kejarX(c.t), batasRisiko(ekuitas(), slK)), size = Math.min(budget * BB.TAHAP1, kas - HOLD_CAD);
+      const pg = polaGerbang("BB|" + k + "|" + c.det.join("+"));
+      if (!pg.x) { c.note = pg.note; continue; }
+      const budget = Math.min(ekuitas() * tf.porsi * hatiX() * kejarX(c.t) * pg.x, batasRisiko(ekuitas(), slK)), size = Math.min(budget * BB.TAHAP1, kas - HOLD_CAD);
       if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
       const ask = c.t.ask, sl = ask * (1 - slK);
       const p = { tf: k, pair: c.pair, det: c.det.join("+"), plan: { R, k: 0, st: "target", budget, entry: ask, tambah: 0 }, buys: [], sells: [], qty: 0, cost: 0, proceeds: 0, sl, peak: c.t.bid, opened_at: now };
@@ -3249,8 +3276,10 @@ async function macdCycle(env, o) {
       if (!(ax.close > ax.e50 && ax.e20 > ax.e50)) { c.note = "cross melawan tren (di bawah EMA50)"; continue; }
       if ((bx.volX || 0) < 1) { c.note = "volume melemah (" + (bx.volX || 0).toFixed(1) + "\xD7)"; continue; }
       if (remBeruntun) { c.note = "jeda 12 jam: 3 kali rugi beruntun"; continue; }
+      const pg = polaGerbang("MACD|" + k);
+      if (!pg.x) { c.note = pg.note; continue; }
       const slK = slKejar(c.t, tf.sl);
-      const size = Math.min(ekuitas() * tf.porsi * hatiX() * kejarX(c.t), batasRisiko(ekuitas(), slK), kas - HOLD_CAD);
+      const size = Math.min(ekuitas() * tf.porsi * hatiX() * kejarX(c.t) * pg.x, batasRisiko(ekuitas(), slK), kas - HOLD_CAD);
       if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
       const ask = c.t.ask, qty = size * (1 - CFG.FEE) / ask, sl = ask * (1 - slK);
       const alasan = (kejarX(c.t) < 1 ? "TREN KUAT " + pct(naik24(c.t), 0) + "/24j (ukuran 1/3, SL " + pct(-slK, 0) + ") \xB7 " : "") + "MACD cross naik di candle " + nama(k) + " \xB7 histogram " + (c.m.h >= 0 ? "+" : "") + (c.m.h / c.t.last * 100).toFixed(3) + "% \xB7 MACD " + (c.m.m >= 0 ? "di atas" : "di bawah") + " nol";
@@ -3483,7 +3512,9 @@ async function aisCycle(env, o) {
     if (sisa.length >= AIS.MAX_OPEN) { c.note = "maks " + AIS.MAX_OPEN + " posisi"; continue; }
     if (remBeruntun) { c.note = "jeda 12 jam: 3 kali rugi beruntun"; continue; }
     if (BTC_HATI.on && c.skor < AIS.KUAT) { c.note = "BTC turun: hanya beli skor " + AIS.KUAT + "+"; continue; }
-    const size = Math.min(ekuitas() * (c.skor >= AIS.KUAT ? AIS.PORSI_KUAT : AIS.PORSI) * hatiX() * kejarX(c.t), batasRisiko(ekuitas(), AIS.SL), kas - HOLD_CAD);
+    const pg = polaGerbang("AIS|" + c.label);
+    if (!pg.x) { c.note = pg.note; continue; }
+    const size = Math.min(ekuitas() * (c.skor >= AIS.KUAT ? AIS.PORSI_KUAT : AIS.PORSI) * hatiX() * kejarX(c.t) * pg.x, batasRisiko(ekuitas(), AIS.SL), kas - HOLD_CAD);
     if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
     const ask = c.t.ask, qty = size * (1 - CFG.FEE) / ask, sl = ask * (1 - AIS.SL);
     const alasan = "skor " + c.skor + " " + c.label + " \xB7 " + c.cat.join(" \xB7 ");
@@ -3588,7 +3619,9 @@ async function pausCycle(env, o) {
     const terakhir = jeda.get(r.pair);
     if (terakhir && now - terakhir < PAUS.JEDA) { c.note = "jeda 6 jam setelah jual"; continue; }
     if (sisa.length >= PAUS.MAX_OPEN) { c.note = "maks " + PAUS.MAX_OPEN + " posisi"; continue; }
-    const size = Math.min(ekuitas() * PAUS.PORSI * hatiX() * kejarX(t), batasRisiko(ekuitas(), PAUS.SL), kas - HOLD_CAD);
+    const pg = polaGerbang("PAUS");
+    if (!pg.x) { c.note = pg.note; continue; }
+    const size = Math.min(ekuitas() * PAUS.PORSI * hatiX() * kejarX(t) * pg.x, batasRisiko(ekuitas(), PAUS.SL), kas - HOLD_CAD);
     if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
     const ask = t.ask, qty = size * (1 - CFG.FEE) / ask, tp = ask * (1 + PAUS.TP), sl = ask * (1 - PAUS.SL);
     const alasan = Math.round(r.ratio * 100) + "% beli agresif \xB7 " + r.n + " transaksi / " + r.mins + " mnt \xB7 paus beli " + c.pb + " vs jual 0 \xB7 vol " + (r.mult || 0).toFixed(1) + "\xD7 \xB7 " + (r.ex || "");
