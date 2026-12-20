@@ -880,6 +880,33 @@ async function runCycle(env, source = "cron") {
   }
   // AI SELLER DETECTOR: jaga posisi semua robot sebelum robot-robot dijalankan di siklus ini
   K7_RADAR = { ...(radar || {}), ...(radar2 || {}) };
+  // ---------- RINGKASAN AI HARI INI (kartu Beranda) ----------
+  try {
+    let glob = holdJ(cfg.global_mkt || "null", null);
+    if (!glob || now - glob.ts > 30 * 6e4) {
+      try {
+        const gj = await (await fetch("https://api.coingecko.com/api/v3/global", { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } })).json();
+        const d = gj && gj.data;
+        if (d && d.total_market_cap && d.total_market_cap.usd) {
+          glob = { ts: now, mcap: d.total_market_cap.usd, dom: (d.market_cap_percentage || {}).btc, chg: d.market_cap_change_percentage_24h_usd };
+          await cfgStmt(db, "global_mkt", JSON.stringify(glob)).run();
+        }
+      } catch (e) {}
+    }
+    const likuid = Object.values(tickers).filter((t) => t.vol > 0 && t.p24 > 0 && t.last > 0 && !holdStable.test(t.pair)).sort((a, b) => b.vol - a.vol);
+    const top = likuid.slice(0, 80), ringkas = (t) => t ? { pair: t.pair, chg: naik24(t), vol: t.vol, rank: likuid.indexOf(t) + 1 } : null;
+    const mover = top.slice().sort((a, b) => naik24(b) - naik24(a))[0];
+    const loser = top.slice().sort((a, b) => naik24(a) - naik24(b))[0];
+    const hidden = likuid.slice(20, 150).filter((t) => naik24(t) >= 0.08 && t !== mover).sort((a, b) => naik24(b) - naik24(a))[0];
+    const rd = Object.values(K7_RADAR).filter((r) => r && r.ratio != null && r.n >= 20 && !holdStable.test(r.pair)).sort((a, b) => b.ratio - a.ratio)[0];
+    const brief = {
+      ts: now, glob, fng, btc: naik24(tickers.btc_idr), hati: BTC_HATI.on ? BTC_HATI.alasan : "",
+      mover: ringkas(mover), loser: ringkas(loser), hidden: ringkas(hidden),
+      pembeli: rd ? { pair: rd.pair, ratio: rd.ratio, n: rd.n } : null,
+      breadth: { naik: top.filter((t) => naik24(t) > 0).length, total: top.length }
+    };
+    await cfgStmt(db, "brief", JSON.stringify(brief)).run();
+  } catch (e) {}
   try { await sellerCycle(env, { now, tickers, byEx, radar: { ...(radar || {}), ...(radar2 || {}) }, notif }); } catch (e) { try { await cfgStmt(db, "seller_error", e.message).run(); } catch (e2) {} }
   const cool = new Set((await db.prepare("SELECT DISTINCT pair FROM trades WHERE closed_at > ?").bind(now - CFG.COOLDOWN_MS).all()).results.map((r) => r.pair));
   const muted = new Set((await db.prepare("SELECT DISTINCT pair FROM log WHERE id > (SELECT COALESCE(MAX(id), 0) FROM log) - 1500 AND action = 'BLOCK' AND ts > ? AND reason NOT LIKE 'maks % posisi terbuka'").bind(now - CFG.BLOCK_MUTE_MS).all()).results.map((r) => r.pair));
@@ -3953,6 +3980,7 @@ async function getState(env) {
     paus,
     seller: holdJ(cfg.seller_view || "null", null),
     btc_hati: holdJ(cfg.btc_hati || "null", null),
+    brief: holdJ(cfg.brief || "null", null),
     src_note: cfg.src_note || "",
     eval_brief: cfg.eval_brief || "",
     acc_min: +cfg.acc_min || 0,
@@ -4700,6 +4728,7 @@ button{font-family:var(--font)}
   <button id="install">⬇ Pasang di layar utama HP</button>
 </div>
 
+<div id="brief" data-tab="home" style="display:none;margin:0 0 12px"></div>
 <div id="btcHati" data-tab="home" style="display:none;margin:0 0 12px;padding:12px 14px;border:1.5px solid #ff4d6d;border-radius:16px;background:rgba(255,77,109,.12);font-size:13px;line-height:1.45"></div>
 <div class="kpis" data-tab="home">
   <div class="kpi" style="--k:#ff3fd8">
@@ -5424,6 +5453,31 @@ const ICONS = {
   EVALUATOR:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16l2 2 4-4"/>'
 };
 
+function renderBrief(b){
+  const el = $('brief'); if (!el) return;
+  if (!b || !b.ts) { el.style.display = 'none'; return; }
+  const g = b.glob || {}, f = b.fng || {};
+  const usd = (x) => x >= 1e12 ? '$' + (x / 1e12).toFixed(2).replace('.', ',') + ' T' : x >= 1e9 ? '$' + (x / 1e9).toFixed(1).replace('.', ',') + ' M' : '$' + Math.round(x).toLocaleString('id-ID');
+  const rpS = (x) => x >= 1e12 ? 'Rp' + (x / 1e12).toFixed(1).replace('.', ',') + ' T' : x >= 1e9 ? 'Rp' + (x / 1e9).toFixed(1).replace('.', ',') + ' M' : 'Rp' + (x / 1e6).toFixed(0) + ' jt';
+  const fv = f.v, fNama = fv == null ? '–' : fv < 25 ? 'Takut Ekstrem' : fv < 45 ? 'Takut' : fv < 55 ? 'Netral' : fv < 75 ? 'Serakah' : 'Serakah Ekstrem';
+  const fWarna = fv == null ? 'var(--mute)' : fv < 45 ? '#ffb02e' : fv < 55 ? '#cfd8ff' : '#5dffa5';
+  const fKet = fv == null ? '' : fv < 25 ? 'Pasar sangat takut. Sering jadi zona peluang, tapi bot tetap beli selektif.' : fv < 45 ? 'Pasar waspada. Bot beli selektif dengan ukuran kecil.' : fv < 55 ? 'Pasar seimbang, belum ada arah kuat.' : fv < 75 ? 'Pasar optimis. Waspadai koin yang sudah naik tinggi.' : 'Pasar terlalu serakah. Risiko koreksi tinggi, bot memperkecil ukuran.';
+  const kotak = (lbl, val, w) => '<div style="flex:1;min-width:0;padding:8px 6px;border:1px solid var(--line,#2a3644);border-radius:12px;text-align:center"><small style="display:block;font-size:10px;color:var(--mute)">' + lbl + '</small><b style="font-size:14px;color:' + (w || '#fff') + '">' + val + '</b></div>';
+  const baris = (ik, w, judul, isi, ket) => '<div style="display:flex;gap:10px;padding:9px 0;border-top:1px solid rgba(255,255,255,.06)"><span style="color:' + w + ';font-weight:800">' + ik + '</span><div style="min-width:0"><small style="color:var(--mute);font-size:10.5px">' + judul + '</small><div style="font-weight:700">' + isi + '</div>' + (ket ? '<small style="color:var(--mute)">' + ket + '</small>' : '') + '</div></div>';
+  let h = '<div style="display:flex;gap:6px;margin-bottom:10px">' +
+    kotak('Total MCap', g.mcap ? usd(g.mcap) : '–') + kotak('BTC Dom', g.dom != null ? g.dom.toFixed(1).replace('.', ',') + '%' : '–', '#ffb02e') +
+    kotak('24j', g.chg != null ? (g.chg >= 0 ? '+' : '') + g.chg.toFixed(1).replace('.', ',') + '%' : '–', g.chg >= 0 ? '#5dffa5' : '#ff6b8a') +
+    kotak('Fear&Greed', fv != null ? fv : '–', fWarna) + '</div>';
+  h += '<div style="padding:12px 14px;border:1.5px solid rgba(47,227,200,.35);border-radius:16px;background:linear-gradient(160deg,rgba(47,227,200,.10),rgba(0,0,0,0))">' +
+    '<div style="display:flex;justify-content:space-between;align-items:center"><b style="color:#2fe3c8;letter-spacing:1px;font-size:12px">🧠 RINGKASAN AI HARI INI</b><small style="color:var(--mute)">' + tm(b.ts) + '</small></div>';
+  if (b.mover) h += baris('↗', '#5dffa5', 'Kenaikan teratas', '$' + esc(sym(b.mover.pair)) + ' memimpin ' + pct(b.mover.chg), 'volume 24j ' + rpS(b.mover.vol) + ' · peringkat volume #' + b.mover.rank);
+  h += baris(fv != null && fv < 45 ? '↘' : '↗', fWarna, 'Sentimen pasar', 'Fear & Greed ' + (fv ?? '–') + ' · ' + fNama, fKet + (b.breadth ? ' ' + b.breadth.naik + ' dari ' + b.breadth.total + ' koin likuid naik dalam 24 jam.' : ''));
+  h += baris(b.btc >= 0 ? '↗' : '↘', b.btc >= 0 ? '#5dffa5' : '#ff6b8a', 'Bitcoin', 'BTC ' + pct(b.btc) + ' dalam 24 jam', b.hati ? '⚠️ Mode hati-hati: ' + esc(b.hati) : 'Kondisi BTC normal, robot beli ukuran biasa.');
+  if (b.hidden) h += baris('↗', '#38e1ff', 'Momentum tersembunyi', '$' + esc(sym(b.hidden.pair)) + ' · perhatian rendah, naik kuat', pct(b.hidden.chg) + ' · volume ' + rpS(b.hidden.vol) + ' · peringkat volume #' + b.hidden.rank);
+  if (b.pembeli) h += baris('🐋', '#3d9bff', 'Tekanan pembeli terkuat', '$' + esc(sym(b.pembeli.pair)) + ' · ' + Math.round(b.pembeli.ratio * 100) + '% beli agresif', b.pembeli.n + ' transaksi terakhir');
+  if (b.loser) h += baris('↘', '#ff6b8a', 'Penurunan terdalam', '$' + esc(sym(b.loser.pair)) + ' ' + pct(b.loser.chg), 'hindari menangkap pisau jatuh');
+  el.innerHTML = h + '</div>'; el.style.display = '';
+}
 function jualBtn(t, p, laba){
   if (!p || p.id == null || !/_idr$/.test(String(p.pair))) return '';
   return '<div class="btns" style="margin-top:8px"><button class="rJual" data-t="' + t + '" data-id="' + p.id + '" data-koin="' + esc(sym(p.pair)) + '" data-kini="' + (p.bid || 0) + '" data-hasil="' + (laba || 0) + '" style="border-color:var(--red);color:#fff;width:100%">🔴 Jual sekarang</button></div>';
@@ -6184,6 +6238,7 @@ function render(s){
 
   // KPI (data asli)
   const sa = (s.sig && s.sig.all) || {};
+  renderBrief(s.brief);
   { const bh = s.btc_hati, el = $('btcHati'); if (bh && bh.on) { el.innerHTML = '⚠️ <b style="color:#ff8aa5">BTC TURUN · MODE HATI-HATI</b><br>' + esc(bh.alasan) + '<br><span style="color:var(--mute)">Semua robot beli setengah ukuran · robot 1 Jam berhenti beli bila BTC turun ≥0,5%/1 jam · AI Score hanya BUY KUAT · beli manual sebaiknya nominal kecil</span>'; el.style.display = ''; } else el.style.display = 'none'; }
   $('kAcc').textContent = sa.n ? (sa.w / sa.n * 100).toFixed(1) + '%' : '–';
   $('kAccN').textContent = sa.n ? 'dari ' + sa.n + ' sinyal' + (sa.n < s.cfg.SIG_MIN_N ? ' (belum cukup)' : '') : 'mengumpulkan data…';
