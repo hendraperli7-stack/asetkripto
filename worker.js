@@ -892,6 +892,15 @@ async function runCycle(env, source = "cron") {
           await cfgStmt(db, "global_mkt", JSON.stringify(glob)).run();
         }
       } catch (e) {}
+      if (!glob || now - glob.ts > 30 * 6e4) { // cadangan bila CoinGecko menolak
+        try {
+          const pj = await (await fetch("https://api.coinpaprika.com/v1/global", { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } })).json();
+          if (pj && pj.market_cap_usd) {
+            glob = { ts: now, mcap: pj.market_cap_usd, dom: pj.bitcoin_dominance_percentage, chg: pj.market_cap_change_24h };
+            await cfgStmt(db, "global_mkt", JSON.stringify(glob)).run();
+          }
+        } catch (e) {}
+      }
     }
     const likuid = Object.values(tickers).filter((t) => t.vol > 0 && t.p24 > 0 && t.last > 0 && !holdStable.test(t.pair)).sort((a, b) => b.vol - a.vol);
     const top = likuid.slice(0, 80), ringkas = (t) => t ? { pair: t.pair, chg: naik24(t), vol: t.vol, rank: likuid.indexOf(t) + 1 } : null;
