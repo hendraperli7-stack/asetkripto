@@ -633,12 +633,12 @@ async function runCycle(env, source = "cron") {
     if (btc24 <= -0.03) al.push("BTC " + pct(btc24) + " dalam 24 jam");
     if (btc1h != null && btc1h <= -0.005) al.push("BTC " + pct(btc1h) + " dalam 1 jam");
     const lama = holdJ(cfg.btc_hati || "null", null);
-    BTC_HATI = { on: al.length > 0, alasan: al.join(" \xB7 "), ts: now };
+    BTC_HATI = { on: al.length > 0, alasan: al.join(" \xB7 "), ts: now, harian: btcDayOk === false, tajam: !!marketBad };
     if (!lama || lama.on !== BTC_HATI.on) {
       L("MARKET REGIME", BTC_HATI.on ? "HATI-HATI" : "NORMAL", "btc_idr", BTC_HATI.on ? "mode hati-hati: " + BTC_HATI.alasan + " \xB7 semua robot beli setengah ukuran, AI Score hanya BUY KUAT" : "BTC pulih \xB7 ukuran beli normal lagi");
       notif.push({ ts: now, agent: "MARKET REGIME", action: BTC_HATI.on ? "HATI-HATI" : "NORMAL", pair: "btc_idr", reason: BTC_HATI.on ? "[BTC TURUN] mode hati-hati: " + BTC_HATI.alasan + " \xB7 semua robot beli setengah ukuran" : "[BTC PULIH] ukuran beli robot kembali normal" });
     }
-    if (!lama || lama.on !== BTC_HATI.on || lama.alasan !== BTC_HATI.alasan) await cfgStmt(db, "btc_hati", JSON.stringify(BTC_HATI)).run();
+    if (!lama || lama.on !== BTC_HATI.on || lama.alasan !== BTC_HATI.alasan || lama.tajam !== BTC_HATI.tajam) await cfgStmt(db, "btc_hati", JSON.stringify(BTC_HATI)).run();
   }
   for (const c of cands) {
     c.score = scoreSignal(c, btc1h);
@@ -6257,7 +6257,12 @@ function render(s){
   // KPI (data asli)
   const sa = (s.sig && s.sig.all) || {};
   renderBrief(s.brief);
-  { const bh = s.btc_hati, el = $('btcHati'); if (bh && bh.on) { el.innerHTML = '⚠️ <b style="color:#ff8aa5">BTC TURUN · MODE HATI-HATI</b><br>' + esc(bh.alasan) + '<br><span style="color:var(--mute)">Semua robot beli setengah ukuran · robot 1 Jam berhenti beli bila BTC turun ≥0,5%/1 jam · AI Score hanya BUY KUAT · beli manual sebaiknya nominal kecil</span>'; el.style.display = ''; } else el.style.display = 'none'; }
+  { const bh = s.btc_hati, el = $('btcHati'); if (bh && bh.on) { const stop = bh.tajam ? 'Bot Utama, Trader, Bollinger, MACD, AI Score, Robot Paus' : bh.harian ? 'Bot Utama, Trader, Bollinger, MACD' : '';
+      const jalan = bh.tajam ? 'HOLD (setengah ukuran)' : bh.harian ? 'HOLD, AI Score (hanya BUY KUAT), Robot Paus · semuanya setengah ukuran' : 'semua robot, setengah ukuran · AI Score hanya BUY KUAT';
+      el.innerHTML = '⚠️ <b style="color:#ff8aa5">BTC TURUN · MODE HATI-HATI</b><br>' + esc(bh.alasan) + (bh.tajam ? ' · turun tajam' : '') +
+        (stop ? '<br><span style="color:#ff8aa5">⛔ Berhenti beli: ' + stop + '</span>' : '') +
+        '<br><span style="color:#5dffa5">✅ Masih beli: ' + jalan + '</span>' +
+        '<br><span style="color:var(--mute)">Posisi yang sudah dipegang tetap dijaga SL & target. Beli manual sebaiknya nominal kecil.</span>'; el.style.display = ''; } else el.style.display = 'none'; }
   $('kAcc').textContent = sa.n ? (sa.w / sa.n * 100).toFixed(1) + '%' : '–';
   $('kAccN').textContent = sa.n ? 'dari ' + sa.n + ' sinyal' + (sa.n < s.cfg.SIG_MIN_N ? ' (belum cukup)' : '') : 'mengumpulkan data…';
   renderSig(s);
