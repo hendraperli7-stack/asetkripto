@@ -937,6 +937,7 @@ async function runCycle(env, source = "cron") {
       if (!ga || ga.n < CFG.SIG_MIN_N) fails.push(`filter akurasi: kelompok vol ${sigGroup(c.mult)} baru ${ga ? ga.n : 0}/${CFG.SIG_MIN_N} sinyal`);
       else if (ga.w / ga.n < accMin) fails.push(`filter akurasi: kelompok vol ${sigGroup(c.mult)} ${(ga.w / ga.n * 100).toFixed(0)}% < ${(accMin * 100).toFixed(0)}%`);
     }
+    if (mtfOpen.some((p) => p.pair === c.pair)) fails.push("sudah dipegang robot lain");
     if (fails.length) {
       filtered++;
       L("RUG CHECK", "BLOCK", c.pair, fails.join(" \xB7 "));
@@ -1681,6 +1682,7 @@ __name(manualBuy, "manualBuy");
 // JUAL bertahap: 1/3 di R1, 1/3 di R2, sisa di R3. Setelah R1 tercapai SL naik ke modal (impas), setelah R2 SL naik ke R1.
 var HOLD = {
   START: 1e7,
+  MAX_SL: 0.05,           // SL paling jauh 5% di bawah harga beli; support lebih jauh = tidak dibeli
   BUDGET_PCT: 0.25,       // anggaran per koin = 25% ekuitas HOLD, dibagi 3 tahap
   SPLIT: [0.3, 0.3, 0.4], // porsi beli di S1, S2, S3
   MAX_OPEN: 3,            // maks 3 koin dipegang bersamaan
@@ -1901,6 +1903,7 @@ async function holdCycle(env, tickers, notify, semua) {
     const spread = (t.ask - t.bid) / t.last;
     if (!a.trendUp) { c.status = "TREN TURUN"; c.note = "di bawah rata-rata 50 hari"; }
     else if (!S.length) { c.status = "TUNGGU"; c.note = "support belum terbentuk"; }
+    else if (sl < px * (1 - HOLD.MAX_SL)) { c.status = "TUNGGU"; c.note = `SL ${pct(sl / px - 1)} terlalu jauh (maks -${HOLD.MAX_SL * 100}%)`; }
     else if (!R.length || R[0] / px - 1 < HOLD.MIN_R1) { c.status = "TUNGGU"; c.note = "resistance R1 terlalu dekat"; }
     else if (dist > HOLD.NEAR) { c.status = "TUNGGU TURUN"; c.note = `tunggu turun ke S1 ${price(S[0])}`; }
     else if (dist < -0.02) { c.status = "TUNGGU"; c.note = "harga di bawah S1, tunggu S2"; }
@@ -1916,6 +1919,7 @@ async function holdCycle(env, tickers, notify, semua) {
     const t = tickers[c.pair];
     if (!running) { c.note = "HOLD dijeda"; continue; }
     if (still.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
+    if (lain.some((p) => p.pair === c.pair)) { c.note = "dipegang robot lain"; continue; }
     if (recent.has(c.pair)) { c.note = "jeda 24 jam setelah keluar"; continue; }
     if (still.length >= HOLD.MAX_OPEN) { c.note = `maks ${HOLD.MAX_OPEN} koin`; continue; }
     const budget = Math.min((cash + posVal() + lainVal) * HOLD.BUDGET_PCT, batasRisikoHold(cash + posVal() + lainVal, c.S, c.sl));
@@ -2458,6 +2462,7 @@ async function mtfCycle(env, o) {
       if (!btcOk[k]) { c.note = k === "1J" ? "ditahan: BTC turun tajam" : k === "1H" ? "ditahan: BTC harian di bawah SMA20" : "ditahan: BTC mingguan belum tren naik"; continue; }
       if (o.dayHit) { c.note = "rem harian bot aktif"; continue; }
       if (sisa.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang trader lain"; continue; }
+      if (qMain.results.some((p) => p.pair === c.pair)) { c.note = "dipegang robot lain"; continue; }
       if (terakhir && now - terakhir < tf.jeda) { c.note = "jeda setelah jual"; continue; }
       if (buka >= tf.maxOpen) { c.note = "maks " + tf.maxOpen + " koin"; continue; }
       if (naik24(c.t) > RISIKO.MAX_NAIK24) { c.note = "anti kejar pucuk: sudah " + pct(naik24(c.t), 0) + " dlm 24j"; continue; }
@@ -2684,6 +2689,7 @@ async function bbCycle(env, o) {
       if (!btcOk[k]) { c.note = k === "1J" ? "ditahan: BTC turun tajam" : "ditahan: BTC harian di bawah SMA20"; continue; }
       if (o.dayHit) { c.note = "rem harian bot aktif"; continue; }
       if (masih.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
+      if (qLain.results.some((p) => p.pair === c.pair)) { c.note = "dipegang robot lain"; continue; }
       if (terakhir && now - terakhir < tf.jeda) { c.note = "jeda setelah jual"; continue; }
       if (dipakai[kunci]) { c.note = "sinyal candle ini sudah dipakai"; continue; }
       if (spread > CFG.MAX_SPREAD) { c.note = "selisih harga " + pct(spread) + " terlalu lebar"; continue; }
@@ -3163,6 +3169,7 @@ async function macdCycle(env, o) {
       if (!btcOk[k]) { c.note = k === "1J" ? "ditahan: BTC turun tajam" : "ditahan: BTC harian di bawah SMA20"; continue; }
       if (o.dayHit) { c.note = "rem harian bot aktif"; continue; }
       if (sisa.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
+      if (qLain.results.some((p) => p.pair === c.pair)) { c.note = "dipegang robot lain"; continue; }
       if (terakhir && now - terakhir < tf.jeda) { c.note = "jeda setelah jual"; continue; }
       if (dipakai[kunci]) { c.note = "sinyal candle ini sudah dipakai"; continue; }
       if (sisa.filter((p) => p.tf === k).length >= tf.maxOpen) { c.note = "maks " + tf.maxOpen + " koin"; continue; }
@@ -3207,6 +3214,7 @@ async function macdCycle(env, o) {
       if (!px) { c.note = "menunggu harga terbaru"; continue; }
       if (o.dayHit) { c.note = "rem harian bot aktif"; continue; }
       if (sisa.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
+      if (qLain.results.some((p) => p.pair === c.pair)) { c.note = "dipegang robot lain"; continue; }
       if (terakhir && now - terakhir < tf.jeda) { c.note = "jeda setelah jual"; continue; }
       if (dipakai[kunci]) { c.note = "sinyal candle ini sudah dipakai"; continue; }
       if (sisa.filter((p) => p.tf === k).length >= tf.maxOpen) { c.note = "maks " + tf.maxOpen + " saham"; continue; }
@@ -3398,6 +3406,7 @@ async function aisCycle(env, o) {
     if (o.marketBad) { c.note = "ditahan: BTC turun tajam"; continue; }
     if (o.dayHit) { c.note = "rem harian bot aktif"; continue; }
     if (sisa.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
+    if (lain.some((p) => p.pair === c.pair)) { c.note = "dipegang robot lain"; continue; }
     if (terakhir && now - terakhir < AIS.JEDA) { c.note = "jeda 6 jam setelah jual"; continue; }
     if ((c.t.ask - c.t.bid) / c.t.last > CFG.MAX_SPREAD) { c.note = "spread terlalu lebar"; continue; }
     if (sisa.length >= AIS.MAX_OPEN) { c.note = "maks " + AIS.MAX_OPEN + " posisi"; continue; }
@@ -3505,6 +3514,7 @@ async function pausCycle(env, o) {
     if (o.dayHit) { c.note = "rem harian bot aktif"; continue; }
     if (remBeruntun) { c.note = "jeda 12 jam: 3 kali rugi beruntun"; continue; }
     if (sisa.some((p) => p.pair === r.pair)) { c.note = "sudah dipegang"; continue; }
+    if (lain.some((p) => p.pair === r.pair)) { c.note = "dipegang robot lain"; continue; }
     const terakhir = jeda.get(r.pair);
     if (terakhir && now - terakhir < PAUS.JEDA) { c.note = "jeda 6 jam setelah jual"; continue; }
     if (sisa.length >= PAUS.MAX_OPEN) { c.note = "maks " + PAUS.MAX_OPEN + " posisi"; continue; }
