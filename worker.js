@@ -3274,6 +3274,21 @@ async function holdSahamCycle(env, o) {
   const nilaiOpen = () => open.filter((p) => !p.closed).reduce((t, p) => t + p.qty * (p.last || 0), 0);
   // ---- KELOLA POSISI ----
   for (const p of open) {
+    // HOLD MANUAL: dibeli & dijual HANYA oleh Anda. Agen AI cuma memperbarui harga,
+    // tidak pernah menjual (tanpa SL / R1-R3 / batas hari) dan tidak pernah menambah beli.
+    if (p.plan && p.plan.manual) {
+      let mpx = segar(p.pair);
+      if (!mpx && now - (p.plan.pxTs || 0) > 10 * 6e4) {
+        try {
+          const r = await sahamCandles(p.pair.split(":")[1], p.pasar, now, buka[p.pasar]);
+          if (r) { mpx = r.px * (p.pasar === "US" ? await ambilKurs(db) : 1); p.plan.pxTs = now; }
+        } catch (e) {}
+      }
+      mpx = mpx || p.last;
+      p.last = mpx; p.peak = Math.max(p.peak || 0, mpx || 0);
+      stmts.push(db.prepare("UPDATE hsaham_pos SET last = ?, peak = ?, plan = ? WHERE id = ? AND status = 'OPEN'").bind(mpx, p.peak, JSON.stringify(p.plan), p.id));
+      continue;
+    }
     const px = buka[p.pasar] ? segar(p.pair) : null;
     const lastPx = (cache[p.pair] && cache[p.pair].px) || p.last;
     if (!px) { if (lastPx && lastPx !== p.last) stmts.push(db.prepare("UPDATE hsaham_pos SET last = ? WHERE id = ?").bind(lastPx, p.id)); p.last = lastPx; continue; }
@@ -3349,13 +3364,13 @@ async function holdSahamCycle(env, o) {
   }
   for (const c of kand.filter((x) => x.status === "SIAP BELI").sort((a, b) => a.dist - b.dist)) {
     if (!jalan) { c.note = "HOLD saham dijeda"; continue; }
-    if (still.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
+    if (still.some((p) => p.pair === c.pair)) { c.note = still.some((p) => p.pair === c.pair && p.plan && p.plan.manual) ? "dipegang manual oleh Anda" : "sudah dipegang"; continue; }
     if (lain.some((p) => p.pair === c.pair)) { c.note = "dipegang Robot Saham"; continue; }
     if (!buka[c.pasar]) { c.note = "bursa tutup, beli saat buka"; continue; }
     const px = segar(c.pair);
     if (!px) { c.note = "harga belum diperbarui"; continue; }
     if (jeda.has(c.pair)) { c.note = "jeda 3 hari setelah keluar"; continue; }
-    if (still.filter((p) => p.pasar === c.pasar).length >= HSAHAM.MAX_OPEN[c.pasar]) { c.note = "maks " + HSAHAM.MAX_OPEN[c.pasar] + " saham"; continue; }
+    if (still.filter((p) => p.pasar === c.pasar && !(p.plan && p.plan.manual)).length >= HSAHAM.MAX_OPEN[c.pasar]) { c.note = "maks " + HSAHAM.MAX_OPEN[c.pasar] + " saham"; continue; }
     const eq = kas + lainVal + nilaiOpen();
     const budget = Math.min(eq * HSAHAM.BUDGET_PCT, batasRisikoHold(eq, c.S, c.sl));
     const size = Math.min(budget * HSAHAM.SPLIT[0], kas);
@@ -3372,6 +3387,102 @@ async function holdSahamCycle(env, o) {
   const view = { ts: now, buka, kandidat: kand.sort((a, b) => (urut[a.status] - urut[b.status]) || ((a.dist ?? 9) - (b.dist ?? 9))).map((c) => ({ pair: c.pair, pasar: c.pasar, px: c.px, S1: c.S && c.S[0], R1: c.R && c.R[0], dist: c.dist, status: c.status, note: c.note })) };
   stmts.push(cfgStmt(db, "hsaham_view", JSON.stringify(view)));
   await db.batch([...stmts, ...logs]);
+}
+// ===================== HOLD SAHAM MANUAL (uang virtual, modal bersama) =====================
+// Beli manual: posisi ditandai plan.manual = true. Agen AI TIDAK PERNAH menjual atau menambah posisi ini
+// (tanpa stop loss, tanpa jual di R1-R3, tanpa batas 30 hari). Hanya Anda yang menjual lewat tombol Jual.
+async function hsahamHarga(db, pasar, kode, now) {
+  const r = await sahamCandles(kode, pasar, now, sahamBuka(pasar, now));
+  if (!r) return null;
+  const kurs = pasar === "US" ? await ambilKurs(db) : 1;
+  return { px: r.px * kurs, usd: pasar === "US" ? r.px : null };
+}
+async function hsahamBeliManual(env, b) {
+  const db = env.DB;
+  await ensureSchema(db);
+  await db.prepare(HSAHAM_TABLE).run();
+  let kode = String(b.kode || "").toUpperCase().trim();
+  let urutan = ["US", "ID"];
+  if (/\.JK$/.test(kode)) { kode = kode.replace(/\.JK$/, ""); urutan = ["ID"]; }
+  kode = kode.replace(/[^A-Z0-9-]/g, "");
+  if (!kode) return { ok: false, error: "isi kode saham, mis. BBCA atau AAPL" };
+  if (urutan.length > 1 && SAHAM.ID.includes(kode)) urutan = ["ID", "US"];
+  if (b.pasar === "US" || b.pasar === "ID") urutan = [b.pasar];
+  const now = Date.now();
+  let h = null, pasar = null;
+  try {
+    for (const ps of urutan) { h = await hsahamHarga(db, ps, kode, now); if (h) { pasar = ps; break; } }
+  } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+  if (!h || !(h.px > 0)) return { ok: false, error: kode + " tidak ditemukan di saham Amerika maupun Indonesia (untuk BEI bisa tulis " + kode + ".JK)" };
+  const key = pasar + ":" + kode;
+  const ada = await db.prepare("SELECT * FROM hsaham_pos WHERE status = 'OPEN' AND pair = ?").bind(key).first();
+  if (ada && !(holdJ(ada.plan, {}) || {}).manual) return { ok: false, error: "HOLD otomatis sedang memegang " + kode + ". Tunggu dijual, atau jual dulu posisinya." };
+  const nominal = m3Angka(b.nominal);
+  if (!(nominal > 0)) return { ok: false, error: "isi nominal Rp yang mau dibeli" };
+  const kas = await hitungKas(db);
+  if (nominal > kas) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
+  const px = h.px, fee = SAHAM.FEE[pasar].beli, lot = HSAHAM_LOT[pasar];
+  const qty = +(Math.floor(nominal / (px * (1 + fee)) / lot) * lot).toFixed(4);
+  if (!(qty > 0)) return { ok: false, error: pasar === "ID" ? "nominal kurang untuk 1 lot " + kode + " (" + idr(px * 100 * (1 + fee)) + ")" : "nominal terlalu kecil" };
+  const biaya = qty * px * (1 + fee);
+  if (biaya < CFG.MIN_ORDER) return { ok: false, error: "nominal minimal " + idr(CFG.MIN_ORDER) };
+  const buka = sahamBuka(pasar, now);
+  let r;
+  if (ada) {
+    const buys = holdJ(ada.buys, []) || [];
+    buys.push({ tag: "M" + (buys.length + 1), price: px, qty, cost: biaya, ts: now });
+    r = await db.prepare("UPDATE hsaham_pos SET buys = ?, qty = qty + ?, cost = cost + ?, last = ? WHERE id = ? AND status = 'OPEN'").bind(JSON.stringify(buys), qty, biaya, px, ada.id).run();
+  } else {
+    const cache = holdJ((await getCfg(db)).saham_cache || "{}", {}) || {};
+    const hs = cache[key] && cache[key].hs;
+    const plan = { manual: true, S: hs ? hs.S : [], R: hs ? hs.R : [], pxTs: now };
+    const buys = [{ tag: "M1", price: px, qty, cost: biaya, ts: now }];
+    r = await db.prepare("INSERT INTO hsaham_pos (pasar, pair, status, plan, buys, sells, qty, cost, proceeds, sl, peak, last, opened_at) SELECT ?, ?, 'OPEN', ?, ?, '[]', ?, ?, 0, NULL, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM hsaham_pos WHERE status = 'OPEN' AND pair = ?)").bind(pasar, key, JSON.stringify(plan), JSON.stringify(buys), qty, biaya, px, px, now, key).run();
+  }
+  if (!r.meta || !r.meta.changes) return { ok: false, error: "posisi " + kode + " berubah, coba lagi" };
+  const jml = pasar === "ID" ? qty / 100 + " lot" : qty + " lembar";
+  await db.batch([
+    simpanKas(db),
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'MANUAL', ?, ?)").bind(now, key,
+      (ada ? "tambah beli" : "beli") + " HOLD saham MANUAL (virtual) " + kode + " · " + jml + " @ " + price(px) + (h.usd ? " ($" + h.usd.toFixed(2) + ")" : "") + " · " + idr(biaya) + " · tidak dijual otomatis" + (buka ? "" : " · bursa tutup, harga penutupan terakhir"))
+  ]);
+  return { ok: true, pasar, kode, qty, harga: px, nominal: biaya, bursa_buka: buka, tambah: !!ada };
+}
+async function hsahamJualManual(env, b) {
+  const db = env.DB;
+  await ensureSchema(db);
+  await db.prepare(HSAHAM_TABLE).run();
+  const p = await db.prepare("SELECT * FROM hsaham_pos WHERE id = ? AND status = 'OPEN'").bind(+b.id).first();
+  if (!p) return { ok: false, error: "posisi tidak ditemukan atau sudah dijual" };
+  const pasar = p.pasar, kode = String(p.pair).split(":")[1], now = Date.now(), lot = HSAHAM_LOT[pasar];
+  let px = null;
+  try { const h = await hsahamHarga(db, pasar, kode, now); px = h && h.px; } catch (e) {}
+  px = px || p.last;
+  if (!(px > 0)) return { ok: false, error: "harga " + kode + " belum tersedia, coba lagi" };
+  const persen = Math.min(100, Math.max(1, +b.persen || 100));
+  let q = persen >= 100 ? p.qty : +(Math.floor(p.qty * persen / 100 / lot) * lot).toFixed(4);
+  if (!(q > 0)) return { ok: false, error: pasar === "ID" ? "minimal jual 1 lot" : "jumlah terlalu kecil" };
+  const semua = q >= p.qty - 1e-9;
+  if (semua) q = p.qty;
+  const hasil = q * px * (1 - SAHAM.FEE[pasar].jual);
+  const sells = holdJ(p.sells || "[]", []) || [];
+  sells.push({ tag: "MANUAL", price: px, qty: q, proceeds: hasil, ts: now });
+  const proceeds = (p.proceeds || 0) + hasil, buka = sahamBuka(pasar, now);
+  let r, pnl = null;
+  if (semua) {
+    pnl = proceeds - p.cost;
+    r = await db.prepare("UPDATE hsaham_pos SET status = 'CLOSED', qty = 0, proceeds = ?, sells = ?, last = ?, closed_at = ?, pnl = ?, pnl_pct = ?, exit_reason = ? WHERE id = ? AND status = 'OPEN'").bind(proceeds, JSON.stringify(sells), px, now, pnl, pnl / p.cost, "jual manual oleh Anda @ " + price(px), p.id).run();
+  } else {
+    r = await db.prepare("UPDATE hsaham_pos SET qty = ?, proceeds = ?, sells = ?, last = ? WHERE id = ? AND status = 'OPEN' AND qty = ?").bind(+(p.qty - q).toFixed(4), proceeds, JSON.stringify(sells), px, p.id, p.qty).run();
+  }
+  if (!r.meta || !r.meta.changes) return { ok: false, error: "posisi berubah atau sudah dijual, muat ulang" };
+  const jml = pasar === "ID" ? q / 100 + " lot" : q + " lembar";
+  await db.batch([
+    simpanKas(db),
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'MANUAL', ?, ?)").bind(now, p.pair,
+      "jual manual HOLD saham (virtual) " + kode + " " + (semua ? "semua " : persen + "% ") + jml + " @ " + price(px) + " · hasil " + idr(hasil) + (semua ? " · PnL total " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")" : "") + (buka ? "" : " · bursa tutup, harga penutupan terakhir"))
+  ]);
+  return { ok: true, kode, harga: px, qty: q, hasil, semua, pnl, pnl_pct: semua ? pnl / p.cost : null, bursa_buka: buka };
 }
 async function hsahamState(db, cfg) {
   await db.prepare(HSAHAM_TABLE).run();
@@ -4427,6 +4538,8 @@ var worker_default = {
         await env.DB.batch([cfgStmt(env.DB, "saham_run", next), env.DB.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'SAHAM', ?, '-', ?)").bind(Date.now(), next === "1" ? "RESUME" : "PAUSE", next === "1" ? "robot saham dijalankan" : "robot saham dijeda (tidak beli baru, posisi tetap dijaga)")]);
         return json({ running: next === "1" });
       }
+      if (url.pathname === "/api/hsaham/beli") return json(await hsahamBeliManual(env, await request.json().catch(() => ({}))));
+      if (url.pathname === "/api/hsaham/jual") return json(await hsahamJualManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hsaham/toggle") {
         const next = (await getCfg(env.DB)).hsaham_run === "0" ? "1" : "0";
         await env.DB.batch([cfgStmt(env.DB, "hsaham_run", next), env.DB.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'HOLD SAHAM', ?, '-', ?)").bind(Date.now(), next === "1" ? "RESUME" : "PAUSE", next === "1" ? "HOLD saham dijalankan" : "HOLD saham dijeda")]);
@@ -4989,6 +5102,13 @@ button{font-family:var(--font)}
       <div class="note" style="margin:-4px 0 10px">Beli bertahap di <b style="color:var(--green)">support S1 · S2 · S3</b> (30% · 30% · 40%), jual bertahap di <b style="color:var(--gold)">resistance R1 · R2 · R3</b>. Hanya saham tren naik, hanya saat bursa buka. Satu modal dengan bot utama.</div>
       <div id="hsInfo" class="note"></div>
       <div class="sh">Posisi dipegang (<span id="hsN">0</span>)</div><div id="hsOpen"></div>
+      <div class="sh">✋ Beli HOLD manual</div>
+      <div class="mform">
+        <input id="hsKode" aria-label="Kode saham" placeholder="Kode saham, mis. BBCA atau AAPL (atau ketuk di daftar bawah)" autocapitalize="characters" autocomplete="off">
+        <input id="hsNom" aria-label="Nominal" inputmode="numeric" placeholder="Nominal Rp, mis. 2.000.000">
+        <button id="hsGo" class="mgo">Beli HOLD manual</button>
+        <div class="note">Posisi manual <b>hanya dijual oleh Anda</b> lewat tombol Jual. Agen AI tidak akan menjual (tanpa stop loss, tanpa jual otomatis di R1·R2·R3, tanpa batas hari) dan tidak menambah beli. Beli lagi kode yang sama = tambah posisi. Saham Indonesia dibeli per lot (100 lembar). Bursa tutup: dicatat di harga penutupan terakhir. Uang virtual, satu modal dengan bot utama.</div>
+      </div>
       <div class="sh">Pantauan area support</div>
       <div class="srow h hrow4"><span>saham · status</span><span>S1</span><span>ke S1</span><span>R1</span></div>
       <div id="hsCand"></div>
@@ -5666,15 +5786,19 @@ function renderHSaham(m){
   $('hsN').textContent = m.open.length;
   $('hsOpen').innerHTML = m.open.map((p) => {
     const fee = p.pasar === 'ID' ? 0.0025 : 0.001, laba = p.qty * p.bid * (1 - fee) + (p.proceeds || 0) - p.cost, g = p.avg ? p.bid / p.avg - 1 : 0;
-    return '<div class="trade live"><div class="t"><b>' + bendera(p.pasar) + ' ' + esc(nm(p.pair)) + ' <span class="bd">HOLD SAHAM</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
+    const man = p.plan && p.plan.manual;
+    return '<div class="trade live"' + (man ? ' style="border-color:#38e1ff"' : '') + '><div class="t"><b>' + bendera(p.pasar) + ' ' + esc(nm(p.pair)) + ' <span class="bd"' + (man ? ' style="color:#38e1ff;border-color:#38e1ff"' : '') + '>' + (man ? 'HOLD MANUAL' : 'HOLD SAHAM') + '</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b> · ' + p.buys.map((b) => b.tag).join('+') + '</span><span>jumlah</span><span>' + p.qty.toLocaleString('id-ID') + ' lembar' + (p.pasar === 'ID' ? ' (' + Math.round(p.qty / 100) + ' lot)' : '') + '</span>' +
       '<span>harga</span><span>rata-rata ' + price(p.avg) + ' · kini ' + price(p.bid) + '</span>' +
-      '<span>support</span><span class="up">' + (p.plan.S || []).map((x) => price(x)).join(' / ') + '</span><span>resistance</span><span style="color:var(--gold)">' + (p.plan.R || []).map((x) => price(x)).join(' / ') + '</span>' +
-      '<span>SL</span><span class="down">' + price(p.sl) + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
-      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span></div></div>';
-  }).join('') || '<div class="empty">Belum ada. Membeli otomatis saat saham tren naik turun ke support S1 dan bursa buka.</div>';
+      ((p.plan.S || []).length ? '<span>support</span><span class="up">' + p.plan.S.map((x) => price(x)).join(' / ') + '</span>' : '') + ((p.plan.R || []).length ? '<span>resistance</span><span style="color:var(--gold)">' + p.plan.R.map((x) => price(x)).join(' / ') + '</span>' : '') +
+      (man ? '<span>jual</span><span style="color:#38e1ff"><b>hanya manual oleh Anda</b> · AI tidak menjual</span>' : '<span>SL</span><span class="down">' + price(p.sl) + '</span>') + '<span>modal</span><span>' + idr(p.cost) + '</span>' +
+      ((p.proceeds || 0) > 0 ? '<span>sudah dijual</span><span>' + idr(p.proceeds) + '</span>' : '') +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span></div>' +
+      '<div class="btns" style="margin-top:8px">' + (p.pasar === 'US' || p.qty >= 200 ? '<button class="hsJual" data-id="' + p.id + '" data-persen="50" data-kode="' + esc(nm(p.pair)) + '" data-kini="' + (p.bid || 0) + '" style="border-color:var(--gold);color:#fff">Jual 50%</button>' : '') +
+      '<button class="hsJual" data-id="' + p.id + '" data-persen="100" data-kode="' + esc(nm(p.pair)) + '" data-kini="' + (p.bid || 0) + '" data-hasil="' + laba + '" style="border-color:var(--red);color:#fff">\u{1F534} Jual semua</button></div></div>';
+  }).join('') || '<div class="empty">Belum ada. Membeli otomatis saat saham tren naik turun ke support S1 dan bursa buka, atau beli manual di bawah.</div>';
   const W = {'SIAP BELI': 'var(--green)', 'TUNGGU TURUN': '#38e1ff', TUNGGU: 'var(--gold)', 'TREN TURUN': 'var(--red)', DATA: 'var(--mute)'};
-  $('hsCand').innerHTML = v && v.kandidat ? v.kandidat.slice(0, 24).map((c) => '<div class="srow hrow4"><span><b>' + bendera(c.pasar) + ' ' + esc(nm(c.pair)) + '</b> <span class="bd" style="color:' + (W[c.status] || '#fff') + ';border-color:' + (W[c.status] || '#fff') + '">' + esc(c.status) + '</span><br><small style="color:var(--mute)">' + esc(c.note || '') + '</small></span>' +
+  $('hsCand').innerHTML = v && v.kandidat ? v.kandidat.slice(0, 24).map((c) => '<div class="srow hrow4 hsPick" data-kode="' + esc(nm(c.pair)) + '" data-pasar="' + c.pasar + '" style="cursor:pointer"><span><b>' + bendera(c.pasar) + ' ' + esc(nm(c.pair)) + '</b> <span class="bd" style="color:' + (W[c.status] || '#fff') + ';border-color:' + (W[c.status] || '#fff') + '">' + esc(c.status) + '</span><br><small style="color:var(--mute)">' + esc(c.note || '') + '</small></span>' +
     '<span>' + (c.S1 ? price(c.S1) : '–') + '</span><span class="' + (c.dist != null && c.dist <= 0.015 ? 'up' : '') + '">' + (c.dist != null ? pct(c.dist, 1) : '–') + '</span><span>' + (c.R1 ? price(c.R1) : '–') + '</span></div>').join('') : '<div class="empty">Menunggu data harian.</div>';
   $('hsHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>' + bendera(p.pasar) + ' ' + esc(nm(p.pair)) + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason || '') + '</span><b class="' + warna(p.pnl) + '">' + sidr(p.pnl) + '</b></div></div>').join('') || '<div class="empty">Belum ada.</div>';
   $('hsTog').textContent = m.running ? '❚❚ jeda HOLD saham' : '▶ jalankan HOLD saham';
@@ -6644,6 +6768,46 @@ $('mtTog').onclick = async () => { if (await post('/api/mtf/toggle')) load(); };
 $('bbTog').onclick = async () => { if (await post('/api/bb/toggle')) load(); };
 $('shTog').onclick = async () => { if (await post('/api/saham/toggle')) load(); };
 $('hsTog').onclick = async () => { if (await post('/api/hsaham/toggle')) load(); };
+let hsPasar = null;
+document.addEventListener('click', (ev) => {
+  const row = ev.target.closest ? ev.target.closest('.hsPick') : null; if (!row) return;
+  $('hsKode').value = row.dataset.kode; hsPasar = row.dataset.pasar; $('hsNom').focus();
+});
+$('hsKode').oninput = () => { hsPasar = null; };
+$('hsGo').onclick = async (ev) => {
+  const btn = ev.currentTarget;
+  const kode = $('hsKode').value.trim().toUpperCase(), nom = $('hsNom').value.trim();
+  if (!kode) { alert('Isi kode saham dulu, mis. BBCA atau AAPL'); return; }
+  if (!nom) { alert('Isi nominal Rp yang mau dibeli'); return; }
+  if (!confirm('Beli ' + kode + ' untuk HOLD MANUAL (virtual) sebesar Rp' + nom + '?\\n\\nPosisi ini TIDAK akan dijual oleh agen AI. Hanya Anda yang bisa menjualnya.')) return;
+  const k = getKey(); if (!k) return;
+  btn.disabled = true; btn.textContent = 'Membeli\u2026';
+  try {
+    const r = await fetch('/api/hsaham/beli?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({kode, nominal: nom, pasar: hsPasar})});
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { try { localStorage.removeItem('ak_key'); } catch(e) {} }
+    if (!r.ok || !j.ok) alert(j.error || 'gagal membeli');
+    else {
+      $('hsKode').value = ''; $('hsNom').value = ''; hsPasar = null; load();
+      alert(j.kode + (j.tambah ? ' ditambah ' : ' dibeli ') + (j.pasar === 'ID' ? (j.qty / 100) + ' lot' : j.qty + ' lembar') + ' @ ' + price(j.harga) + ' = ' + idr(j.nominal) + '.' + (j.bursa_buka ? '' : '\\nBursa tutup: dicatat di harga penutupan terakhir.') + '\\nHanya Anda yang bisa menjualnya.');
+    }
+  } catch (e) { alert('Gagal: ' + e.message); }
+  finally { btn.disabled = false; btn.textContent = 'Beli HOLD manual'; }
+};
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest ? ev.target.closest('.hsJual') : null; if (!btn) return;
+  const persen = +btn.dataset.persen || 100, kode = btn.dataset.kode;
+  if (!confirm('Jual ' + (persen >= 100 ? 'SEMUA' : persen + '%') + ' ' + kode + ' sekarang (virtual) di sekitar harga ' + price(+btn.dataset.kini) + '?')) return;
+  const k = getKey(); if (!k) return;
+  const teks = btn.textContent; btn.disabled = true; btn.textContent = 'Menjual\u2026';
+  try {
+    const r = await fetch('/api/hsaham/jual?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({id: +btn.dataset.id, persen})});
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { try { localStorage.removeItem('ak_key'); } catch(e) {} }
+    if (!r.ok || !j.ok) { alert(j.error || 'gagal menjual'); btn.disabled = false; btn.textContent = teks; }
+    else { alert(j.kode + ' terjual @ ' + price(j.harga) + ', hasil ' + idr(j.hasil) + '.' + (j.semua ? '\\nTotal ' + (j.pnl >= 0 ? 'untung +' : 'rugi -') + idr(Math.abs(j.pnl)) + ' (' + pct(j.pnl_pct) + ') setelah fee.' : '\\nSisa posisi tetap dipegang.') + (j.bursa_buka ? '' : '\\nBursa tutup: harga penutupan terakhir.')); load(); }
+  } catch (e) { alert('gagal: ' + e.message); btn.disabled = false; btn.textContent = teks; }
+});
 $('mcTog').onclick = async () => { if (await post('/api/macd/toggle')) load(); };
 $('aiTog').onclick = async () => { if (await post('/api/ais/toggle')) load(); };
 $('paTog').onclick = async () => { if (await post('/api/paus/toggle')) load(); };
