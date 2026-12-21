@@ -4494,7 +4494,7 @@ async function grafikHarga(env, url) {
     }
   } else {
     try {
-      const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=120", H);
+      const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=140", H);
       if (r.ok) {
         const d = (await r.json()).data || [];
         if (d.length > 5) { rows = d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })); sumber = "OKX"; }
@@ -4502,7 +4502,7 @@ async function grafikHarga(env, url) {
     } catch (e) {}
     if (!rows) {
       try {
-        const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kode + "_USDT&interval=" + tf.gate + "&limit=120", H);
+        const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kode + "_USDT&interval=" + tf.gate + "&limit=140", H);
         if (r.ok) {
           const d = await r.json();
           if (Array.isArray(d) && d.length > 5) { rows = d.map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2], v: +k[6] })); sumber = "Gate"; }
@@ -4512,7 +4512,7 @@ async function grafikHarga(env, url) {
   }
   if (!rows || rows.length < 3) return { ok: false, error: "grafik " + kode + " belum tersedia" };
   rows.sort((a, b) => a.t - b.t);
-  rows = grafikGabung(rows, tf.agg).slice(-120);
+  rows = grafikGabung(rows, tf.agg).slice(-140);
   let kurs = 1;
   if (pasar !== "ID") { try { kurs = await ambilKurs(env.DB); } catch (e) { kurs = 0; } }
   return { ok: true, kode, pasar, tf: tfKey, sumber, kurs, usd: pasar !== "ID", c: rows.map((k) => [k.t, k.o, k.h, k.l, k.c, k.v]) };
@@ -6336,13 +6336,23 @@ async function grMuat(){
     const j = await (await fetch('/api/grafik?kode=' + encodeURIComponent(GR.kode) + '&pasar=' + GR.pasar + '&tf=' + GR.tf)).json();
     if (!j.ok) { $('grInfo').textContent = j.error || 'grafik belum tersedia'; return; }
     const kali = j.usd ? (j.kurs || 0) : 1;
-    GR.d = j.c.map((k) => ({ t: k[0], o: k[1] * (kali || 1), h: k[2] * (kali || 1), l: k[3] * (kali || 1), c: k[4] * (kali || 1), v: k[5], uc: k[4] }));
+    const semua = j.c.map((k) => ({ t: k[0], o: k[1] * (kali || 1), h: k[2] * (kali || 1), l: k[3] * (kali || 1), c: k[4] * (kali || 1), v: k[5], uc: k[4] }));
+    // Bollinger Band 20, 2: garis tengah = rata-rata 20 candle, atas/bawah = tengah ± 2 simpangan baku
+    semua.forEach((k, i) => {
+      if (i < 19) return;
+      const g = semua.slice(i - 19, i + 1).map((y) => y.c), m = g.reduce((a, b) => a + b, 0) / 20;
+      const sd = Math.sqrt(g.reduce((a, b) => a + (b - m) * (b - m), 0) / 20);
+      k.bm = m; k.bu = m + 2 * sd; k.bl = m - 2 * sd;
+    });
+    GR.d = semua.slice(-120);
     GR.usd = j.usd && j.pasar === 'US'; GR.sumber = j.sumber; GR.sel = null;
     const a = GR.d[0], z = GR.d[GR.d.length - 1], g = z.c / a.o - 1;
     $('grHarga').textContent = grRp(z.c);
     $('grUsd').textContent = (GR.usd ? '$' + z.uc.toLocaleString('en-US', {maximumFractionDigits: 2}) + ' · ' : '') + 'sumber ' + j.sumber;
     $('grChg').textContent = pct(g); $('grChg').className = g >= 0 ? 'up' : 'down';
-    $('grInfo').textContent = GR.d.length + ' candle · perubahan dalam rentang grafik. Sentuh & geser grafik untuk melihat harga tiap candle.';
+    const zb = GR.d[GR.d.length - 1], lebarBB = zb.bm ? (zb.bu - zb.bl) / zb.bm : null;
+    const posisi = zb.bm == null ? '' : zb.c >= zb.bu ? 'Harga menembus <b style="color:#38e1ff">band atas</b> (kuat / rawan jenuh beli). ' : zb.c <= zb.bl ? 'Harga menembus <b style="color:#38e1ff">band bawah</b> (lemah / rawan jenuh jual). ' : zb.c >= zb.bm ? 'Harga di atas <b style="color:#ff8a3d">garis tengah</b>. ' : 'Harga di bawah <b style="color:#ff8a3d">garis tengah</b>. ';
+    $('grInfo').innerHTML = posisi + (lebarBB != null ? 'Lebar band ' + (lebarBB * 100).toFixed(1).replace('.', ',') + '%' + (lebarBB < 0.04 ? ' (menyempit, siap bergerak besar)' : '') + '. ' : '') + 'Sentuh & geser grafik untuk melihat harga tiap candle.';
     grGambar();
   } catch (e) { $('grInfo').textContent = 'Gagal memuat: ' + e.message; }
 }
@@ -6352,10 +6362,20 @@ function grGambar(){
   const x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, Hh);
   const d = GR.d; if (!d || !d.length) return;
   const kanan = 64, volH = 40, atas = 8, bawah = Hh - volH - 18, lebar = W - kanan;
-  let hi = Math.max(...d.map((k) => k.h)), lo = Math.min(...d.map((k) => k.l)); const pad = (hi - lo) * 0.06 || hi * 0.01; hi += pad; lo -= pad;
+  let hi = Math.max(...d.map((k) => Math.max(k.h, k.bu || 0))), lo = Math.min(...d.map((k) => Math.min(k.l, k.bl || Infinity))); const pad = (hi - lo) * 0.06 || hi * 0.01; hi += pad; lo -= pad;
   const Y = (p) => atas + (hi - p) / (hi - lo) * (bawah - atas), step = lebar / d.length, bw = Math.max(1, step * 0.65);
   x.font = '11px system-ui,sans-serif'; x.fillStyle = '#7f8bb8'; x.strokeStyle = 'rgba(255,255,255,.06)'; x.lineWidth = 1;
   for (let i = 0; i <= 4; i++) { const p = lo + (hi - lo) * i / 4, y = Y(p); x.beginPath(); x.moveTo(0, y); x.lineTo(lebar, y); x.stroke(); x.fillText(grSk(p), lebar + 4, y + 4); }
+  // Bollinger Band: area biru muda, garis atas/bawah biru, garis tengah oranye
+  const bb = d.map((k, i) => ({ i, k })).filter((o) => o.k.bm != null), BX = (i) => i * step + step / 2;
+  if (bb.length > 1) {
+    x.beginPath(); bb.forEach((o, n) => n ? x.lineTo(BX(o.i), Y(o.k.bu)) : x.moveTo(BX(o.i), Y(o.k.bu)));
+    for (let n = bb.length - 1; n >= 0; n--) x.lineTo(BX(bb[n].i), Y(bb[n].k.bl));
+    x.closePath(); x.fillStyle = 'rgba(56,225,255,.08)'; x.fill();
+    const garis = (key, warna) => { x.beginPath(); bb.forEach((o, n) => n ? x.lineTo(BX(o.i), Y(o.k[key])) : x.moveTo(BX(o.i), Y(o.k[key]))); x.strokeStyle = warna; x.lineWidth = 1.4; x.stroke(); };
+    garis('bu', 'rgba(56,225,255,.85)'); garis('bl', 'rgba(56,225,255,.85)'); garis('bm', 'rgba(255,138,61,.9)'); x.lineWidth = 1;
+    x.font = 'bold 11px system-ui,sans-serif'; x.fillStyle = '#38e1ff'; x.fillText('BB 20,2', 4, atas + 12); x.font = '11px system-ui,sans-serif';
+  }
   const vmax = Math.max(...d.map((k) => k.v)) || 1;
   d.forEach((k, i) => {
     const cx = i * step + step / 2, naik = k.c >= k.o, w = naik ? '#2fe36b' : '#ff4d6d';
@@ -6370,7 +6390,8 @@ function grGambar(){
     const k = d[GR.sel], cx = GR.sel * step + step / 2;
     x.strokeStyle = 'rgba(255,255,255,.5)'; x.beginPath(); x.moveTo(cx, atas); x.lineTo(cx, Hh - 14); x.stroke();
     const g = k.c / k.o - 1;
-    $('grInfo').innerHTML = '<b style="color:#fff">' + grJam(k.t) + '</b> · buka ' + grRp(k.o) + ' · tinggi ' + grRp(k.h) + ' · rendah ' + grRp(k.l) + ' · tutup <b class="' + (g >= 0 ? 'up' : 'down') + '">' + grRp(k.c) + ' (' + pct(g) + ')</b>';
+    $('grInfo').innerHTML = '<b style="color:#fff">' + grJam(k.t) + '</b> · buka ' + grRp(k.o) + ' · tinggi ' + grRp(k.h) + ' · rendah ' + grRp(k.l) + ' · tutup <b class="' + (g >= 0 ? 'up' : 'down') + '">' + grRp(k.c) + ' (' + pct(g) + ')</b>' +
+      (k.bm != null ? '<br><span style="color:#38e1ff">BB atas ' + grRp(k.bu) + '</span> · <span style="color:#ff8a3d">tengah ' + grRp(k.bm) + '</span> · <span style="color:#38e1ff">bawah ' + grRp(k.bl) + '</span>' : '');
   }
 }
 function grSentuh(ev){
