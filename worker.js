@@ -38,6 +38,8 @@ var CFG = {
   // v4: "Belajar dari akurasi" hanya menilai 30 sinyal terakhir per label
   // Versi aturan sinyal: statistik akurasi dihitung ulang dari versi ini
   MAX_SPREAD: 5e-3,
+  BOT_MAX_SPREAD: 3e-3,
+  // filter no.1 (21 Des 2026, data 92 sinyal): bot utama hanya beli bila spread <= 0,3% (spread > 0,3% hanya menang 12%)
   // Rug Check: spread bid/ask maks 0,5%
   MAX_CHG24: 0.1,
   // v5: tolak koin yang sudah naik > 10% dalam 24 jam (sebelumnya 20%)
@@ -833,7 +835,7 @@ async function runCycle(env, source = "cron") {
     add("MARKET REGIME", regime === "NAIK" ? 1 : regime === "TURUN" && !trenBoleh(c) ? -2 : 0, regime === "TURUN" && trenBoleh(c) ? (peluang2[c.pair] == null ? "turun, peluang belum diketahui" : `turun, tapi peluang naik 2%+ ${Math.round(peluang2[c.pair] * 100)}%`) : regime.toLowerCase());
     const lr0 = learnAll[c.lbl], lr = lr0 && lr0.n ? lr0 : null;
     add("EVALUATOR", lr && lr.n >= 10 ? (lr.exp > 0 ? 1 : -1) : 0, lr ? `${c.lbl} ${Math.round(lr.acc * 100)}% dari ${lr.n}` : "belum ada rapor");
-    add("RUG CHECK", c.spread <= CFG.MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 ? 0 : -3, c.chg24 > CFG.MAX_CHG24 ? "kejar pucuk" : c.spread > CFG.MAX_SPREAD ? "spread lebar" : "aman");
+    add("RUG CHECK", c.spread <= CFG.BOT_MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 ? 0 : -3, c.chg24 > CFG.MAX_CHG24 ? "kejar pucuk" : c.spread > CFG.BOT_MAX_SPREAD ? "spread lebar" : "aman");
     const total = v.reduce((a, x) => a + x.n, 0);
     return { total, v, ok: total >= CFG.DEWAN_MIN };
   };
@@ -927,7 +929,7 @@ async function runCycle(env, source = "cron") {
       if (pendPairs.has(c.pair)) continue;
       pendPairs.add(c.pair);
       sigNew++;
-      const rugOk = c.spread <= CFG.MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 ? 1 : 0;
+      const rugOk = c.spread <= CFG.BOT_MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 ? 1 : 0;
       stmts.push(db.prepare("INSERT INTO signals (pair, ts, entry, mult, chg15, chg1h, chg24, spread, grp, rug, src, score, lbl, ver, sl, btc_ok, buy_ratio, pred, vote) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(c.pair, now, c.ask, c.mult, c.chg15, c.chg1h, c.chg24, c.spread, sigGroup(c.mult), rugOk, src, c.score, c.lbl, CFG.SIG_VER, slFor(c), btcDayOk === false ? 0 : 1, radar[c.pair] && radar[c.pair].ratio != null ? radar[c.pair].ratio : null, predOf[c.pair] ?? null, dewanOf[c.pair] ? dewanOf[c.pair].total : null));
     }
@@ -940,7 +942,7 @@ async function runCycle(env, source = "cron") {
   const lolos = [];
   for (const c of flagged) {
     // usulan uang asli (Mode 3) tetap memakai aturan ketat: tidak ada usulan selama BTC harian turun
-    if (c.spread <= CFG.MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 && c.mult <= CFG.AKURASI_MAX_MULT && c.chg15 <= CFG.AKURASI_MAX_CHG15 && (c.ask - c.last) / c.last <= CFG.SLIP_CAP && !marketBad && btcDayOk !== false && c.score >= CFG.MIN_SCORE && !(learn[c.lbl] && learn[c.lbl].blocked) && !(dewanOf[c.pair] && !dewanOf[c.pair].ok)) {
+    if (c.spread <= CFG.BOT_MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 && c.mult <= CFG.AKURASI_MAX_MULT && c.chg15 <= CFG.AKURASI_MAX_CHG15 && (c.ask - c.last) / c.last <= CFG.SLIP_CAP && !marketBad && btcDayOk !== false && c.score >= CFG.MIN_SCORE && !(learn[c.lbl] && learn[c.lbl].blocked) && !(dewanOf[c.pair] && !dewanOf[c.pair].ok)) {
       lolos.push({ pair: c.pair, ask: c.ask, bid: c.bid, last: c.last, alasan: "skor " + c.score + " (" + c.lbl + ") \xB7 vol " + c.mult.toFixed(1) + "\xD7 \xB7 " + pct(c.chg15) + " dlm 15m \xB7 " + pct(c.chg1h) + " dlm 1j \xB7 spread " + pct(c.spread) });
     }
     if (stillOpen.some((p) => p.pair === c.pair)) continue;
@@ -955,7 +957,7 @@ async function runCycle(env, source = "cron") {
       continue;
     }
     const fails = [];
-    if (c.spread > CFG.MAX_SPREAD) fails.push(`spread ${pct(c.spread)} terlalu lebar`);
+    if (c.spread > CFG.BOT_MAX_SPREAD) fails.push(`spread ${pct(c.spread)} terlalu lebar`);
     if (c.chg24 > CFG.MAX_CHG24) fails.push(`sudah ${pct(c.chg24)} dlm 24j (kejar pucuk)`);
     if (c.chg1h != null && c.chg1h > CFG.MAX_CHG1H) fails.push(`sudah ${pct(c.chg1h)} dlm 1j (kejar pucuk)`);
     if (c.mult > CFG.AKURASI_MAX_MULT) fails.push(`filter akurasi: volume ${c.mult.toFixed(1)}\xD7 > ${CFG.AKURASI_MAX_MULT}\xD7 (data: hanya menang 36%)`);
@@ -4154,7 +4156,7 @@ __name(evaluatorRun, "evaluatorRun");
 async function signalStats(db) {
   const agg = "COUNT(*) AS n, SUM(CASE WHEN status = 'WIN' THEN 1 ELSE 0 END) AS w, SUM(CASE WHEN status = 'LOSS' THEN 1 ELSE 0 END) AS l, SUM(CASE WHEN status = 'TIMEOUT' THEN 1 ELSE 0 END) AS t, AVG(ret) AS avg_ret, AVG(CASE WHEN status = 'WIN' THEN ret END) AS avg_win, AVG(CASE WHEN status != 'WIN' THEN ret END) AS avg_loss";
   const done = `status != 'PENDING' AND COALESCE(ver, 1) >= ${CFG.SIG_VER}`;
-  const akurSql = `CASE WHEN mult <= ${CFG.AKURASI_MAX_MULT} AND chg15 >= ${CFG.MIN_CHG15} AND chg15 <= ${CFG.AKURASI_MAX_CHG15} AND spread <= ${CFG.MAX_SPREAD} THEN 1 ELSE 0 END`;
+  const akurSql = `CASE WHEN mult <= ${CFG.AKURASI_MAX_MULT} AND chg15 >= ${CFG.MIN_CHG15} AND chg15 <= ${CFG.AKURASI_MAX_CHG15} AND spread <= ${CFG.BOT_MAX_SPREAD} THEN 1 ELSE 0 END`;
   const fak = (await db.prepare(`SELECT ${akurSql} AS ok, ${agg} FROM signals WHERE status != 'PENDING' GROUP BY ok`).all()).results;
   const [all, rug, grp, pend, recent, lbl] = await Promise.all([
     db.prepare(`SELECT ${agg} FROM signals WHERE ${done}`).first(),
