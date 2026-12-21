@@ -4794,7 +4794,8 @@ button{font-family:var(--font)}
 .txov.on{display:flex}
 .grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
-.grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
+.grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
+.grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
 .wl .wrow.klik{cursor:pointer}.wl .wrow.klik:active{background:#16204a}
 .txhd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #22306a}
 .txhd b{font-size:18px}.txhd button{background:none;border:1.5px solid #3b4a8a;color:#fff;border-radius:10px;padding:6px 12px;font-size:15px}
@@ -5427,7 +5428,7 @@ button{font-family:var(--font)}
 <div class="txov" id="grOv" style="background:#050816"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
 <div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
-<div class="grbox"><canvas id="grCv"></canvas></div><div class="grinfo" id="grInfo">Sentuh & geser grafik untuk melihat harga tiap candle.</div></div></div>
+<div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="grinfo" id="grInfo">Sentuh & geser grafik untuk melihat harga tiap candle.</div></div></div>
 <div class="txov" id="txOv"><div class="txhd"><b id="txJudul">📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
 <div class="txbody"><div class="txsum" id="txSum"></div><div class="trseg" id="txSeg" style="margin:0 0 10px;grid-template-columns:repeat(3,1fr)"><button data-f="all">Semua</button><button data-f="open">Dipegang</button><button data-f="closed">Selesai</button><button data-f="menang">✅ Menang</button><button data-f="kalah">❌ Kalah</button></div><div id="txList"></div></div></div>
 <nav class="nav" id="nav">
@@ -6327,11 +6328,35 @@ var GR = { kode: '', pasar: 'KRIPTO', tf: '1J', d: null, sel: null };
 function grBuka(kode, pasar){ GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; grMuat(); }
 function grTutup(){ $('grOv').classList.remove('on'); document.body.style.overflow = ''; }
 function grRp(x){ return x >= 1000 ? 'Rp' + Math.round(x).toLocaleString('id-ID') : x >= 1 ? 'Rp' + x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : 'Rp' + x.toPrecision(4).replace('.', ','); }
+function grSR(d){
+  // Support/resistance dari titik balik (swing): low/high yang lebih rendah/tinggi dari 2 candle kiri & kanan.
+  // Level berdekatan digabung. S1 = support terdekat di bawah harga, R1 = resistance terdekat di atas harga.
+  const n = d.length, last = d[n - 1].c, lows = [], highs = [];
+  for (let i = 2; i < n - 2; i++) {
+    if (d[i].l <= d[i - 1].l && d[i].l <= d[i - 2].l && d[i].l <= d[i + 1].l && d[i].l <= d[i + 2].l) lows.push(d[i].l);
+    if (d[i].h >= d[i - 1].h && d[i].h >= d[i - 2].h && d[i].h >= d[i + 1].h && d[i].h >= d[i + 2].h) highs.push(d[i].h);
+  }
+  const rata = d.reduce((a, k) => a + (k.h - k.l), 0) / n / last, jarak = Math.max(0.003, rata * 0.8);
+  const gabung = (arr, turun) => { const out = []; for (const v of arr.sort((a, b) => turun ? b - a : a - b)) if (!out.length || Math.abs(v / out[out.length - 1] - 1) > jarak) out.push(v); return out; };
+  let S = gabung(lows.filter((v) => v < last * (1 - jarak / 3)), true).slice(0, 3);
+  let R = gabung(highs.filter((v) => v > last * (1 + jarak / 3)), false).slice(0, 3);
+  const lo = Math.min(...d.map((k) => k.l)), hi = Math.max(...d.map((k) => k.h));
+  if (S.length < 3 && lo < last && !S.some((v) => Math.abs(v / lo - 1) <= jarak)) S = gabung([...S, lo], true).slice(0, 3);
+  if (R.length < 3 && hi > last && !R.some((v) => Math.abs(v / hi - 1) <= jarak)) R = gabung([...R, hi], false).slice(0, 3);
+  // Level masih kurang (harga di titik terendah/tertinggi grafik): isi dengan pivot point klasik dari 24 candle terakhir
+  const sp = new Set(), rp = new Set(), b = d.slice(-24), H = Math.max(...b.map((k) => k.h)), L = Math.min(...b.map((k) => k.l)), P = (H + L + last) / 3;
+  let pS = [2 * P - H, P - (H - L), L - 2 * (H - P)], pR = [2 * P - L, P + (H - L), H + 2 * (P - L)];
+  for (let k = 1; S.length < 3 && k <= 6; k++) pS.push(L - (H - L) * (k + 1));
+  for (let k = 1; R.length < 3 && k <= 6; k++) pR.push(H + (H - L) * (k + 1));
+  for (const v of pS.sort((a, b) => b - a)) { if (S.length >= 3) break; const ujung = S.length ? S[S.length - 1] : last; if (v > 0 && v < ujung * (1 - jarak)) { S.push(v); sp.add(S.length - 1); } }
+  for (const v of pR.sort((a, b) => a - b)) { if (R.length >= 3) break; const ujung = R.length ? R[R.length - 1] : last; if (v > ujung * (1 + jarak)) { R.push(v); rp.add(R.length - 1); } }
+  return { S, R, sp, rp };
+}
 function grSk(x){ return x >= 1e9 ? (x / 1e9).toFixed(2).replace('.', ',') + ' M' : x >= 1e6 ? (x / 1e6).toFixed(2).replace('.', ',') + ' jt' : x >= 1000 ? Math.round(x).toLocaleString('id-ID') : x >= 1 ? x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : x.toPrecision(3).replace('.', ','); }
 function grJam(t){ const d = new Date(t); return GR.tf === '1H' ? d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) : d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) + ' ' + d.toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}); }
 async function grMuat(){
   document.querySelectorAll('#grTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === GR.tf));
-  $('grInfo').textContent = 'Memuat grafik…'; GR.d = null; grGambar();
+  $('grInfo').textContent = 'Memuat grafik…'; $('grSr').innerHTML = ''; GR.d = null; GR.sr = null; grGambar();
   try {
     const j = await (await fetch('/api/grafik?kode=' + encodeURIComponent(GR.kode) + '&pasar=' + GR.pasar + '&tf=' + GR.tf)).json();
     if (!j.ok) { $('grInfo').textContent = j.error || 'grafik belum tersedia'; return; }
@@ -6345,6 +6370,7 @@ async function grMuat(){
       k.bm = m; k.bu = m + 2 * sd; k.bl = m - 2 * sd;
     });
     GR.d = semua.slice(-120);
+    GR.sr = grSR(GR.d);
     GR.usd = j.usd && j.pasar === 'US'; GR.sumber = j.sumber; GR.sel = null;
     const a = GR.d[0], z = GR.d[GR.d.length - 1], g = z.c / a.o - 1;
     $('grHarga').textContent = grRp(z.c);
@@ -6352,7 +6378,10 @@ async function grMuat(){
     $('grChg').textContent = pct(g); $('grChg').className = g >= 0 ? 'up' : 'down';
     const zb = GR.d[GR.d.length - 1], lebarBB = zb.bm ? (zb.bu - zb.bl) / zb.bm : null;
     const posisi = zb.bm == null ? '' : zb.c >= zb.bu ? 'Harga menembus <b style="color:#38e1ff">band atas</b> (kuat / rawan jenuh beli). ' : zb.c <= zb.bl ? 'Harga menembus <b style="color:#38e1ff">band bawah</b> (lemah / rawan jenuh jual). ' : zb.c >= zb.bm ? 'Harga di atas <b style="color:#ff8a3d">garis tengah</b>. ' : 'Harga di bawah <b style="color:#ff8a3d">garis tengah</b>. ';
-    $('grInfo').innerHTML = posisi + (lebarBB != null ? 'Lebar band ' + (lebarBB * 100).toFixed(1).replace('.', ',') + '%' + (lebarBB < 0.04 ? ' (menyempit, siap bergerak besar)' : '') + '. ' : '') + 'Sentuh & geser grafik untuk melihat harga tiap candle.';
+    const sr = GR.sr, sel = (arr, h, cls, piv) => [0, 1, 2].map((i) => '<span class="' + cls + '"><b>' + h + (i + 1) + (piv.has(i) ? '<sup style="color:var(--mute);font-weight:600">p</sup>' : '') + '</b>' + (arr[i] ? grRp(arr[i]) + ' <small style="color:var(--mute)">' + pct(arr[i] / zb.c - 1, 1) + '</small>' : '–') + '</span>');
+    const rs = sel(sr.R, 'R', 'r', sr.rp), ss = sel(sr.S, 'S', 's', sr.sp);
+    $('grSr').innerHTML = [rs[2], ss[0], rs[1], ss[1], rs[0], ss[2]].join('');
+    $('grInfo').innerHTML = posisi + (lebarBB != null ? 'Lebar band ' + (lebarBB * 100).toFixed(1).replace('.', ',') + '%' + (lebarBB < 0.04 ? ' (menyempit, siap bergerak besar)' : '') + '. ' : '') + 'S/R dari titik balik harga di grafik' + (sr.sp.size || sr.rp.size ? ', <sup>p</sup> = dari pivot point karena belum ada titik balik' : '') + '. Sentuh & geser grafik untuk melihat harga tiap candle.';
     grGambar();
   } catch (e) { $('grInfo').textContent = 'Gagal memuat: ' + e.message; }
 }
@@ -6362,7 +6391,7 @@ function grGambar(){
   const x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, Hh);
   const d = GR.d; if (!d || !d.length) return;
   const kanan = 64, volH = 40, atas = 8, bawah = Hh - volH - 18, lebar = W - kanan;
-  let hi = Math.max(...d.map((k) => Math.max(k.h, k.bu || 0))), lo = Math.min(...d.map((k) => Math.min(k.l, k.bl || Infinity))); const pad = (hi - lo) * 0.06 || hi * 0.01; hi += pad; lo -= pad;
+  let hi = Math.max(...d.map((k) => Math.max(k.h, k.bu || 0)), ...(GR.sr ? GR.sr.R : [])), lo = Math.min(...d.map((k) => Math.min(k.l, k.bl || Infinity)), ...(GR.sr ? GR.sr.S : [])); const pad = (hi - lo) * 0.06 || hi * 0.01; hi += pad; lo -= pad;
   const Y = (p) => atas + (hi - p) / (hi - lo) * (bawah - atas), step = lebar / d.length, bw = Math.max(1, step * 0.65);
   x.font = '11px system-ui,sans-serif'; x.fillStyle = '#7f8bb8'; x.strokeStyle = 'rgba(255,255,255,.06)'; x.lineWidth = 1;
   for (let i = 0; i <= 4; i++) { const p = lo + (hi - lo) * i / 4, y = Y(p); x.beginPath(); x.moveTo(0, y); x.lineTo(lebar, y); x.stroke(); x.fillText(grSk(p), lebar + 4, y + 4); }
@@ -6375,6 +6404,14 @@ function grGambar(){
     const garis = (key, warna) => { x.beginPath(); bb.forEach((o, n) => n ? x.lineTo(BX(o.i), Y(o.k[key])) : x.moveTo(BX(o.i), Y(o.k[key]))); x.strokeStyle = warna; x.lineWidth = 1.4; x.stroke(); };
     garis('bu', 'rgba(56,225,255,.85)'); garis('bl', 'rgba(56,225,255,.85)'); garis('bm', 'rgba(255,138,61,.9)'); x.lineWidth = 1;
     x.font = 'bold 11px system-ui,sans-serif'; x.fillStyle = '#38e1ff'; x.fillText('BB 20,2', 4, atas + 12); x.font = '11px system-ui,sans-serif';
+  }
+  if (GR.sr) {
+    x.setLineDash([6, 4]); x.font = 'bold 10.5px system-ui,sans-serif';
+    const lvl = (v, nama, warna) => { const y = Y(v); if (y < atas || y > bawah) return; x.strokeStyle = warna; x.globalAlpha = .9; x.beginPath(); x.moveTo(0, y); x.lineTo(lebar, y); x.stroke(); x.globalAlpha = 1;
+      const tw = x.measureText(nama).width + 8; x.fillStyle = warna; x.fillRect(lebar - tw - 2, y - 8, tw, 15); x.fillStyle = '#000'; x.fillText(nama, lebar - tw + 2, y + 4); };
+    GR.sr.S.forEach((v, i) => lvl(v, 'S' + (i + 1), '#2fe36b'));
+    GR.sr.R.forEach((v, i) => lvl(v, 'R' + (i + 1), '#ff6b8a'));
+    x.setLineDash([]); x.font = '11px system-ui,sans-serif';
   }
   const vmax = Math.max(...d.map((k) => k.v)) || 1;
   d.forEach((k, i) => {
