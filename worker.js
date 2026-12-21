@@ -4455,6 +4455,68 @@ function authed(request, env) {
   return Boolean(env.ADMIN_KEY) && k === env.ADMIN_KEY;
 }
 __name(authed, "authed");
+// ===================== GRAFIK HARGA (diketuk dari watchlist) =====================
+// Kripto: candle OKX (cadangan Gate) dalam USDT, dikonversi ke Rupiah. Saham: candle Yahoo.
+var GRAFIK_TF = {
+  "15m": { okx: "15m", gate: "15m", yRange: "5d", yInt: "15m", agg: 1 },
+  "1J": { okx: "1H", gate: "1h", yRange: "1mo", yInt: "60m", agg: 1 },
+  "4J": { okx: "4H", gate: "4h", yRange: "3mo", yInt: "60m", agg: 4 },
+  "1H": { okx: "1Dutc", gate: "1d", yRange: "6mo", yInt: "1d", agg: 1 }
+};
+function grafikGabung(rows, n) {
+  if (n <= 1) return rows;
+  const out = [];
+  for (let i = 0; i < rows.length; i += n) {
+    const g = rows.slice(i, i + n);
+    out.push({ t: g[0].t, o: g[0].o, h: Math.max(...g.map((k) => k.h)), l: Math.min(...g.map((k) => k.l)), c: g[g.length - 1].c, v: g.reduce((a, k) => a + k.v, 0) });
+  }
+  return out;
+}
+async function grafikHarga(env, url) {
+  const tfKey = GRAFIK_TF[url.searchParams.get("tf")] ? url.searchParams.get("tf") : "1J", tf = GRAFIK_TF[tfKey];
+  const pasar = url.searchParams.get("pasar") || "KRIPTO";
+  const kode = String(url.searchParams.get("kode") || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 15);
+  if (!kode) return { ok: false, error: "kode kosong" };
+  const H = { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } };
+  let rows = null, sumber = "";
+  if (pasar === "US" || pasar === "ID") {
+    const ticker = pasar === "ID" ? kode + ".JK" : kode;
+    for (const host of ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]) {
+      try {
+        const r = await fetch("https://" + host + "/v8/finance/chart/" + encodeURIComponent(ticker) + "?range=" + tf.yRange + "&interval=" + tf.yInt, H);
+        if (!r.ok) continue;
+        const x = (await r.json()).chart.result[0], q = x.indicators.quote[0];
+        rows = [];
+        x.timestamp.forEach((t, i) => { if (q.close[i] != null && q.open[i] != null) rows.push({ t: t * 1e3, o: q.open[i], h: q.high[i], l: q.low[i], c: q.close[i], v: q.volume[i] || 0 }); });
+        sumber = "Yahoo";
+        break;
+      } catch (e) {}
+    }
+  } else {
+    try {
+      const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=120", H);
+      if (r.ok) {
+        const d = (await r.json()).data || [];
+        if (d.length > 5) { rows = d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })); sumber = "OKX"; }
+      }
+    } catch (e) {}
+    if (!rows) {
+      try {
+        const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kode + "_USDT&interval=" + tf.gate + "&limit=120", H);
+        if (r.ok) {
+          const d = await r.json();
+          if (Array.isArray(d) && d.length > 5) { rows = d.map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2], v: +k[6] })); sumber = "Gate"; }
+        }
+      } catch (e) {}
+    }
+  }
+  if (!rows || rows.length < 3) return { ok: false, error: "grafik " + kode + " belum tersedia" };
+  rows.sort((a, b) => a.t - b.t);
+  rows = grafikGabung(rows, tf.agg).slice(-120);
+  let kurs = 1;
+  if (pasar !== "ID") { try { kurs = await ambilKurs(env.DB); } catch (e) { kurs = 0; } }
+  return { ok: true, kode, pasar, tf: tfKey, sumber, kurs, usd: pasar !== "ID", c: rows.map((k) => [k.t, k.o, k.h, k.l, k.c, k.v]) };
+}
 var worker_default = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -4484,6 +4546,14 @@ var worker_default = {
       return new Response(DASHBOARD_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     if (url.pathname === "/api/transaksi") return json(await semuaTransaksiSelesai(env));
+    if (url.pathname === "/api/grafik") {
+      const kunci = new Request(url.origin + "/api/grafik?" + url.searchParams.toString()), cache = caches.default;
+      const lama = await cache.match(kunci).catch(() => null);
+      if (lama) return lama;
+      const res = new Response(JSON.stringify(await grafikHarga(env, url)), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=60" } });
+      ctx && ctx.waitUntil && ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
+      return res;
+    }
     if (url.pathname === "/api/state") {
       try { return json(await getState(env)); } catch (e) {
         const habis = /daily row|exceeded D1|free tier/i.test(e.message);
@@ -4722,6 +4792,10 @@ button{font-family:var(--font)}
   background:linear-gradient(90deg,color-mix(in srgb,var(--a) 22%,#0b1129),#0b1129 80%);box-shadow:0 0 14px color-mix(in srgb,var(--a) 40%,transparent)}
 .txov{position:fixed;inset:0;z-index:80;background:#050816f2;display:none;flex-direction:column}
 .txov.on{display:flex}
+.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
+.grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
+.grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
+.wl .wrow.klik{cursor:pointer}.wl .wrow.klik:active{background:#16204a}
 .txhd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #22306a}
 .txhd b{font-size:18px}.txhd button{background:none;border:1.5px solid #3b4a8a;color:#fff;border-radius:10px;padding:6px 12px;font-size:15px}
 .txbody{overflow:auto;padding:10px 14px 40px;flex:1}
@@ -5350,6 +5424,10 @@ button{font-family:var(--font)}
 
 <div class="foot" id="foot">Paper trading · uang virtual · bukan saran investasi</div>
 
+<div class="txov" id="grOv" style="background:#050816"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
+<div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
+<div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
+<div class="grbox"><canvas id="grCv"></canvas></div><div class="grinfo" id="grInfo">Sentuh & geser grafik untuk melihat harga tiap candle.</div></div></div>
 <div class="txov" id="txOv"><div class="txhd"><b id="txJudul">📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
 <div class="txbody"><div class="txsum" id="txSum"></div><div class="trseg" id="txSeg" style="margin:0 0 10px;grid-template-columns:repeat(3,1fr)"><button data-f="all">Semua</button><button data-f="open">Dipegang</button><button data-f="closed">Selesai</button><button data-f="menang">✅ Menang</button><button data-f="kalah">❌ Kalah</button></div><div id="txList"></div></div></div>
 <nav class="nav" id="nav">
@@ -6169,7 +6247,7 @@ function renderWatchSaham(s){
   const held = new Set(((sh.open) || []).map((p) => String(p.pair).split(':')[1]));
   const usd = (x) => '$' + Number(x).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const rp = (x) => Math.round(x).toLocaleString('id-ID');
-  const row = (t) => '<div class="wrow"><span class="ci" style="--c:' + (SW_PASAR === 'US' ? '#ff8a3d' : '#ff5d8f') + '">' + esc(t.kode.slice(0, 4)) + '</span>' +
+  const row = (t) => '<div class="wrow klik" data-gk="' + esc(t.kode) + '" data-gp="' + SW_PASAR + '"><span class="ci" style="--c:' + (SW_PASAR === 'US' ? '#ff8a3d' : '#ff5d8f') + '">' + esc(t.kode.slice(0, 4)) + '</span>' +
     '<span><b>' + esc(t.kode) + (held.has(t.kode) ? ' <span style="color:var(--green);font-size:11px">●</span>' : '') + (t.cmd ? ' <span class="pk ' + t.cmd + '">' + t.cmd + '</span>' : '') + '</b>' +
     (t.why ? '<small class="pkw">' + esc(t.why) + '</small>' : '') + '</span>' +
     '<span class="px">' + (t.px == null ? '–' : SW_PASAR === 'US' ? usd(t.nat != null ? t.nat : t.px / (v.kurs || 1)) + '<br><small style="color:var(--mute);font-weight:600">Rp' + rp(t.px) + '</small>' : 'Rp' + rp(t.px)) + '</span>' +
@@ -6243,6 +6321,68 @@ document.addEventListener('click', async (ev) => {
     TX_SELESAI = null; txBuka();
   } catch (e) { alert('gagal: ' + e.message); btn.disabled = false; btn.textContent = '\u{1F534} Jual manual'; }
 });
+
+// ===== Grafik harga (ketuk koin / saham di watchlist) =====
+var GR = { kode: '', pasar: 'KRIPTO', tf: '1J', d: null, sel: null };
+function grBuka(kode, pasar){ GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; grMuat(); }
+function grTutup(){ $('grOv').classList.remove('on'); document.body.style.overflow = ''; }
+function grRp(x){ return x >= 1000 ? 'Rp' + Math.round(x).toLocaleString('id-ID') : x >= 1 ? 'Rp' + x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : 'Rp' + x.toPrecision(4).replace('.', ','); }
+function grSk(x){ return x >= 1e9 ? (x / 1e9).toFixed(2).replace('.', ',') + ' M' : x >= 1e6 ? (x / 1e6).toFixed(2).replace('.', ',') + ' jt' : x >= 1000 ? Math.round(x).toLocaleString('id-ID') : x >= 1 ? x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : x.toPrecision(3).replace('.', ','); }
+function grJam(t){ const d = new Date(t); return GR.tf === '1H' ? d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) : d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) + ' ' + d.toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}); }
+async function grMuat(){
+  document.querySelectorAll('#grTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === GR.tf));
+  $('grInfo').textContent = 'Memuat grafik…'; GR.d = null; grGambar();
+  try {
+    const j = await (await fetch('/api/grafik?kode=' + encodeURIComponent(GR.kode) + '&pasar=' + GR.pasar + '&tf=' + GR.tf)).json();
+    if (!j.ok) { $('grInfo').textContent = j.error || 'grafik belum tersedia'; return; }
+    const kali = j.usd ? (j.kurs || 0) : 1;
+    GR.d = j.c.map((k) => ({ t: k[0], o: k[1] * (kali || 1), h: k[2] * (kali || 1), l: k[3] * (kali || 1), c: k[4] * (kali || 1), v: k[5], uc: k[4] }));
+    GR.usd = j.usd && j.pasar === 'US'; GR.sumber = j.sumber; GR.sel = null;
+    const a = GR.d[0], z = GR.d[GR.d.length - 1], g = z.c / a.o - 1;
+    $('grHarga').textContent = grRp(z.c);
+    $('grUsd').textContent = (GR.usd ? '$' + z.uc.toLocaleString('en-US', {maximumFractionDigits: 2}) + ' · ' : '') + 'sumber ' + j.sumber;
+    $('grChg').textContent = pct(g); $('grChg').className = g >= 0 ? 'up' : 'down';
+    $('grInfo').textContent = GR.d.length + ' candle · perubahan dalam rentang grafik. Sentuh & geser grafik untuk melihat harga tiap candle.';
+    grGambar();
+  } catch (e) { $('grInfo').textContent = 'Gagal memuat: ' + e.message; }
+}
+function grGambar(){
+  const cv = $('grCv'), dpr = window.devicePixelRatio || 1, W = cv.clientWidth || 340, Hh = 300;
+  cv.width = W * dpr; cv.height = Hh * dpr;
+  const x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, Hh);
+  const d = GR.d; if (!d || !d.length) return;
+  const kanan = 64, volH = 40, atas = 8, bawah = Hh - volH - 18, lebar = W - kanan;
+  let hi = Math.max(...d.map((k) => k.h)), lo = Math.min(...d.map((k) => k.l)); const pad = (hi - lo) * 0.06 || hi * 0.01; hi += pad; lo -= pad;
+  const Y = (p) => atas + (hi - p) / (hi - lo) * (bawah - atas), step = lebar / d.length, bw = Math.max(1, step * 0.65);
+  x.font = '11px system-ui,sans-serif'; x.fillStyle = '#7f8bb8'; x.strokeStyle = 'rgba(255,255,255,.06)'; x.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const p = lo + (hi - lo) * i / 4, y = Y(p); x.beginPath(); x.moveTo(0, y); x.lineTo(lebar, y); x.stroke(); x.fillText(grSk(p), lebar + 4, y + 4); }
+  const vmax = Math.max(...d.map((k) => k.v)) || 1;
+  d.forEach((k, i) => {
+    const cx = i * step + step / 2, naik = k.c >= k.o, w = naik ? '#2fe36b' : '#ff4d6d';
+    x.fillStyle = naik ? 'rgba(47,227,107,.25)' : 'rgba(255,77,109,.25)'; const vh = k.v / vmax * volH; x.fillRect(cx - bw / 2, Hh - 14 - vh, bw, vh);
+    x.strokeStyle = w; x.beginPath(); x.moveTo(cx, Y(k.h)); x.lineTo(cx, Y(k.l)); x.stroke();
+    x.fillStyle = w; const y1 = Y(Math.max(k.o, k.c)), y2 = Y(Math.min(k.o, k.c)); x.fillRect(cx - bw / 2, y1, bw, Math.max(1, y2 - y1));
+  });
+  const z = d[d.length - 1], yz = Y(z.c); x.setLineDash([4, 3]); x.strokeStyle = '#ffd23f'; x.beginPath(); x.moveTo(0, yz); x.lineTo(lebar, yz); x.stroke(); x.setLineDash([]);
+  x.fillStyle = '#ffd23f'; x.fillRect(lebar, yz - 9, kanan, 18); x.fillStyle = '#000'; x.font = 'bold 11px system-ui,sans-serif'; x.fillText(grSk(z.c), lebar + 4, yz + 4);
+  x.fillStyle = '#7f8bb8'; x.font = '11px system-ui,sans-serif'; x.fillText(grJam(d[0].t), 2, Hh - 2); const tz = grJam(z.t); x.fillText(tz, lebar - x.measureText(tz).width, Hh - 2);
+  if (GR.sel != null && d[GR.sel]) {
+    const k = d[GR.sel], cx = GR.sel * step + step / 2;
+    x.strokeStyle = 'rgba(255,255,255,.5)'; x.beginPath(); x.moveTo(cx, atas); x.lineTo(cx, Hh - 14); x.stroke();
+    const g = k.c / k.o - 1;
+    $('grInfo').innerHTML = '<b style="color:#fff">' + grJam(k.t) + '</b> · buka ' + grRp(k.o) + ' · tinggi ' + grRp(k.h) + ' · rendah ' + grRp(k.l) + ' · tutup <b class="' + (g >= 0 ? 'up' : 'down') + '">' + grRp(k.c) + ' (' + pct(g) + ')</b>';
+  }
+}
+function grSentuh(ev){
+  if (!GR.d) return; const cv = $('grCv'), r = cv.getBoundingClientRect(), p = ev.touches ? ev.touches[0] : ev;
+  const lebar = r.width - 64, i = Math.floor((p.clientX - r.left) / (lebar / GR.d.length));
+  GR.sel = Math.max(0, Math.min(GR.d.length - 1, i)); grGambar(); if (ev.cancelable) ev.preventDefault();
+}
+document.addEventListener('click', (ev) => { const row = ev.target.closest ? ev.target.closest('.wrow.klik') : null; if (row) grBuka(row.dataset.gk, row.dataset.gp); });
+$('grX').onclick = grTutup;
+document.querySelectorAll('#grTf button').forEach((b) => b.onclick = () => { GR.tf = b.dataset.tf; grMuat(); });
+$('grCv').addEventListener('touchstart', grSentuh, {passive: false}); $('grCv').addEventListener('touchmove', grSentuh, {passive: false}); $('grCv').addEventListener('mousemove', grSentuh);
+window.addEventListener('resize', () => { if ($('grOv').classList.contains('on')) grGambar(); });
 
 function renderSeller(v){
   const on = $('slOn');
@@ -6666,7 +6806,7 @@ function render(s){
   const w = c.watch || [];
   $('watch').innerHTML = w.length ? w.map((t) => {
     const k = sym(t.pair);
-    return '<div class="wrow"><span class="ci" style="--c:' + (COIN[k] || '#3b4a8a') + '">' + esc(k.slice(0, 4)) + '</span>' +
+    return '<div class="wrow klik" data-gk="' + esc(k) + '" data-gp="KRIPTO"><span class="ci" style="--c:' + (COIN[k] || '#3b4a8a') + '">' + esc(k.slice(0, 4)) + '</span>' +
       '<b>' + esc(k) + '/IDR</b><span class="px">' + wprice(t.last) + '</span>' +
       '<span class="ch ' + (t.chg24 >= 0 ? 'up' : 'down') + '">' + pct(t.chg24) + '</span></div>';
   }).join('') : '<div class="empty">Menunggu siklus berikutnya untuk memuat harga…</div>';
