@@ -2020,10 +2020,12 @@ async function robotJualManual(env, b) {
   const db = env.DB;
   await ensureSchema(db);
   const t = String(b.tabel || ""), id = +b.id;
-  const NAMA = { trades: "BOT UTAMA", mtf_pos: "TRADER", macd_pos: "MACD", paus_pos: "ROBOT PAUS", bb_pos: "BOLLINGER", ais_pos: "AI SCORE" };
+  const NAMA = { trades: "BOT UTAMA", mtf_pos: "TRADER", macd_pos: "MACD", paus_pos: "ROBOT PAUS", bb_pos: "BOLLINGER", ais_pos: "AI SCORE", saham_pos: "ROBOT SAHAM" };
   if (!NAMA[t]) return { ok: false, error: "robot tidak dikenal" };
+  if (t === "saham_pos") await db.prepare(SAHAM_TABLE).run();
   const p = await db.prepare("SELECT * FROM " + t + " WHERE id = ? AND status = 'OPEN'").bind(id).first();
   if (!p) return { ok: false, error: "posisi tidak ditemukan atau sudah dijual" };
+  if ((t === "saham_pos" || t === "macd_pos") && String(p.pair).includes(":")) return sahamJualManualPos(db, t, NAMA[t], p);
   if (!/_idr$/.test(p.pair)) return { ok: false, error: "jual manual hanya untuk posisi kripto" };
   let tk;
   try { tk = (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
@@ -2053,6 +2055,23 @@ async function robotJualManual(env, b) {
     db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'MANUAL', ?, ?)").bind(now, p.pair, "jual manual " + NAMA[t] + " (virtual) @ " + price(bid) + " \xB7 PnL " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")")
   ]);
   return { ok: true, pair: sym(p.pair), harga: bid, pnl, pnl_pct: pnl / p.cost };
+}
+// Jual manual posisi saham (Robot Saham / MACD saham): harga terbaru dari Yahoo, cadangan harga terakhir
+async function sahamJualManualPos(db, t, nama, p) {
+  const pasar = t === "saham_pos" ? p.pasar : p.tf, kode = String(p.pair).split(":")[1], now = Date.now();
+  if (!SAHAM.FEE[pasar]) return { ok: false, error: "pasar saham tidak dikenal" };
+  let px = null;
+  try { const h = await hsahamHarga(db, pasar, kode, now); px = h && h.px; } catch (e) {}
+  px = px || p.last || p.entry;
+  if (!(px > 0)) return { ok: false, error: "harga " + kode + " belum tersedia, coba lagi" };
+  const pnl = p.qty * px * (1 - SAHAM.FEE[pasar].jual) - p.cost, buka = sahamBuka(pasar, now);
+  const r = await db.prepare("UPDATE " + t + " SET status = 'CLOSED', exit = ?, last = ?, pnl = ?, pnl_pct = ?, exit_reason = ?, closed_at = ? WHERE id = ? AND status = 'OPEN'").bind(px, px, pnl, pnl / p.cost, "jual manual oleh Anda @ " + price(px), now, p.id).run();
+  if (!r.meta || !r.meta.changes) return { ok: false, error: "posisi sudah dijual" };
+  await db.batch([
+    simpanKas(db),
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'MANUAL', ?, ?)").bind(now, p.pair, "jual manual " + nama + " (virtual) " + kode + " @ " + price(px) + " \xB7 PnL " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")" + (buka ? "" : " \xB7 bursa tutup, harga penutupan terakhir"))
+  ]);
+  return { ok: true, pair: kode, harga: px, pnl, pnl_pct: pnl / p.cost, bursa_buka: buka };
 }
 async function holdJualManual(env, b) {
   const db = env.DB;
@@ -4710,6 +4729,8 @@ button{font-family:var(--font)}
 .txrow .a{display:flex;justify-content:space-between;align-items:center;gap:8px}.txrow .a b{font-size:15px}
 .txrow .rb{font-size:10.5px;font-weight:800;letter-spacing:.4px;padding:1px 7px;border-radius:6px;background:#1a2350;color:#c5cbe6}
 .txrow .m{font-size:12px;color:var(--mute);margin-top:3px;line-height:1.35}
+.txrow .txJual{display:block;width:100%;margin-top:8px;padding:9px 10px;border-radius:10px;border:1.5px solid var(--red,#ff4d6d);background:rgba(255,77,109,.12);color:#fff;font-weight:800;font-size:13.5px}
+.txrow .txJual:disabled{opacity:.55}
 .agent:last-child{margin-bottom:0}
 /* ===== Robot avatar (Pusat Komando) ===== */
 .rbot{flex:none;width:66px;height:72px;filter:drop-shadow(0 0 10px var(--a))}
@@ -6165,16 +6186,16 @@ function txBuka(f){ if (typeof f === 'string') TX_F = f; $('txOv').classList.add
 function txTutup(){ $('txOv').classList.remove('on'); document.body.style.overflow = ''; }
 function txDipegang(s){
   const NM = {'1J': '1 JAM', '1H': '1 HARI', '2H': '2 HARI', '3H': '3 HARI', '1M': '1 MINGGU', US: 'SAHAM AMERIKA', ID: 'SAHAM INDONESIA'}, out = [];
-  const add = (robot, p, entry, nilai) => out.push({ robot, pair: p.pair, entry, bid: p.bid, cost: p.cost, pnl: nilai - p.cost, opened_at: p.opened_at, alasan: p.alasan || p.entry_reason || p.det || '', open: true });
-  for (const p of s.open || []) add('BOT UTAMA', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE) + (p.part_proceeds || 0));
-  for (const p of (s.mtf && s.mtf.open) || []) add('TRADER ' + NM[p.tf], p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE));
-  for (const p of (s.bb && s.bb.open) || []) add('BOLLINGER ' + NM[p.tf], p, p.avg, p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0));
-  for (const p of (s.hold && s.hold.open) || []) add('HOLD', p, p.avg || (p.qty ? p.cost / p.qty : 0), p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0));
-  for (const p of (s.saham && s.saham.open) || []) add(NM[p.pasar], p, p.entry, p.qty * p.bid * (1 - (p.pasar === 'ID' ? 0.0025 : 0.001)));
-  for (const p of (s.hsaham && s.hsaham.open) || []) add('HOLD ' + NM[p.pasar], p, p.avg, p.qty * p.bid * (1 - (p.pasar === 'ID' ? 0.0025 : 0.001)) + (p.proceeds || 0));
-  for (const p of (s.ais && s.ais.open) || []) add('AI SCORE', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0));
-  for (const p of (s.paus && s.paus.open) || []) add('ROBOT PAUS', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE));
-  for (const p of (s.macd && s.macd.open) || []) add('MACD ' + NM[p.tf], p, p.entry, p.qty * p.bid * (1 - (p.tf === 'ID' ? 0.0025 : p.tf === 'US' ? 0.001 : s.cfg.FEE)));
+  const add = (robot, p, entry, nilai, tabel) => out.push({ robot, pair: p.pair, entry, bid: p.bid, cost: p.cost, pnl: nilai - p.cost, opened_at: p.opened_at, alasan: p.alasan || p.entry_reason || p.det || '', open: true, id: p.id, tabel });
+  for (const p of s.open || []) add('BOT UTAMA', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE) + (p.part_proceeds || 0), 'trades');
+  for (const p of (s.mtf && s.mtf.open) || []) add('TRADER ' + NM[p.tf], p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE), 'mtf_pos');
+  for (const p of (s.bb && s.bb.open) || []) add('BOLLINGER ' + NM[p.tf], p, p.avg, p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0), 'bb_pos');
+  for (const p of (s.hold && s.hold.open) || []) add('HOLD', p, p.avg || (p.qty ? p.cost / p.qty : 0), p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0), 'hold_pos');
+  for (const p of (s.saham && s.saham.open) || []) add(NM[p.pasar], p, p.entry, p.qty * p.bid * (1 - (p.pasar === 'ID' ? 0.0025 : 0.001)), 'saham_pos');
+  for (const p of (s.hsaham && s.hsaham.open) || []) add('HOLD ' + NM[p.pasar], p, p.avg, p.qty * p.bid * (1 - (p.pasar === 'ID' ? 0.0025 : 0.001)) + (p.proceeds || 0), 'hsaham_pos');
+  for (const p of (s.ais && s.ais.open) || []) add('AI SCORE', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0), 'ais_pos');
+  for (const p of (s.paus && s.paus.open) || []) add('ROBOT PAUS', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE), 'paus_pos');
+  for (const p of (s.macd && s.macd.open) || []) add('MACD ' + NM[p.tf], p, p.entry, p.qty * p.bid * (1 - (p.tf === 'ID' ? 0.0025 : p.tf === 'US' ? 0.001 : s.cfg.FEE)), 'macd_pos');
   return out.sort((a, b) => (b.opened_at || 0) - (a.opened_at || 0));
 }
 function txRender(){
@@ -6197,9 +6218,29 @@ function txRender(){
     return '<div class="txrow" style="--c:' + warnaR(x.robot) + '"><div class="a"><b>' + esc(nmP(x.pair)) + ' <span class="rb">' + esc(x.robot) + '</span></b><b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + pct(g) + '</b></div>' +
       '<div class="m">' + (x.open ? '🟢 DIPEGANG · beli ' + tglS(x.opened_at) + ' · ' + price(x.entry) + ' → kini ' + price(x.bid) : '✔ SELESAI · ' + tglS(x.opened_at) + ' → ' + tglS(x.closed_at) + ' · ' + price(x.entry) + ' → ' + price(x.exit)) + '</div>' +
       '<div class="m">modal ' + idr(x.cost) + ' · hasil <b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + sidr(x.pnl) + '</b>' + (x.open ? ' (belum dijual)' : '') + '</div>' +
-      ((x.why || x.alasan) ? '<div class="m">' + esc(x.open ? x.alasan : (x.why || '')) + '</div>' : '') + '</div>';
+      ((x.why || x.alasan) ? '<div class="m">' + esc(x.open ? x.alasan : (x.why || '')) + '</div>' : '') +
+      (x.open && x.id != null && x.tabel ? '<button class="txJual" data-t="' + x.tabel + '" data-id="' + x.id + '" data-nama="' + esc(nmP(x.pair)) + '" data-kini="' + (x.bid || 0) + '" data-hasil="' + x.pnl + '">\u{1F534} Jual manual</button>' : '') + '</div>';
   }).join('') : '<div class="empty">' + (TX_SELESAI == null && TX_F !== 'open' ? 'Memuat…' : 'Belum ada transaksi.') + '</div>';
 }
+
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest ? ev.target.closest('.txJual') : null; if (!btn) return;
+  const t = btn.dataset.t, id = +btn.dataset.id, nama = btn.dataset.nama, hs = +btn.dataset.hasil || 0;
+  if (!confirm('Jual SEMUA ' + nama + ' sekarang (virtual) di sekitar harga ' + price(+btn.dataset.kini) + '?\\nPerkiraan hasil: ' + (hs >= 0 ? '+' : '-') + idr(Math.abs(hs)) + ' setelah fee.')) return;
+  const k = getKey(); if (!k) return;
+  const url = t === 'hold_pos' ? '/api/hold/jual' : t === 'hsaham_pos' ? '/api/hsaham/jual' : '/api/jual';
+  const body = t === 'hold_pos' ? {id} : t === 'hsaham_pos' ? {id, persen: 100} : {tabel: t, id};
+  btn.disabled = true; btn.textContent = 'Menjual\u2026';
+  try {
+    const r = await fetch(url + '?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { try { localStorage.removeItem('ak_key'); } catch(e) {} }
+    if (!r.ok || !j.ok) { alert(j.error || 'gagal menjual'); btn.disabled = false; btn.textContent = '\u{1F534} Jual manual'; return; }
+    alert((j.pair || j.kode || nama) + ' terjual @ ' + price(j.harga) + '.' + (j.pnl != null ? '\\nHasil: ' + (j.pnl >= 0 ? 'untung +' : 'rugi -') + idr(Math.abs(j.pnl)) + ' (' + pct(j.pnl_pct) + ') setelah fee.' : '') + (j.bursa_buka === false ? '\\nBursa tutup: harga penutupan terakhir.' : ''));
+    try { await load(); } catch (e) {}
+    TX_SELESAI = null; txBuka();
+  } catch (e) { alert('gagal: ' + e.message); btn.disabled = false; btn.textContent = '\u{1F534} Jual manual'; }
+});
 
 function renderSeller(v){
   const on = $('slOn');
