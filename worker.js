@@ -3074,6 +3074,9 @@ var SAHAM = {
   FEE: { US: { beli: 0.001, jual: 0.001 }, ID: { beli: 0.0015, jual: 0.0025 } },
   LOT: { US: 1, ID: 100 },
   JEDA: 3 * 864e5,
+  // Pantauan khusus di paling atas daftar saham AS. ETF 3x harian: hanya dipantau, TIDAK dibeli otomatis (SL 3% terlalu sempit)
+  KHUSUS_US: { SOXS: "ETF 3\xD7 kebalikan semikonduktor \xB7 naik saat chip turun", SOXL: "ETF 3\xD7 semikonduktor \xB7 naik saat chip naik" },
+  SEGAR_KHUSUS: 15 * 6e4,
   INDEKS_US: "SPY",       // S&P 500: dipantau agen MARKET REGIME, tidak dibeli
   DEWAN_MIN_US: 2         // saham AS dibeli hanya bila suara Dewan AI >= 2 dan RUG CHECK lolos
 };
@@ -3167,12 +3170,12 @@ async function sahamCycle(env, o) {
   // ---- perbarui data (bergiliran, pasar yang sedang buka didahulukan) ----
   const antre = [];
   const dipegang = (await db.prepare("SELECT DISTINCT pasar, pair FROM saham_pos WHERE status = 'OPEN'").all()).results;
-  const daftarKode = (pasar) => [...new Set([...SAHAM[pasar], ...(pasar === "US" ? [SAHAM.INDEKS_US] : []), ...dipegang.filter((p) => p.pasar === pasar).map((p) => String(p.pair).split(":")[1])])];
+  const daftarKode = (pasar) => [...new Set([...SAHAM[pasar], ...(pasar === "US" ? [...Object.keys(SAHAM.KHUSUS_US), SAHAM.INDEKS_US] : []), ...dipegang.filter((p) => p.pasar === pasar).map((p) => String(p.pair).split(":")[1])])];
   for (const pasar of ["US", "ID"]) for (const kode of daftarKode(pasar)) {
     const key = pasar + ":" + kode, x = cache[key];
-    const umur = x ? now - x.ts : Infinity, batas = buka[pasar] ? SAHAM.SEGAR_BUKA : SAHAM.SEGAR_TUTUP;
+    const umur = x ? now - x.ts : Infinity, khusus = pasar === "US" && kode in SAHAM.KHUSUS_US, batas = buka[pasar] ? (khusus ? SAHAM.SEGAR_KHUSUS : SAHAM.SEGAR_BUKA) : SAHAM.SEGAR_TUTUP;
     const kurang = x && !x.err && (x.chg == null || !(x.a && x.a.macd) || !x.hs);
-    if (umur >= batas || kurang) antre.push({ pasar, kode, key, prio: (buka[pasar] ? 0 : 1e15) + (x && !kurang ? x.ts : 0) });
+    if (umur >= batas || kurang) antre.push({ pasar, kode, key, prio: khusus ? -1 : (buka[pasar] ? 0 : 1e15) + (x && !kurang ? x.ts : 0) });
   }
   antre.sort((a, b) => a.prio - b.prio);
   await Promise.all(antre.slice(0, SAHAM.FETCH_PER_CYCLE).map(async (q) => {
@@ -3319,6 +3322,7 @@ async function sahamCycle(env, o) {
     const pr = sahamPerintah(x, sisa.find((p) => p.pair === key));
     return { kode, nat: x.nat ?? null, px: x.px, chg: x.chg ?? null, pxTs: x.pxTs, cmd: pr && pr.k, why: pr && pr.r };
   });
+  view.watch.US.unshift(...Object.entries(SAHAM.KHUSUS_US).map(([kode, why]) => { const x = cache["US:" + kode] || {}; return { kode, khusus: 1, why, nat: x.nat ?? null, px: x.px > 0 ? x.px : null, chg: x.chg ?? null, pxTs: x.pxTs }; }));
   stmts.push(cfgStmt(db, "saham_cache", JSON.stringify(cache)), cfgStmt(db, "saham_view", JSON.stringify(view)));
   if (cfg.saham_error) stmts.push(cfgStmt(db, "saham_error", ""));
   stmts.push(simpanKas(db));
@@ -5099,7 +5103,7 @@ button{font-family:var(--font)}
   background:linear-gradient(90deg,color-mix(in srgb,var(--a) 22%,#0b1129),#0b1129 80%);box-shadow:0 0 14px color-mix(in srgb,var(--a) 40%,transparent)}
 .txov{position:fixed;inset:0;z-index:80;background:#050816f2;display:none;flex-direction:column}
 .txov.on{display:flex}
-.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
+.swkh{border:1.5px solid #ffd23f;border-radius:14px;padding:4px 10px;margin:8px 0 10px;background:#ffd23f0d}.swkh .sh{margin:6px 0 2px;color:#ffd23f}.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
 .grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
 .grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
@@ -6590,9 +6594,9 @@ function renderTrans(s){
 var SW_PASAR = 'US';
 try { SW_PASAR = localStorage.getItem('kb_swp') || 'US'; } catch (e) {}
 function renderWatchSaham(s){
-  const sh = s.saham || {}, v = sh.view, W = v && v.watch ? v.watch[SW_PASAR] || [] : [];
+  const sh = s.saham || {}, v = sh.view, W0 = v && v.watch ? v.watch[SW_PASAR] || [] : [], KH = W0.filter((t) => t.khusus), W = W0.filter((t) => !t.khusus);
   document.querySelectorAll('#swSeg button').forEach((b) => b.classList.toggle('on', b.dataset.w === SW_PASAR));
-  const held = new Set(((sh.open) || []).map((p) => String(p.pair).split(':')[1]));
+  const held = new Set([...(sh.open || []), ...((s.hsaham && s.hsaham.open) || [])].map((p) => String(p.pair).split(':')[1]));
   const usd = (x) => '$' + Number(x).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const rp = (x) => Math.round(x).toLocaleString('id-ID');
   const row = (t) => '<div class="wrow klik" data-gk="' + esc(t.kode) + '" data-gp="' + SW_PASAR + '"><span class="ci" style="--c:' + (SW_PASAR === 'US' ? '#ff8a3d' : '#ff5d8f') + '">' + esc(t.kode.slice(0, 4)) + '</span>' +
@@ -6600,7 +6604,7 @@ function renderWatchSaham(s){
     (t.why ? '<small class="pkw">' + esc(t.why) + '</small>' : '') + '</span>' +
     '<span class="px">' + (t.px == null ? '–' : SW_PASAR === 'US' ? usd(t.nat != null ? t.nat : t.px / (v.kurs || 1)) + '<br><small style="color:var(--mute);font-weight:600">Rp' + rp(t.px) + '</small>' : 'Rp' + rp(t.px)) + '</span>' +
     '<span class="ch ' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : pct(t.chg)) + '</span></div>';
-  $('swatch').innerHTML = W.length ? W.slice(0, 8).map(row).join('') : '<div class="empty">Menunggu data saham (sekitar 1 jam setelah robot saham aktif)…</div>';
+  $('swatch').innerHTML = (KH.length ? '<div class="swkh"><div class="sh">⭐ Pantauan khusus · tidak dibeli otomatis</div>' + KH.map(row).join('') + '</div>' : '') + (W.length ? W.slice(0, 8).map(row).join('') : '<div class="empty">Menunggu data saham (sekitar 1 jam setelah robot saham aktif)…</div>');
   $('swatch2').innerHTML = W.slice(8).map(row).join('');
   $('swMore').textContent = 'Lihat semua ' + W.length + ' saham ' + (SW_PASAR === 'US' ? 'Amerika' : 'Indonesia');
   const buka = v && v.buka ? v.buka[SW_PASAR] : false;
