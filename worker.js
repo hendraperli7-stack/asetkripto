@@ -6719,7 +6719,9 @@ var GZ = { a: 0, n: 0, len: 0, def: 0, min: 12 };
 var GR = { kode: '', pasar: 'KRIPTO', tf: '1J', d: null, sel: null };
 function grBuka(kode, pasar, aksi){ const ab = $('grAksi'); GR.aksi = aksi || null; ab.style.display = aksi ? '' : 'none'; if (aksi) ab.textContent = aksi.label; GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; grMuat(); }
 function grTutup(){ $('grOv').classList.remove('on'); document.body.style.overflow = ''; }
-function grRp(x){ return x >= 1000 ? 'Rp' + Math.round(x).toLocaleString('id-ID') : x >= 1 ? 'Rp' + x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : 'Rp' + x.toPrecision(4).replace('.', ','); }
+// Grafik saham AS tampil dalam dolar, kripto dan saham Indonesia dalam Rupiah
+function grUang(x){ return '$' + (x >= 1 ? x.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : x.toPrecision(4)); }
+function grRp(x){ return GR.usd ? grUang(x) : x >= 1000 ? 'Rp' + Math.round(x).toLocaleString('id-ID') : x >= 1 ? 'Rp' + x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : 'Rp' + x.toPrecision(4).replace('.', ','); }
 function grSR(d){
   // Support/resistance dari titik balik (swing): low/high yang lebih rendah/tinggi dari 2 candle kiri & kanan.
   // Level berdekatan digabung. S1 = support terdekat di bawah harga, R1 = resistance terdekat di atas harga.
@@ -6744,7 +6746,7 @@ function grSR(d){
   for (const v of pR.sort((a, b) => a - b)) { if (R.length >= 3) break; const ujung = R.length ? R[R.length - 1] : last; if (v > ujung * (1 + jarak)) { R.push(v); rp.add(R.length - 1); } }
   return { S, R, sp, rp };
 }
-function grSk(x){ return x >= 1e9 ? (x / 1e9).toFixed(2).replace('.', ',') + ' M' : x >= 1e6 ? (x / 1e6).toFixed(2).replace('.', ',') + ' jt' : x >= 1000 ? Math.round(x).toLocaleString('id-ID') : x >= 1 ? x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : x.toPrecision(3).replace('.', ','); }
+function grSk(x){ return GR.usd ? grUang(x) : x >= 1e9 ? (x / 1e9).toFixed(2).replace('.', ',') + ' M' : x >= 1e6 ? (x / 1e6).toFixed(2).replace('.', ',') + ' jt' : x >= 1000 ? Math.round(x).toLocaleString('id-ID') : x >= 1 ? x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : x.toPrecision(3).replace('.', ','); }
 function grJam(t){ const d = new Date(t); return GR.tf === '1H' ? d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) : d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) + ' ' + d.toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}); }
 async function grMuat(){
   document.querySelectorAll('#grTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === GR.tf));
@@ -6752,7 +6754,8 @@ async function grMuat(){
   try {
     const j = await (await fetch('/api/grafik?kode=' + encodeURIComponent(GR.kode) + '&pasar=' + GR.pasar + '&tf=' + GR.tf)).json();
     if (!j.ok) { $('grInfo').textContent = j.error || 'grafik belum tersedia'; return; }
-    const kali = j.usd ? (j.kurs || 0) : 1;
+    GR.usd = j.usd && j.pasar === 'US';
+    const kali = j.usd && !GR.usd ? (j.kurs || 0) : 1;
     const semua = j.c.map((k) => ({ t: k[0], o: k[1] * (kali || 1), h: k[2] * (kali || 1), l: k[3] * (kali || 1), c: k[4] * (kali || 1), v: k[5], uc: k[4] }));
     // Bollinger Band 20, 2: garis tengah = rata-rata 20 candle, atas/bawah = tengah ± 2 simpangan baku
     semua.forEach((k, i) => {
@@ -6764,10 +6767,10 @@ async function grMuat(){
     GR.d = semua.length > 60 ? semua.slice(19) : semua;
     const awal = GR.d.slice(-120); // tampilan awal, dasar S/R dan persen perubahan
     GR.sr = grSR(awal); GZ.len = GR.d.length; GZ.def = awal.length; zoomReset(GZ);
-    GR.usd = j.usd && j.pasar === 'US'; GR.sumber = j.sumber; GR.sel = null;
+    GR.sumber = j.sumber; GR.sel = null;
     const a = awal[0], z = GR.d[GR.d.length - 1], g = z.c / a.o - 1;
     $('grHarga').textContent = grRp(z.c);
-    $('grUsd').textContent = (GR.usd ? '$' + z.uc.toLocaleString('en-US', {maximumFractionDigits: 2}) + ' · ' : '') + 'sumber ' + j.sumber;
+    $('grUsd').textContent = (GR.usd && j.kurs ? 'Rp' + Math.round(z.uc * j.kurs).toLocaleString('id-ID') + ' · ' : '') + 'sumber ' + j.sumber;
     $('grChg').textContent = pct(g); $('grChg').className = g >= 0 ? 'up' : 'down';
     const zb = GR.d[GR.d.length - 1], lebarBB = zb.bm ? (zb.bu - zb.bl) / zb.bm : null;
     const posisi = zb.bm == null ? '' : zb.c >= zb.bu ? 'Harga menembus <b style="color:#38e1ff">band atas</b> (kuat / rawan jenuh beli). ' : zb.c <= zb.bl ? 'Harga menembus <b style="color:#38e1ff">band bawah</b> (lemah / rawan jenuh jual). ' : zb.c >= zb.bm ? 'Harga di atas <b style="color:#ff8a3d">garis tengah</b>. ' : 'Harga di bawah <b style="color:#ff8a3d">garis tengah</b>. ';
