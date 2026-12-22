@@ -4793,7 +4793,7 @@ button{font-family:var(--font)}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
 .grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
 .grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
-.wl .wrow.klik{cursor:pointer}.wl .wrow.klik:active{background:#16204a}
+.gklik:active{background:#16204a}.wl .wrow.klik{cursor:pointer}.wl .wrow.klik:active{background:#16204a}
 .txhd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #22306a}
 .txhd b{font-size:18px}.txhd button{background:none;border:1.5px solid #3b4a8a;color:#fff;border-radius:10px;padding:6px 12px;font-size:15px}
 .txbody{overflow:auto;padding:10px 14px 40px;flex:1}
@@ -6422,7 +6422,7 @@ function grSentuh(ev){
   const lebar = r.width - 64, i = Math.floor((p.clientX - r.left) / (lebar / GR.d.length));
   GR.sel = Math.max(0, Math.min(GR.d.length - 1, i)); grGambar(); if (ev.cancelable) ev.preventDefault();
 }
-document.addEventListener('click', (ev) => { const row = ev.target.closest ? ev.target.closest('.wrow.klik') : null; if (row) grBuka(row.dataset.gk, row.dataset.gp); });
+document.addEventListener('click', (ev) => { const row = ev.target.closest ? ev.target.closest('.wrow.klik, .gklik') : null; if (row) grBuka(row.dataset.gk, row.dataset.gp); });
 $('grX').onclick = grTutup;
 $('grAksi').onclick = () => { const a = GR.aksi; grTutup(); if (a) setTimeout(a.fn, 50); };
 document.querySelectorAll('#grTf button').forEach((b) => b.onclick = () => { GR.tf = b.dataset.tf; grMuat(); });
@@ -6790,7 +6790,7 @@ function renderSig(s){
 
 function renderRamai(s){
   const c = s.cycle || {}, now = c.ramai || [], hist = (c.ramaiHist || []).filter((x) => !now.some((y) => y.pair === x.pair));
-  const row = (x, jam) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) 64px 74px 52px"><span><b>$' + esc(sym(x.pair)) + '</b> <span style="color:var(--mute);font-size:10.5px">' + (jam ? tm(x.ts) : 'dlm ' + esc(x.dlm)) + '</span></span><span class="up">' + pct(x.naik) + '</span><span style="color:#ff9a4a">' + Math.round(x.ratio * 100) + '% beli</span><span>' + x.mult.toFixed(1) + '\xD7</span></div>';
+  const row = (x, jam) => '<div class="srow gklik" data-gk="' + esc(sym(x.pair)) + '" data-gp="KRIPTO" style="grid-template-columns:minmax(0,1fr) 64px 74px 52px;cursor:pointer"><span><b>$' + esc(sym(x.pair)) + '</b> <span style="color:var(--mute);font-size:10.5px">' + (jam ? tm(x.ts) : 'dlm ' + esc(x.dlm)) + '</span></span><span class="up">' + pct(x.naik) + '</span><span style="color:#ff9a4a">' + Math.round(x.ratio * 100) + '% beli</span><span>' + x.mult.toFixed(1) + '\xD7</span></div>';
   $('rmAge').textContent = c.ts ? tm(c.ts) : '';
   $('rmNow').innerHTML = now.length ? now.map((x) => row(x, false)).join('') : '<div class="empty">Belum ada koin yang cocok saat ini.</div>';
   $('rmHist').innerHTML = hist.length ? '<div class="sh">Pemberitahuan sebelumnya</div>' + hist.map((x) => row(x, true)).join('') : '';
