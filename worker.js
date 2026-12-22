@@ -1764,7 +1764,7 @@ var HOLD = {
 };
 var holdStable = /^(usdt|usdc|busd|dai|tusd|fdusd|usde|pyusd|idrt|bidr|eurt|xaut|paxg|wbtc|steth|weth|usdg|rlusd|usd1|usdd|usds|usdp|gusd|lusd|susd|crvusd|frax|eurc|eurs|usdq|usdr|usdx|usda|usdb|usd0|usdy|ousg|buidl|wsteth|cbbtc|weeth|xsgd|bfusd)_idr$/;
 // DAFTAR TUNGGU BELI: pesanan Anda yang dibeli otomatis (virtual) begitu harga turun ke harga tunggu
-var ANTRE = { MAKS: 10, HARI: 14, MIN_X: 0.5 };
+var ANTRE = { MAKS: 15, CEK_SAHAM: 2, HARI: 14, MIN_X: 0.5 };
 var ANTRE_TABLE = "CREATE TABLE IF NOT EXISTS hold_antre (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, target REAL, nominal REAL, dari TEXT, note TEXT, created_at INTEGER, klaim_at INTEGER, done_at INTEGER)";
 async function holdSchema(db) {
   await db.batch([db.prepare(HOLD_TABLE), db.prepare(ANTRE_TABLE)]);
@@ -2116,7 +2116,53 @@ async function holdJualManual(env, b) {
   ]);
   return { ok: true, pair: sym(p.pair), harga: bid, hasil, pnl, pnl_pct: pnl / p.cost };
 }
+// Harga tunggu saham AS disimpan dalam dolar (tidak ikut goyang karena kurs), saham Indonesia & kripto dalam Rupiah
+const antreHarga = (pair, v) => String(pair).startsWith("US:") ? "$" + (v >= 1 ? v.toFixed(2) : v.toPrecision(4)) : price(v);
+const antreNama = (pair) => /^(US|ID):/.test(pair) ? pair.slice(3) : sym(pair);
+function usdAngka(x) {
+  let t = String(x ?? "").replace(/[$\s]|usd/gi, "");
+  if (t.lastIndexOf(",") > t.lastIndexOf(".")) t = t.replace(/\./g, "").replace(",", "."); else t = t.replace(/,/g, "");
+  const v = Number(t);
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+async function antreSahamTambah(env, b) {
+  const db = env.DB, pasar = b.pasar, now = Date.now();
+  await ensureSchema(db);
+  await holdSchema(db);
+  const kode = String(b.pair || "").toUpperCase().replace(/\.JK$/, "").replace(/[^A-Z0-9-]/g, "");
+  if (!kode) return { ok: false, error: "isi kode saham" };
+  const pair = pasar + ":" + kode, nominal = m3Angka(b.nominal), target = pasar === "US" ? usdAngka(b.target) : m3Angka(b.target);
+  if (!nominal) return { ok: false, error: "isi nominal Rp yang mau dibeli" };
+  if (nominal < CFG.MIN_ORDER) return { ok: false, error: "nominal minimal " + idr(CFG.MIN_ORDER) };
+  if (!target) return { ok: false, error: "isi harga tunggu, mis. " + (pasar === "US" ? "338.22" : "5900") };
+  const x = await sahamCandles(kode, pasar, now, sahamBuka(pasar, now));
+  if (!x) return { ok: false, error: "harga " + kode + " belum bisa diambil" };
+  if (target >= x.px) return { ok: false, error: `harga ${kode} sekarang ${antreHarga(pair, x.px)}, sudah di bawah atau sama dengan harga tunggu ${antreHarga(pair, target)}. Isi harga lebih rendah, atau pilih Beli sekarang` };
+  if (target < x.px * ANTRE.MIN_X) return { ok: false, error: `harga tunggu ${antreHarga(pair, target)} terlalu jauh dari harga sekarang ${antreHarga(pair, x.px)} (maks 50% di bawah). Periksa titik/komanya` };
+  if (pasar === "ID" && nominal < target * 100 * (1 + SAHAM.FEE.ID.beli)) return { ok: false, error: "nominal kurang untuk 1 lot " + kode + " di harga tunggu (" + idr(target * 100 * (1 + SAHAM.FEE.ID.beli)) + ")" };
+  const s = await antreSimpan(db, { pair, target, nominal, dari: "MANUAL", now });
+  if (!s.ok) return s;
+  await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'TUNGGU', ?, ?)").bind(now, pair,
+    `${s.diganti ? "ubah" : "pasang"} daftar tunggu saham (virtual): beli ${kode} saat harga \u2264 ${antreHarga(pair, target)} \xB7 ${idr(nominal)} \xB7 berlaku ${ANTRE.HARI} hari`).run();
+  return { ok: true, pair: kode, target, harga: x.px, teks: antreHarga(pair, target), kini: antreHarga(pair, x.px), jarak: target / x.px - 1, nominal, hari: ANTRE.HARI, diganti: s.diganti };
+}
+// satu koin/saham satu pesanan: pesanan lama untuk kode yang sama diganti
+async function antreSimpan(db, { pair, target, nominal, dari, now }) {
+  const nama = antreNama(pair);
+  const lama = await db.prepare("SELECT id, status FROM hold_antre WHERE pair = ? AND status IN ('TUNGGU', 'PROSES')").bind(pair).first();
+  if (lama && lama.status === "PROSES") return { ok: false, error: nama + " sedang dibeli, coba lagi sebentar" };
+  if (lama) {
+    const u = await db.prepare("UPDATE hold_antre SET target = ?, nominal = ?, dari = ?, note = '', created_at = ? WHERE id = ? AND status = 'TUNGGU'").bind(target, nominal, dari, now, lama.id).run();
+    if (!u.meta || !u.meta.changes) return { ok: false, error: nama + " baru saja diproses, muat ulang halaman" };
+  } else {
+    const ins = await db.prepare("INSERT INTO hold_antre (pair, status, target, nominal, dari, note, created_at) SELECT ?, 'TUNGGU', ?, ?, ?, '', ? WHERE (SELECT COUNT(*) FROM hold_antre WHERE status IN ('TUNGGU', 'PROSES')) < ? AND NOT EXISTS (SELECT 1 FROM hold_antre WHERE pair = ? AND status IN ('TUNGGU', 'PROSES'))")
+      .bind(pair, target, nominal, dari, now, ANTRE.MAKS, pair).run();
+    if (!ins.meta || !ins.meta.changes) return { ok: false, error: `daftar tunggu penuh (maks ${ANTRE.MAKS} pesanan), batalkan salah satu dulu` };
+  }
+  return { ok: true, diganti: !!lama };
+}
 async function antreTambah(env, b) {
+  if (b.pasar === "US" || b.pasar === "ID") return antreSahamTambah(env, b);
   const db = env.DB;
   await ensureSchema(db);
   await holdSchema(db);
@@ -2146,20 +2192,11 @@ async function antreTambah(env, b) {
   if (target >= t.ask) return { ok: false, error: `harga ${nama} sekarang ${price(t.ask)}, sudah di bawah atau sama dengan harga tunggu ${price(target)}. Isi harga lebih rendah, atau tekan "Beli untuk HOLD" untuk beli sekarang` };
   if (target < t.ask * ANTRE.MIN_X) return { ok: false, error: `harga tunggu ${price(target)} terlalu jauh dari harga sekarang ${price(t.ask)} (maks 50% di bawah). Periksa titik/komanya` };
   const now = Date.now();
-  // satu koin satu pesanan: pesanan lama untuk koin yang sama diganti
-  const lama = await db.prepare("SELECT id, status FROM hold_antre WHERE pair = ? AND status IN ('TUNGGU', 'PROSES')").bind(pair).first();
-  if (lama && lama.status === "PROSES") return { ok: false, error: nama + " sedang dibeli, coba lagi sebentar" };
-  if (lama) {
-    const u = await db.prepare("UPDATE hold_antre SET target = ?, nominal = ?, dari = ?, note = '', created_at = ? WHERE id = ? AND status = 'TUNGGU'").bind(target, nominal, dari, now, lama.id).run();
-    if (!u.meta || !u.meta.changes) return { ok: false, error: nama + " baru saja diproses, muat ulang halaman" };
-  } else {
-    const ins = await db.prepare("INSERT INTO hold_antre (pair, status, target, nominal, dari, note, created_at) SELECT ?, 'TUNGGU', ?, ?, ?, '', ? WHERE (SELECT COUNT(*) FROM hold_antre WHERE status IN ('TUNGGU', 'PROSES')) < ? AND NOT EXISTS (SELECT 1 FROM hold_antre WHERE pair = ? AND status IN ('TUNGGU', 'PROSES'))")
-      .bind(pair, target, nominal, dari, now, ANTRE.MAKS, pair).run();
-    if (!ins.meta || !ins.meta.changes) return { ok: false, error: `daftar tunggu penuh (maks ${ANTRE.MAKS} koin), batalkan salah satu dulu` };
-  }
+  const simpan = await antreSimpan(db, { pair, target, nominal, dari, now });
+  if (!simpan.ok) return simpan;
   await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'TUNGGU', ?, ?)").bind(now, pair,
-    `${lama ? "ubah" : "pasang"} daftar tunggu HOLD (virtual): beli saat harga \u2264 ${price(target)} (${dari}) \xB7 ${nominal ? idr(nominal) : "bertahap otomatis"} \xB7 berlaku ${ANTRE.HARI} hari`).run();
-  return { ok: true, pair: nama, target, dari, harga: t.ask, jarak: target / t.ask - 1, nominal, hari: ANTRE.HARI, diganti: !!lama };
+    `${simpan.diganti ? "ubah" : "pasang"} daftar tunggu HOLD (virtual): beli saat harga \u2264 ${price(target)} (${dari}) \xB7 ${nominal ? idr(nominal) : "bertahap otomatis"} \xB7 berlaku ${ANTRE.HARI} hari`).run();
+  return { ok: true, pair: nama, target, dari, harga: t.ask, jarak: target / t.ask - 1, nominal, hari: ANTRE.HARI, diganti: simpan.diganti };
 }
 async function antreBatal(env, b) {
   const db = env.DB;
@@ -2169,46 +2206,61 @@ async function antreBatal(env, b) {
   const now = Date.now();
   const u = p ? await db.prepare("UPDATE hold_antre SET status = 'BATAL', done_at = ?, note = 'dibatalkan Anda' WHERE id = ? AND status = 'TUNGGU'").bind(now, p.id).run() : null;
   if (!u || !u.meta || !u.meta.changes) return { ok: false, error: "pesanan tidak ditemukan atau sudah diproses" };
-  await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'BATAL', ?, ?)").bind(now, p.pair, "daftar tunggu HOLD dibatalkan (harga tunggu " + price(p.target) + ")").run();
-  return { ok: true, pair: sym(p.pair) };
+  await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'BATAL', ?, ?)").bind(now, p.pair, "daftar tunggu dibatalkan (harga tunggu " + antreHarga(p.pair, p.target) + ")").run();
+  return { ok: true, pair: antreNama(p.pair) };
 }
 // dijalankan setiap siklus bot (5 menit), sebelum holdCycle
 async function antreCycle(env, { now, tickers, notif, jeda }) {
   const db = env.DB;
   await holdSchema(db);
   // klaim yang menggantung (Worker mati di tengah jalan): selesai kalau posisinya terbentuk, kalau tidak tunggu lagi
-  await db.prepare("UPDATE hold_antre SET status = CASE WHEN EXISTS (SELECT 1 FROM hold_pos h WHERE h.pair = hold_antre.pair AND h.opened_at >= hold_antre.klaim_at) THEN 'DIBELI' ELSE 'TUNGGU' END, done_at = klaim_at WHERE status = 'PROSES' AND klaim_at < ?").bind(now - 10 * 6e4).run();
+  await db.prepare("UPDATE hold_antre SET status = CASE WHEN EXISTS (SELECT 1 FROM hold_pos h WHERE h.pair = hold_antre.pair AND h.opened_at >= hold_antre.klaim_at) OR EXISTS (SELECT 1 FROM hsaham_pos q WHERE q.pair = hold_antre.pair AND q.buys LIKE '%\"antre\":' || hold_antre.id || '}%') THEN 'DIBELI' ELSE 'TUNGGU' END, done_at = klaim_at WHERE status = 'PROSES' AND klaim_at < ?").bind(now - 10 * 6e4).run();
   const rows = (await db.prepare("SELECT * FROM hold_antre WHERE status = 'TUNGGU' ORDER BY created_at").all()).results;
   if (!rows.length) return;
   const catat = (id, lama, note) => note === (lama || "") ? null : db.prepare("UPDATE hold_antre SET note = ? WHERE id = ? AND status = 'TUNGGU'").bind(note, id).run();
-  const harga = {};
+  // saham: harga diambil langsung, bergiliran maks ANTRE.CEK_SAHAM per siklus dan hanya saat bursanya buka (hemat jatah permintaan)
+  const cfgA = await getCfg(db), lamaH = holdJ(cfgA.antre_harga || "{}", {}) || {}, cekTs = holdJ(cfgA.antre_cek || "{}", {}) || {};
+  const saham = rows.filter((p) => /^(US|ID):/.test(p.pair)), giliran = new Set(saham.filter((p) => sahamBuka(p.pair.slice(0, 2), now)).sort((a, b) => (cekTs[a.pair] || 0) - (cekTs[b.pair] || 0)).slice(0, ANTRE.CEK_SAHAM).map((p) => p.pair));
+  const harga = {}, sTk = {};
+  for (const p of saham) if (lamaH[p.pair]) harga[p.pair] = lamaH[p.pair];
+  await Promise.all([...giliran].map(async (pair) => {
+    cekTs[pair] = now;
+    const x = await sahamCandles(pair.slice(3), pair.slice(0, 2), now, true);
+    // harga basi (mis. hari libur bursa) tidak boleh memicu pembelian
+    if (x && now - x.pxTs < SAHAM.HARGA_BASI) { sTk[pair] = { ask: x.px }; harga[pair] = x.px; }
+  }));
+  for (const k of Object.keys(cekTs)) if (!saham.some((p) => p.pair === k)) delete cekTs[k];
   for (const p of rows) {
-    const t = tickers[p.pair];
+    const psr = /^(US|ID):/.test(p.pair) ? p.pair.slice(0, 2) : null;
+    const t = psr ? sTk[p.pair] : tickers[p.pair];
     if (t && t.ask > 0) harga[p.pair] = t.ask;
     if (now - p.created_at > ANTRE.HARI * 864e5) {
       await db.batch([
         db.prepare("UPDATE hold_antre SET status = 'HABIS', done_at = ?, note = ? WHERE id = ? AND status = 'TUNGGU'").bind(now, `lewat ${ANTRE.HARI} hari, harga tidak sampai`, p.id),
-        db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'HOLD', 'BATAL', ?, ?)").bind(now, p.pair, `daftar tunggu habis masa berlaku (${ANTRE.HARI} hari), harga tidak sampai ${price(p.target)}`)
+        db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'HOLD', 'BATAL', ?, ?)").bind(now, p.pair, `daftar tunggu habis masa berlaku (${ANTRE.HARI} hari), harga tidak sampai ${antreHarga(p.pair, p.target)}`)
       ]);
       continue;
     }
+    if (psr && !sahamBuka(psr, now)) { await catat(p.id, p.note, "bursa tutup, dicek lagi saat buka"); continue; }
+    if (psr && !giliran.has(p.pair)) continue;
     if (!t || !(t.ask > 0)) { await catat(p.id, p.note, "harga belum tersedia"); continue; }
     if (t.ask > p.target) { await catat(p.id, p.note, ""); continue; }
-    if (jeda) { await catat(p.id, p.note, "harga sudah sampai, tapi HOLD dijeda"); continue; }
+    if (jeda && !psr) { await catat(p.id, p.note, "harga sudah sampai, tapi HOLD dijeda"); continue; }
     // klaim dulu supaya dua siklus yang berjalan bersamaan tidak membeli dua kali
     const kl = await db.prepare("UPDATE hold_antre SET status = 'PROSES', klaim_at = ? WHERE id = ? AND status = 'TUNGGU' AND target >= ?").bind(now, p.id, t.ask).run();
     if (!kl.meta || !kl.meta.changes) continue;
     let r;
-    try { r = await holdBuy(env, { pair: p.pair.replace(/_idr$/, ""), nominal: p.nominal ? String(Math.round(p.nominal)) : "" }, { tickers, antre: p }); }
+    try { r = psr ? await hsahamBeliManual(env, { kode: p.pair.slice(3), pasar: psr, nominal: String(Math.round(p.nominal)) }, { antre: p }) : await holdBuy(env, { pair: p.pair.replace(/_idr$/, ""), nominal: p.nominal ? String(Math.round(p.nominal)) : "" }, { tickers, antre: p }); }
     catch (e) { r = { ok: false, error: e.message }; }
     if (!r.ok) {
       await db.prepare("UPDATE hold_antre SET status = 'TUNGGU', note = ? WHERE id = ? AND status = 'PROSES'").bind("harga sampai, belum bisa beli: " + r.error, p.id).run();
       continue;
     }
-    await db.prepare("UPDATE hold_antre SET status = 'DIBELI', done_at = ?, note = ? WHERE id = ?").bind(now, "dibeli @ " + price(r.harga), p.id).run();
+    await db.prepare("UPDATE hold_antre SET status = 'DIBELI', done_at = ?, note = ? WHERE id = ?").bind(now, "dibeli @ " + (r.usd ? antreHarga(p.pair, r.usd) : price(r.harga)), p.id).run();
+    if (psr) { notif.push({ action: "ENTER", pair: p.pair, reason: `[SAHAM \xB7 DAFTAR TUNGGU] harga tunggu ${antreHarga(p.pair, p.target)} tercapai, dibeli @ ${r.usd ? antreHarga(p.pair, r.usd) : price(r.harga)} \xB7 ${idr(r.nominal)} \xB7 HOLD manual, tidak dijual otomatis` }); continue; }
     notif.push({ action: "ENTER", pair: p.pair, reason: `[HOLD \xB7 DAFTAR TUNGGU] harga tunggu ${price(p.target)} tercapai, dibeli @ ${price(r.harga)} \xB7 ${idr(r.nominal)} \xB7 SL ${price(r.sl)} (${pct(r.sl_pct)})` });
   }
-  await cfgStmt(db, "antre_harga", JSON.stringify(harga)).run();
+  await db.batch([cfgStmt(db, "antre_harga", JSON.stringify(harga)), cfgStmt(db, "antre_cek", JSON.stringify(cekTs))]);
 }
 async function holdBuy(env, b, o = {}) {
   const db = env.DB;
@@ -3534,7 +3586,7 @@ async function hsahamHarga(db, pasar, kode, now) {
   const kurs = pasar === "US" ? await ambilKurs(db) : 1;
   return { px: r.px * kurs, usd: pasar === "US" ? r.px : null };
 }
-async function hsahamBeliManual(env, b) {
+async function hsahamBeliManual(env, b, o = {}) {
   const db = env.DB;
   await ensureSchema(db);
   await db.prepare(HSAHAM_TABLE).run();
@@ -3558,7 +3610,8 @@ async function hsahamBeliManual(env, b) {
   if (!(nominal > 0)) return { ok: false, error: "isi nominal Rp yang mau dibeli" };
   const kas = await hitungKas(db);
   if (nominal > kas) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
-  const px = h.px, fee = SAHAM.FEE[pasar].beli, lot = HSAHAM_LOT[pasar];
+  if (o.antre && (h.usd || h.px) > o.antre.target) return { ok: false, error: "harga naik lagi sebelum sempat dibeli" };
+  const px = h.px, fee = SAHAM.FEE[pasar].beli, lot = HSAHAM_LOT[pasar], tanda = o.antre ? { antre: o.antre.id } : {};
   const qty = +(Math.floor(nominal / (px * (1 + fee)) / lot) * lot).toFixed(4);
   if (!(qty > 0)) return { ok: false, error: pasar === "ID" ? "nominal kurang untuk 1 lot " + kode + " (" + idr(px * 100 * (1 + fee)) + ")" : "nominal terlalu kecil" };
   const biaya = qty * px * (1 + fee);
@@ -3567,13 +3620,13 @@ async function hsahamBeliManual(env, b) {
   let r;
   if (ada) {
     const buys = holdJ(ada.buys, []) || [];
-    buys.push({ tag: "M" + (buys.length + 1), price: px, qty, cost: biaya, ts: now });
+    buys.push({ tag: "M" + (buys.length + 1), price: px, qty, cost: biaya, ts: now, ...tanda });
     r = await db.prepare("UPDATE hsaham_pos SET buys = ?, qty = qty + ?, cost = cost + ?, last = ? WHERE id = ? AND status = 'OPEN'").bind(JSON.stringify(buys), qty, biaya, px, ada.id).run();
   } else {
     const cache = holdJ((await getCfg(db)).saham_cache || "{}", {}) || {};
     const hs = cache[key] && cache[key].hs;
     const plan = { manual: true, S: hs ? hs.S : [], R: hs ? hs.R : [], pxTs: now };
-    const buys = [{ tag: "M1", price: px, qty, cost: biaya, ts: now }];
+    const buys = [{ tag: "M1", price: px, qty, cost: biaya, ts: now, ...tanda }];
     r = await db.prepare("INSERT INTO hsaham_pos (pasar, pair, status, plan, buys, sells, qty, cost, proceeds, sl, peak, last, opened_at) SELECT ?, ?, 'OPEN', ?, ?, '[]', ?, ?, 0, NULL, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM hsaham_pos WHERE status = 'OPEN' AND pair = ?)").bind(pasar, key, JSON.stringify(plan), JSON.stringify(buys), qty, biaya, px, px, now, key).run();
   }
   if (!r.meta || !r.meta.changes) return { ok: false, error: "posisi " + kode + " berubah, coba lagi" };
@@ -3581,9 +3634,9 @@ async function hsahamBeliManual(env, b) {
   await db.batch([
     simpanKas(db),
     db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'MANUAL', ?, ?)").bind(now, key,
-      (ada ? "tambah beli" : "beli") + " HOLD saham MANUAL (virtual) " + kode + " · " + jml + " @ " + price(px) + (h.usd ? " ($" + h.usd.toFixed(2) + ")" : "") + " · " + idr(biaya) + " · tidak dijual otomatis" + (buka ? "" : " · bursa tutup, harga penutupan terakhir"))
+      (o.antre ? "beli dari DAFTAR TUNGGU Anda (harga tunggu " + antreHarga(key, o.antre.target) + " tercapai)," : ada ? "tambah beli" : "beli") + " HOLD saham MANUAL (virtual) " + kode + " · " + jml + " @ " + price(px) + (h.usd ? " ($" + h.usd.toFixed(2) + ")" : "") + " · " + idr(biaya) + " · tidak dijual otomatis" + (buka ? "" : " · bursa tutup, harga penutupan terakhir"))
   ]);
-  return { ok: true, pasar, kode, qty, harga: px, nominal: biaya, bursa_buka: buka, tambah: !!ada };
+  return { ok: true, pasar, kode, qty, harga: px, usd: h.usd, nominal: biaya, bursa_buka: buka, tambah: !!ada };
 }
 async function hsahamJualManual(env, b) {
   const db = env.DB;
@@ -4281,7 +4334,7 @@ var DOKTER_ROBOT = {
 };
 // tabel posisi: b = dijual bertahap (untung = proceeds - cost), selain itu untung = qty x harga jual - cost
 var DOKTER_TABEL = { trades: ["Bot utama", 1], mtf_pos: ["Trader", 0], bb_pos: ["Bollinger", 1], hold_pos: ["HOLD", 1], saham_pos: ["Saham", 0], macd_pos: ["MACD", 0], ais_pos: ["AI Score", 1], paus_pos: ["Paus", 0], hsaham_pos: ["HOLD Saham", 1] };
-var DOKTER_JSON = ["ais_ob", "ais_view", "bb_used", "bb_view", "brief", "btc_hati", "buy_alert", "cycle", "fng", "hold_cache", "hold_curve", "hold_view", "hsaham_view", "koin_kembar", "macd_used", "macd_view", "mtf_cache", "mtf_view", "paus_view", "pump_rekap", "saham_cache", "saham_view", "seller_ts", "seller_view", "sig_cache"];
+var DOKTER_JSON = ["antre_harga", "antre_cek", "ais_ob", "ais_view", "bb_used", "bb_view", "brief", "btc_hati", "buy_alert", "cycle", "fng", "hold_cache", "hold_curve", "hold_view", "hsaham_view", "koin_kembar", "macd_used", "macd_view", "mtf_cache", "mtf_view", "paus_view", "pump_rekap", "saham_cache", "saham_view", "seller_ts", "seller_view", "sig_cache"];
 function dokterLuar(m) { return /subrequest|exceeded|429|rate limit|fetch|network|timed? ?out|bursa|kurs|internal error|D1_ERROR: (network|storage)/i.test(String(m || "")); }
 // Menentukan perbaikan satu baris posisi. Hasil: { set: {kolom: nilai}, ket } atau { lapor } bila jawabannya tidak pasti.
 function dokterPosisi(tabel, p, now) {
@@ -5116,7 +5169,7 @@ button{font-family:var(--font)}
   background:linear-gradient(90deg,color-mix(in srgb,var(--a) 22%,#0b1129),#0b1129 80%);box-shadow:0 0 14px color-mix(in srgb,var(--a) 40%,transparent)}
 .txov{position:fixed;inset:0;z-index:80;background:#050816f2;display:none;flex-direction:column}
 .txov.on{display:flex}
-.swkh{border:1.5px solid #ffd23f;border-radius:14px;padding:4px 10px;margin:8px 0 10px;background:#ffd23f0d}.swkh .sh{margin:6px 0 2px;color:#ffd23f}.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
+.swkh{border:1.5px solid #ffd23f;border-radius:14px;padding:4px 10px;margin:8px 0 10px;background:#ffd23f0d}.swkh .sh{margin:6px 0 2px;color:#ffd23f}.belc{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}#blN{margin-top:0}.belc button{flex:1 1 auto;padding:8px 10px;border-radius:10px;border:1.5px solid #22306a;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
 .grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
 .grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
@@ -5592,6 +5645,11 @@ button{font-family:var(--font)}
       <div class="btns"><button id="dkGo">Periksa sekarang</button></div>
     </div>
 
+    <div class="card" data-tab="home" style="border-color:var(--cyan)">
+      <div class="sec"><span>⏳ Daftar Harga Tunggu</span><span id="anN"></span></div>
+      <div id="anList"></div>
+    </div>
+
     <div class="card" data-tab="home">
       <div class="sec"><span><svg viewBox="0 0 24 24" fill="#ffd23f"><path d="M12 2l3 6.5 7 .8-5.2 4.8 1.5 7L12 17.6 5.7 21l1.5-7L2 9.3l7-.8z"/></svg>Watchlist Kripto (IDR)</span><span id="wage"></span></div>
       <div class="wl" id="watch"></div>
@@ -5755,7 +5813,10 @@ button{font-family:var(--font)}
 <div class="txov" id="grOv" style="background:#050816"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
 <div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
-<div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
+<div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
+<div id="blTgtBox"><input id="blTgt" aria-label="Harga tunggu" inputmode="decimal" autocomplete="off"><div class="belc" id="blS"></div></div>
+<input id="blNom" aria-label="Nominal Rupiah" inputmode="numeric" autocomplete="off"><div class="belc" id="blN"><button type="button" data-v="500.000">500 rb</button><button type="button" data-v="1.000.000">1 jt</button><button type="button" data-v="2.000.000">2 jt</button><button type="button" data-v="5.000.000">5 jt</button></div>
+<button type="button" id="blGo" class="mgo" style="border-color:#2fe36b;background:#0c2418;color:#fff;font-size:15px;padding:13px"></button><div class="note" id="blNote"></div><div id="blAntre"></div></div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
 <div class="txov" id="txOv"><div class="txhd"><b id="txJudul">📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
 <div class="txbody"><div class="txsum" id="txSum"></div><div class="trseg" id="txSeg" style="margin:0 0 10px;grid-template-columns:repeat(3,1fr)"><button data-f="all">Semua</button><button data-f="open">Dipegang</button><button data-f="closed">Selesai</button><button data-f="menang">✅ Menang</button><button data-f="kalah">❌ Kalah</button></div><div id="txList"></div></div></div>
 <nav class="nav" id="nav">
@@ -6435,6 +6496,63 @@ function agentCards(s){
   ).join('');
 }
 
+// ===== Daftar harga tunggu: kripto + saham AS + saham Indonesia =====
+var AN_KINI = {};
+const anP = (pair, x) => String(pair).startsWith('US:') ? usd2(x) : price(x);
+const anN = (pair) => /^(US|ID):/.test(pair) ? pair.slice(3) : sym(pair);
+const anB = (pair) => pair.startsWith('US:') ? '🇺🇸 ' : pair.startsWith('ID:') ? '🇮🇩 ' : '🪙 ';
+function antreKartu(p, h){
+  const kini = (h.antre_harga || {})[p.pair] || AN_KINI[p.pair], sisa = Math.max(0, Math.ceil((p.created_at + h.antre_hari * 864e5 - Date.now()) / 864e5));
+  return '<div class="trade" style="border-color:var(--cyan)"><div class="t"><b>' + anB(p.pair) + esc(anN(p.pair)) + ' <span class="lbadge" style="color:var(--cyan);border-color:var(--cyan)">' + (p.status === 'PROSES' ? 'SEDANG DIBELI' : 'MENUNGGU') + '</span></b><span style="font-weight:800">' + (kini ? pct(p.target / kini - 1, 1) : '–') + '</span></div>' +
+    '<div class="kv"><span>beli di</span><span><b>≤ ' + anP(p.pair, p.target) + '</b>' + (p.dari && p.dari !== 'MANUAL' ? ' (support ' + esc(p.dari) + ')' : '') + '</span><span>kini</span><span>' + (kini ? anP(p.pair, kini) : 'menunggu siklus bot') + '</span><span>nominal</span><span>' + (p.nominal ? idr(p.nominal) : 'bertahap otomatis') + '</span><span>berlaku</span><span>' + sisa + ' hari lagi</span>' + (p.note ? '<span>catatan</span><span style="color:var(--gold)">' + esc(p.note) + '</span>' : '') + '</div>' +
+    '<div class="btns"><button class="hAnX" data-id="' + p.id + '" data-koin="' + esc(anN(p.pair)) + '">✕ Batalkan</button></div></div>';
+}
+function renderAntre(s){
+  const h = s.hold || {}, L = h.antre || [];
+  $('anN').textContent = L.length ? L.length + ' menunggu' : '';
+  $('anList').innerHTML = L.length ? [['🪙 Kripto', (p) => !/^(US|ID):/.test(p.pair)], ['🇺🇸 Saham Amerika', (p) => p.pair.startsWith('US:')], ['🇮🇩 Saham Indonesia', (p) => p.pair.startsWith('ID:')]].map(([n, f]) => { const x = L.filter(f); return x.length ? '<div class="sh">' + n + '</div>' + x.map((p) => antreKartu(p, h)).join('') : ''; }).join('') : '<div class="empty">Kosong. Ketuk koin atau saham di watchlist, lalu pilih ⏳ Harga tunggu.</div>';
+  belAntre();
+}
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest ? ev.target.closest('.hAnX') : null; if (!btn) return;
+  if (!confirm('Batalkan daftar tunggu ' + btn.dataset.koin + '?')) return;
+  btn.disabled = true;
+  const j = await antreKirim('/api/hold/antre/batal', {id: +btn.dataset.id});
+  btn.disabled = false;
+  if (j) load();
+});
+// ===== Panel beli di bawah grafik =====
+var BEL = 'kini';
+const belPair = () => GR.pasar === 'KRIPTO' ? GR.kode.toLowerCase() + '_idr' : GR.pasar + ':' + GR.kode;
+function belAntre(){
+  const h = (S && S.hold) || {}, x = GR.kode ? (h.antre || []).filter((p) => p.pair === belPair()) : [];
+  $('blAntre').innerHTML = x.map((p) => antreKartu(p, h)).join('');
+}
+function belGambar(){
+  const kr = GR.pasar === 'KRIPTO', us = GR.pasar === 'US', tg = BEL === 'tunggu';
+  document.querySelectorAll('#blSeg button').forEach((b) => b.classList.toggle('on', b.dataset.b === BEL));
+  $('blTgtBox').style.display = tg ? '' : 'none';
+  $('blTgt').placeholder = 'Harga tunggu ' + (us ? 'dalam dolar, mis. 338.22' : 'Rp') + (kr ? ' (kosong = support S1)' : '');
+  $('blNom').placeholder = 'Nominal Rp' + (kr ? ' (kosong = bertahap otomatis)' : ', mis. 2.000.000');
+  $('blGo').textContent = tg ? '⏳ Pasang harga tunggu ' + GR.kode : '🛒 Beli ' + GR.kode + ' sekarang';
+  const S3 = (GR.sr && GR.sr.S) || [];
+  $('blS').innerHTML = S3.map((v, i) => '<button type="button" data-v="' + (us ? v.toFixed(2) : v >= 1000 ? Math.round(v) : String(+v.toPrecision(5)).replace('.', ',')) + '">S' + (i + 1) + ' ' + grRp(v) + '</button>').join('');
+  $('blNote').textContent = (tg ? 'Dibeli otomatis saat harga turun ke harga tunggu, berlaku 14 hari. ' + (kr ? 'Dicek tiap 5 menit. ' : 'Dicek bergiliran saat bursa buka, 2 saham tiap 5 menit. ') : '') + (kr ? 'Masuk Sistem HOLD: dijual bertahap di R1-R3, ada stop loss.' : 'Masuk HOLD manual: TIDAK dijual otomatis dan tanpa stop loss, hanya Anda yang menjual.') + ' Uang virtual.';
+  belAntre();
+}
+async function belKirim(){
+  const kr = GR.pasar === 'KRIPTO', tg = BEL === 'tunggu', kode = GR.kode, pasar = GR.pasar, nom = $('blNom').value.trim(), tgt = $('blTgt').value.trim(), b = $('blGo');
+  if (!kr && !nom) { alert('Isi nominal Rp yang mau dibeli'); return; }
+  if (!kr && tg && !tgt) { alert('Isi harga tunggu dulu, atau ketuk S1 / S2 / S3'); return; }
+  const uang = nom ? 'Rp' + nom : 'bertahap otomatis';
+  if (!confirm(tg ? 'Pasang harga tunggu ' + kode + ' (virtual)?\\n\\nDibeli saat harga ≤ ' + (tgt ? (pasar === 'US' ? '$' : 'Rp') + tgt : 'support S1') + '\\nNominal: ' + uang : 'Beli ' + kode + ' sekarang (virtual)?\\n\\nNominal: ' + uang + (kr ? '' : '\\nTidak dijual otomatis, hanya Anda yang menjual.'))) return;
+  b.disabled = true; b.textContent = 'Memproses…';
+  const j = tg ? await antreKirim('/api/hold/antre', {pair: kode, pasar, nominal: nom, target: tgt}) : kr ? await antreKirim('/api/hold/buy', {pair: kode, nominal: nom}) : await antreKirim('/api/hsaham/beli', {kode, pasar, nominal: nom});
+  b.disabled = false; belGambar();
+  if (!j) return;
+  $('blNom').value = ''; $('blTgt').value = ''; load();
+  alert(tg ? kode + (j.diganti ? ': harga tunggu diperbarui' : ' masuk daftar harga tunggu') + '.\\nDibeli saat harga ≤ ' + (j.teks || price(j.target)) + ' (' + (j.jarak * 100).toFixed(1) + '% dari harga kini).\\nBerlaku ' + j.hari + ' hari.' : kode + ' dibeli @ ' + (j.usd ? usd2(j.usd) : price(j.harga)) + ' = ' + idr(j.nominal) + '.' + (j.bursa_buka === false ? '\\nBursa tutup: dicatat di harga penutupan terakhir.' : ''));
+}
 async function antreKirim(path, body){
   const k = getKey(); if (!k) return null;
   try {
@@ -6496,22 +6614,10 @@ function renderHold(s){
       else { alert(j.pair + ' terjual @ ' + price(j.harga) + '.\\nHasil penjualan ' + idr(j.hasil) + ' · total ' + (j.pnl >= 0 ? 'untung +' : 'rugi -') + idr(Math.abs(j.pnl)) + ' (' + P(j.pnl_pct) + ').'); load(); }
     } catch (e) { alert('gagal: ' + e.message); btn.disabled = false; btn.textContent = '🔴 Jual semua sekarang'; }
   });
-  const an = h.antre || [], ah = h.antre_harga || {}, cd = {};
-  ((v && v.cands) || []).forEach((c) => { cd[c.pair] = c.price; });
+  ((v && v.cands) || []).forEach((c) => { AN_KINI[c.pair] = c.price; });
+  const an = (h.antre || []).filter((p) => !/^(US|ID):/.test(p.pair));
   $('hAn').textContent = an.length;
-  $('hAntre').innerHTML = an.length ? an.map((p) => {
-    const kini = ah[p.pair] || cd[p.pair], sisa = Math.max(0, Math.ceil((p.created_at + h.antre_hari * 864e5 - Date.now()) / 864e5));
-    return '<div class="trade" style="border-color:var(--cyan)"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="lbadge" style="color:var(--cyan);border-color:var(--cyan)">' + (p.status === 'PROSES' ? 'SEDANG DIBELI' : 'MENUNGGU') + '</span></b><span style="font-weight:800">' + (kini ? P(p.target / kini - 1, 1) : '–') + '</span></div>' +
-      '<div class="kv"><span>beli di</span><span><b>≤ ' + price(p.target) + '</b>' + (p.dari && p.dari !== 'MANUAL' ? ' (support ' + esc(p.dari) + ')' : '') + '</span><span>kini</span><span>' + (kini ? price(kini) : 'menunggu siklus bot') + '</span><span>nominal</span><span>' + (p.nominal ? idr(p.nominal) : 'bertahap otomatis') + '</span><span>berlaku</span><span>' + sisa + ' hari lagi</span>' + (p.note ? '<span>catatan</span><span style="color:var(--gold)">' + esc(p.note) + '</span>' : '') + '</div>' +
-      '<div class="btns"><button class="hAnX" data-id="' + p.id + '" data-koin="' + esc(sym(p.pair)) + '">✕ Batalkan</button></div></div>';
-  }).join('') : '<div class="empty">Kosong. Isi koin di atas lalu tekan "Masuk daftar tunggu".</div>';
-  document.querySelectorAll('.hAnX').forEach((btn) => btn.onclick = async () => {
-    if (!confirm('Batalkan daftar tunggu ' + btn.dataset.koin + '?')) return;
-    btn.disabled = true;
-    const j = await antreKirim('/api/hold/antre/batal', {id: +btn.dataset.id});
-    btn.disabled = false;
-    if (j) load();
-  });
+  $('hAntre').innerHTML = an.length ? an.map((p) => antreKartu(p, h)).join('') : '<div class="empty">Kosong. Isi koin di atas lalu tekan "Masuk daftar tunggu".</div>';
   const SC = {'SIAP BELI': 'var(--green)', 'TUNGGU TURUN': 'var(--cyan)', 'TUNGGU': 'var(--gold)', 'TREN TURUN': 'var(--mute)', 'DATA': 'var(--mute)', 'DIPEGANG': 'var(--cyan)'};
   const sp = (x) => x >= 1e9 ? (x / 1e9).toFixed(2).replace('.', ',') + 'M' : x >= 1e6 ? (x / 1e6).toFixed(2).replace('.', ',') + 'jt' : wprice(x);
   const held = new Set(h.open.map((p) => p.pair));
@@ -6739,7 +6845,8 @@ function zoomTombol(bar, Z, teks){
 }
 var GZ = { a: 0, n: 0, len: 0, def: 0, min: 12 };
 var GR = { kode: '', pasar: 'KRIPTO', tf: '1J', d: null, sel: null };
-function grBuka(kode, pasar, aksi){ const ab = $('grAksi'); GR.aksi = aksi || null; ab.style.display = aksi ? '' : 'none'; if (aksi) ab.textContent = aksi.label; GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; grMuat(); }
+function grBuka(kode, pasar, aksi){ const ab = $('grAksi'); GR.aksi = aksi || null; ab.style.display = 'none'; // digantikan panel beli
+  GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; BEL = 'kini'; $('blNom').value = ''; $('blTgt').value = ''; GR.sr = null; belGambar(); grMuat(); }
 function grTutup(){ $('grOv').classList.remove('on'); document.body.style.overflow = ''; }
 // Grafik saham AS tampil dalam dolar, kripto dan saham Indonesia dalam Rupiah
 function grUang(x){ return '$' + (x >= 1 ? x.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : x.toPrecision(4)); }
@@ -6798,6 +6905,7 @@ async function grMuat(){
     const posisi = zb.bm == null ? '' : zb.c >= zb.bu ? 'Harga menembus <b style="color:#38e1ff">band atas</b> (kuat / rawan jenuh beli). ' : zb.c <= zb.bl ? 'Harga menembus <b style="color:#38e1ff">band bawah</b> (lemah / rawan jenuh jual). ' : zb.c >= zb.bm ? 'Harga di atas <b style="color:#ff8a3d">garis tengah</b>. ' : 'Harga di bawah <b style="color:#ff8a3d">garis tengah</b>. ';
     const sr = GR.sr, sel = (arr, h, cls, piv) => [0, 1, 2].map((i) => '<span class="' + cls + '"><b>' + h + (i + 1) + (piv.has(i) ? '<sup style="color:var(--mute);font-weight:600">p</sup>' : '') + '</b>' + (arr[i] ? grRp(arr[i]) + ' <small style="color:var(--mute)">' + pct(arr[i] / zb.c - 1, 1) + '</small>' : '–') + '</span>');
     const rs = sel(sr.R, 'R', 'r', sr.rp), ss = sel(sr.S, 'S', 's', sr.sp);
+    belGambar();
     $('grSr').innerHTML = [rs[2], ss[0], rs[1], ss[1], rs[0], ss[2]].join('');
     $('grInfo').innerHTML = posisi + (lebarBB != null ? 'Lebar band ' + (lebarBB * 100).toFixed(1).replace('.', ',') + '%' + (lebarBB < 0.04 ? ' (menyempit, siap bergerak besar)' : '') + '. ' : '') + 'S/R dari titik balik harga di grafik' + (sr.sp.size || sr.rp.size ? ', <sup>p</sup> = dari pivot point karena belum ada titik balik' : '') + '. Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.';
     grGambar();
@@ -6862,6 +6970,10 @@ function grGambar(){
 function grPilih(px){ if (GR.d) GR.sel = Math.max(0, Math.min(GR.d.length - 1, Math.floor(GZ.a + px / ($('grCv').clientWidth - 64) * GZ.n))); }
 document.addEventListener('click', (ev) => { const row = ev.target.closest ? ev.target.closest('.wrow.klik, .gklik') : null; if (row) grBuka(row.dataset.gk, row.dataset.gp); });
 $('grX').onclick = grTutup;
+document.querySelectorAll('#blSeg button').forEach((b) => b.onclick = () => { BEL = b.dataset.b; belGambar(); });
+$('blS').onclick = (ev) => { const b = ev.target.closest('button'); if (b) $('blTgt').value = b.dataset.v; };
+$('blN').onclick = (ev) => { const b = ev.target.closest('button'); if (b) $('blNom').value = b.dataset.v; };
+$('blGo').onclick = belKirim;
 $('grAksi').onclick = () => { const a = GR.aksi; grTutup(); if (a) setTimeout(a.fn, 50); };
 document.querySelectorAll('#grTf button').forEach((b) => b.onclick = () => { GR.tf = b.dataset.tf; grMuat(); });
 zoomPasang($('grCv'), $('grZm'), GZ, { lebar: () => $('grCv').clientWidth - 64, gambar: grGambar, pilih: grPilih, roda: true });
@@ -7311,6 +7423,7 @@ function render(s){
   renderGuards(s);
   renderHold(s);
   try { renderHSaham(s.hsaham); } catch (e) {}
+  try { renderAntre(s); } catch (e) { console.error(e); }
   const pd = pnlToday(s);
   $('kDay').textContent = pct(pd); $('kDay').className = pd >= 0 ? 'up' : 'down';
   const SA2 = s.statsAll || { ...s.stats, open: s.open.length };
