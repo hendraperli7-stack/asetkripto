@@ -4455,10 +4455,10 @@ __name(authed, "authed");
 // ===================== GRAFIK HARGA (diketuk dari watchlist) =====================
 // Kripto: candle OKX (cadangan Gate) dalam USDT, dikonversi ke Rupiah. Saham: candle Yahoo.
 var GRAFIK_TF = {
-  "15m": { okx: "15m", gate: "15m", yRange: "5d", yInt: "15m", agg: 1 },
-  "1J": { okx: "1H", gate: "1h", yRange: "1mo", yInt: "60m", agg: 1 },
-  "4J": { okx: "4H", gate: "4h", yRange: "3mo", yInt: "60m", agg: 4 },
-  "1H": { okx: "1Dutc", gate: "1d", yRange: "6mo", yInt: "1d", agg: 1 }
+  "15m": { okx: "15m", gate: "15m", yRange: "1mo", yInt: "15m", agg: 1 },
+  "1J": { okx: "1H", gate: "1h", yRange: "3mo", yInt: "60m", agg: 1 },
+  "4J": { okx: "4H", gate: "4h", yRange: "1y", yInt: "60m", agg: 4 },
+  "1H": { okx: "1Dutc", gate: "1d", yRange: "2y", yInt: "1d", agg: 1 }
 };
 function grafikGabung(rows, n) {
   if (n <= 1) return rows;
@@ -4491,7 +4491,7 @@ async function grafikHarga(env, url) {
     }
   } else {
     try {
-      const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=140", H);
+      const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=300", H);
       if (r.ok) {
         const d = (await r.json()).data || [];
         if (d.length > 5) { rows = d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })); sumber = "OKX"; }
@@ -4499,7 +4499,7 @@ async function grafikHarga(env, url) {
     } catch (e) {}
     if (!rows) {
       try {
-        const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kode + "_USDT&interval=" + tf.gate + "&limit=140", H);
+        const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kode + "_USDT&interval=" + tf.gate + "&limit=300", H);
         if (r.ok) {
           const d = await r.json();
           if (Array.isArray(d) && d.length > 5) { rows = d.map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2], v: +k[6] })); sumber = "Gate"; }
@@ -4509,7 +4509,7 @@ async function grafikHarga(env, url) {
   }
   if (!rows || rows.length < 3) return { ok: false, error: "grafik " + kode + " belum tersedia" };
   rows.sort((a, b) => a.t - b.t);
-  rows = grafikGabung(rows, tf.agg).slice(-140);
+  rows = grafikGabung(rows, tf.agg).slice(-300);
   let kurs = 1;
   if (pasar !== "ID") { try { kurs = await ambilKurs(env.DB); } catch (e) { kurs = 0; } }
   return { ok: true, kode, pasar, tf: tfKey, sumber, kurs, usd: pasar !== "ID", c: rows.map((k) => [k.t, k.o, k.h, k.l, k.c, k.v]) };
@@ -4789,7 +4789,7 @@ button{font-family:var(--font)}
   background:linear-gradient(90deg,color-mix(in srgb,var(--a) 22%,#0b1129),#0b1129 80%);box-shadow:0 0 14px color-mix(in srgb,var(--a) 40%,transparent)}
 .txov{position:fixed;inset:0;z-index:80;background:#050816f2;display:none;flex-direction:column}
 .txov.on{display:flex}
-.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
+.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
 .grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
 .grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
@@ -5268,6 +5268,7 @@ button{font-family:var(--font)}
 
     <div class="card" data-tab="home">
       <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#dfe6ff" stroke-width="2.4"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>Kurva Ekuitas</span><b id="cpct" style="font-size:20px">–</b></div>
+      <div class="zmbar" id="kvZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div>
       <div class="curvebox"><div class="yax" id="yax"></div><svg id="curve" viewBox="0 0 300 170" preserveAspectRatio="none"></svg></div>
       <div class="cfoot"><span id="c0"></span><span id="c1"></span></div>
     </div>
@@ -5414,7 +5415,7 @@ button{font-family:var(--font)}
 <div class="txov" id="grOv" style="background:#050816"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
 <div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
-<div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="grinfo" id="grInfo">Sentuh & geser grafik untuk melihat harga tiap candle.</div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
+<div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
 <div class="txov" id="txOv"><div class="txhd"><b id="txJudul">📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
 <div class="txbody"><div class="txsum" id="txSum"></div><div class="trseg" id="txSeg" style="margin:0 0 10px;grid-template-columns:repeat(3,1fr)"><button data-f="all">Semua</button><button data-f="open">Dipegang</button><button data-f="closed">Selesai</button><button data-f="menang">✅ Menang</button><button data-f="kalah">❌ Kalah</button></div><div id="txList"></div></div></div>
 <nav class="nav" id="nav">
@@ -6310,6 +6311,51 @@ document.addEventListener('click', async (ev) => {
 });
 
 // ===== Grafik harga (ketuk koin / saham di watchlist) =====
+// Zoom bersama untuk semua grafik. Z: a = titik kiri (boleh pecahan), n = jumlah titik terlihat, len = total, def = tampilan awal, min = zoom terdekat
+function zoomBatas(Z){ Z.n = Math.max(Math.min(Z.min, Z.len), Math.min(Z.len, Z.n)); Z.a = Math.max(0, Math.min(Z.len - Z.n, Z.a)); }
+function zoomReset(Z){ Z.n = Z.def; Z.a = Z.len - Z.n; zoomBatas(Z); }
+function zoomPasang(el, bar, Z, o){
+  const P = new Map(); let g = null, tahan = 0, antre = 0;
+  const gambar = () => { if (!antre) antre = requestAnimationFrame(() => { antre = 0; o.gambar(); }); };
+  const px = (e) => e.clientX - el.getBoundingClientRect().left;
+  const kali = (f, x) => { const L = o.lebar(), w = Z.a + x / L * Z.n; Z.n *= f; Z.n = Math.max(Math.min(Z.min, Z.len), Math.min(Z.len, Z.n)); Z.a = w - x / L * Z.n; zoomBatas(Z); gambar(); };
+  const mulai = () => {
+    clearTimeout(tahan); const v = [...P.values()];
+    if (v.length === 1) g = { m: 'diam', x0: v[0], a0: Z.a };
+    else if (v.length === 2) { const t = (v[0] + v[1]) / 2; g = { m: 'cubit', d0: Math.max(20, Math.abs(v[0] - v[1])), n0: Z.n, w: Z.a + t / o.lebar() * Z.n }; }
+    else g = null;
+  };
+  el.addEventListener('pointerdown', (e) => {
+    if (!Z.len || P.size >= 2) return; P.set(e.pointerId, px(e)); try { el.setPointerCapture(e.pointerId); } catch (x) {}
+    mulai();
+    if (o.pilih && P.size === 1) tahan = setTimeout(() => { if (g && g.m === 'diam') { g.m = 'pilih'; o.pilih(g.x0); gambar(); } }, 300);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!Z.len) return;
+    if (!P.has(e.pointerId)) { if (e.pointerType === 'mouse' && o.pilih) { o.pilih(px(e)); gambar(); } return; }
+    P.set(e.pointerId, px(e)); if (!g) return; const v = [...P.values()], L = o.lebar();
+    if (g.m === 'cubit' && v.length === 2) {
+      Z.n = Math.max(Math.min(Z.min, Z.len), Math.min(Z.len, g.n0 * g.d0 / Math.max(20, Math.abs(v[0] - v[1])))); Z.a = g.w - (v[0] + v[1]) / 2 / L * Z.n; zoomBatas(Z); gambar(); return;
+    }
+    if (g.m === 'diam' && Math.abs(v[0] - g.x0) > 6) { g.m = 'geser'; clearTimeout(tahan); }
+    if (g.m === 'geser') { Z.a = g.a0 - (v[0] - g.x0) / L * Z.n; zoomBatas(Z); gambar(); }
+    else if (g.m === 'pilih') { o.pilih(v[0]); gambar(); }
+  });
+  const lepas = (e) => {
+    if (!P.has(e.pointerId)) return; clearTimeout(tahan);
+    if (e.type === 'pointerup' && g && g.m === 'diam' && o.pilih) { o.pilih(g.x0); gambar(); }
+    P.delete(e.pointerId); const c = g && g.m === 'cubit'; mulai(); if (c && g) g.m = 'geser';
+  };
+  el.addEventListener('pointerup', lepas); el.addEventListener('pointercancel', lepas);
+  el.addEventListener('wheel', (e) => { if (!Z.len || !(o.roda || e.ctrlKey)) return; e.preventDefault(); kali(e.deltaY > 0 ? 1.15 : 1 / 1.15, px(e)); }, { passive: false });
+  bar.querySelectorAll('button').forEach((b) => b.onclick = () => { if (!Z.len) return; const z = +b.dataset.z; if (!z) { zoomReset(Z); gambar(); } else kali(z > 0 ? 1 / 1.5 : 1.5, Z.a + Z.n >= Z.len - 0.01 ? o.lebar() : o.lebar() / 2); });
+}
+function zoomTombol(bar, Z, teks){
+  bar.querySelector('span').textContent = Z.len ? teks : '';
+  bar.querySelector('[data-z="1"]').disabled = !Z.len || Z.n <= Math.min(Z.min, Z.len) + 0.01;
+  bar.querySelector('[data-z="-1"]').disabled = !Z.len || Z.n >= Z.len - 0.01;
+}
+var GZ = { a: 0, n: 0, len: 0, def: 0, min: 12 };
 var GR = { kode: '', pasar: 'KRIPTO', tf: '1J', d: null, sel: null };
 function grBuka(kode, pasar, aksi){ const ab = $('grAksi'); GR.aksi = aksi || null; ab.style.display = aksi ? '' : 'none'; if (aksi) ab.textContent = aksi.label; GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; grMuat(); }
 function grTutup(){ $('grOv').classList.remove('on'); document.body.style.overflow = ''; }
@@ -6342,7 +6388,7 @@ function grSk(x){ return x >= 1e9 ? (x / 1e9).toFixed(2).replace('.', ',') + ' M
 function grJam(t){ const d = new Date(t); return GR.tf === '1H' ? d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) : d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) + ' ' + d.toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}); }
 async function grMuat(){
   document.querySelectorAll('#grTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === GR.tf));
-  $('grInfo').textContent = 'Memuat grafik…'; $('grSr').innerHTML = ''; GR.d = null; GR.sr = null; grGambar();
+  $('grInfo').textContent = 'Memuat grafik…'; $('grSr').innerHTML = ''; GR.d = null; GR.sr = null; GR.sel = null; GZ.len = 0; grGambar();
   try {
     const j = await (await fetch('/api/grafik?kode=' + encodeURIComponent(GR.kode) + '&pasar=' + GR.pasar + '&tf=' + GR.tf)).json();
     if (!j.ok) { $('grInfo').textContent = j.error || 'grafik belum tersedia'; return; }
@@ -6355,10 +6401,11 @@ async function grMuat(){
       const sd = Math.sqrt(g.reduce((a, b) => a + (b - m) * (b - m), 0) / 20);
       k.bm = m; k.bu = m + 2 * sd; k.bl = m - 2 * sd;
     });
-    GR.d = semua.slice(-120);
-    GR.sr = grSR(GR.d);
+    GR.d = semua.length > 60 ? semua.slice(19) : semua;
+    const awal = GR.d.slice(-120); // tampilan awal, dasar S/R dan persen perubahan
+    GR.sr = grSR(awal); GZ.len = GR.d.length; GZ.def = awal.length; zoomReset(GZ);
     GR.usd = j.usd && j.pasar === 'US'; GR.sumber = j.sumber; GR.sel = null;
-    const a = GR.d[0], z = GR.d[GR.d.length - 1], g = z.c / a.o - 1;
+    const a = awal[0], z = GR.d[GR.d.length - 1], g = z.c / a.o - 1;
     $('grHarga').textContent = grRp(z.c);
     $('grUsd').textContent = (GR.usd ? '$' + z.uc.toLocaleString('en-US', {maximumFractionDigits: 2}) + ' · ' : '') + 'sumber ' + j.sumber;
     $('grChg').textContent = pct(g); $('grChg').className = g >= 0 ? 'up' : 'down';
@@ -6367,7 +6414,7 @@ async function grMuat(){
     const sr = GR.sr, sel = (arr, h, cls, piv) => [0, 1, 2].map((i) => '<span class="' + cls + '"><b>' + h + (i + 1) + (piv.has(i) ? '<sup style="color:var(--mute);font-weight:600">p</sup>' : '') + '</b>' + (arr[i] ? grRp(arr[i]) + ' <small style="color:var(--mute)">' + pct(arr[i] / zb.c - 1, 1) + '</small>' : '–') + '</span>');
     const rs = sel(sr.R, 'R', 'r', sr.rp), ss = sel(sr.S, 'S', 's', sr.sp);
     $('grSr').innerHTML = [rs[2], ss[0], rs[1], ss[1], rs[0], ss[2]].join('');
-    $('grInfo').innerHTML = posisi + (lebarBB != null ? 'Lebar band ' + (lebarBB * 100).toFixed(1).replace('.', ',') + '%' + (lebarBB < 0.04 ? ' (menyempit, siap bergerak besar)' : '') + '. ' : '') + 'S/R dari titik balik harga di grafik' + (sr.sp.size || sr.rp.size ? ', <sup>p</sup> = dari pivot point karena belum ada titik balik' : '') + '. Sentuh & geser grafik untuk melihat harga tiap candle.';
+    $('grInfo').innerHTML = posisi + (lebarBB != null ? 'Lebar band ' + (lebarBB * 100).toFixed(1).replace('.', ',') + '%' + (lebarBB < 0.04 ? ' (menyempit, siap bergerak besar)' : '') + '. ' : '') + 'S/R dari titik balik harga di grafik' + (sr.sp.size || sr.rp.size ? ', <sup>p</sup> = dari pivot point karena belum ada titik balik' : '') + '. Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.';
     grGambar();
   } catch (e) { $('grInfo').textContent = 'Gagal memuat: ' + e.message; }
 }
@@ -6375,20 +6422,27 @@ function grGambar(){
   const cv = $('grCv'), dpr = window.devicePixelRatio || 1, W = cv.clientWidth || 340, Hh = 300;
   cv.width = W * dpr; cv.height = Hh * dpr;
   const x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, Hh);
-  const d = GR.d; if (!d || !d.length) return;
+  zoomTombol($('grZm'), GZ, Math.round(GZ.n) + ' candle terlihat');
+  const D = GR.d; if (!D || !D.length) return;
+  const i0 = Math.max(0, Math.floor(GZ.a)), i1 = Math.min(D.length, Math.ceil(GZ.a + GZ.n)), d = D.slice(i0, i1), off = i0 - GZ.a;
   const kanan = 64, volH = 40, atas = 8, bawah = Hh - volH - 18, lebar = W - kanan;
-  let hi = Math.max(...d.map((k) => Math.max(k.h, k.bu || 0)), ...(GR.sr ? GR.sr.R : [])), lo = Math.min(...d.map((k) => Math.min(k.l, k.bl || Infinity)), ...(GR.sr ? GR.sr.S : [])); const pad = (hi - lo) * 0.06 || hi * 0.01; hi += pad; lo -= pad;
-  const Y = (p) => atas + (hi - p) / (hi - lo) * (bawah - atas), step = lebar / d.length, bw = Math.max(1, step * 0.65);
+  let hi = Math.max(...d.map((k) => Math.max(k.h, k.bu || 0))), lo = Math.min(...d.map((k) => Math.min(k.l, k.bl || Infinity)));
+  // Saat diperbesar, hanya S/R yang dekat yang ikut menentukan skala supaya candle tidak gepeng
+  if (GR.sr) { const dekat = GZ.n >= GZ.def - 0.01 ? Infinity : (hi - lo) * 0.25, h0 = hi, l0 = lo; [...GR.sr.R, ...GR.sr.S].forEach((v) => { if (v <= h0 + dekat && v >= l0 - dekat) { hi = Math.max(hi, v); lo = Math.min(lo, v); } }); }
+  const pad = (hi - lo) * 0.06 || hi * 0.01; hi += pad; lo -= pad;
+  const Y = (p) => atas + (hi - p) / (hi - lo) * (bawah - atas), step = lebar / GZ.n, bw = Math.max(1, Math.min(22, step * 0.65)), CX = (i) => (i + off) * step + step / 2;
+  const klip = () => { x.save(); x.beginPath(); x.rect(0, 0, lebar, Hh); x.clip(); };
   x.font = '11px system-ui,sans-serif'; x.fillStyle = '#7f8bb8'; x.strokeStyle = 'rgba(255,255,255,.06)'; x.lineWidth = 1;
   for (let i = 0; i <= 4; i++) { const p = lo + (hi - lo) * i / 4, y = Y(p); x.beginPath(); x.moveTo(0, y); x.lineTo(lebar, y); x.stroke(); x.fillText(grSk(p), lebar + 4, y + 4); }
   // Bollinger Band: area biru muda, garis atas/bawah biru, garis tengah oranye
-  const bb = d.map((k, i) => ({ i, k })).filter((o) => o.k.bm != null), BX = (i) => i * step + step / 2;
+  const bb = d.map((k, i) => ({ i, k })).filter((o) => o.k.bm != null), BX = CX;
   if (bb.length > 1) {
+    klip();
     x.beginPath(); bb.forEach((o, n) => n ? x.lineTo(BX(o.i), Y(o.k.bu)) : x.moveTo(BX(o.i), Y(o.k.bu)));
     for (let n = bb.length - 1; n >= 0; n--) x.lineTo(BX(bb[n].i), Y(bb[n].k.bl));
     x.closePath(); x.fillStyle = 'rgba(56,225,255,.08)'; x.fill();
     const garis = (key, warna) => { x.beginPath(); bb.forEach((o, n) => n ? x.lineTo(BX(o.i), Y(o.k[key])) : x.moveTo(BX(o.i), Y(o.k[key]))); x.strokeStyle = warna; x.lineWidth = 1.4; x.stroke(); };
-    garis('bu', 'rgba(56,225,255,.85)'); garis('bl', 'rgba(56,225,255,.85)'); garis('bm', 'rgba(255,138,61,.9)'); x.lineWidth = 1;
+    garis('bu', 'rgba(56,225,255,.85)'); garis('bl', 'rgba(56,225,255,.85)'); garis('bm', 'rgba(255,138,61,.9)'); x.restore(); x.lineWidth = 1;
     x.font = 'bold 11px system-ui,sans-serif'; x.fillStyle = '#38e1ff'; x.fillText('BB 20,2', 4, atas + 12); x.font = '11px system-ui,sans-serif';
   }
   if (GR.sr) {
@@ -6400,33 +6454,56 @@ function grGambar(){
     x.setLineDash([]); x.font = '11px system-ui,sans-serif';
   }
   const vmax = Math.max(...d.map((k) => k.v)) || 1;
+  klip();
   d.forEach((k, i) => {
-    const cx = i * step + step / 2, naik = k.c >= k.o, w = naik ? '#2fe36b' : '#ff4d6d';
+    const cx = CX(i), naik = k.c >= k.o, w = naik ? '#2fe36b' : '#ff4d6d';
     x.fillStyle = naik ? 'rgba(47,227,107,.25)' : 'rgba(255,77,109,.25)'; const vh = k.v / vmax * volH; x.fillRect(cx - bw / 2, Hh - 14 - vh, bw, vh);
     x.strokeStyle = w; x.beginPath(); x.moveTo(cx, Y(k.h)); x.lineTo(cx, Y(k.l)); x.stroke();
     x.fillStyle = w; const y1 = Y(Math.max(k.o, k.c)), y2 = Y(Math.min(k.o, k.c)); x.fillRect(cx - bw / 2, y1, bw, Math.max(1, y2 - y1));
   });
-  const z = d[d.length - 1], yz = Y(z.c); x.setLineDash([4, 3]); x.strokeStyle = '#ffd23f'; x.beginPath(); x.moveTo(0, yz); x.lineTo(lebar, yz); x.stroke(); x.setLineDash([]);
+  x.restore();
+  // Harga terakhir di luar layar: garis disembunyikan, labelnya menempel di tepi
+  const z = D[D.length - 1], za = d[d.length - 1], yh = Y(z.c), yz = Math.max(atas + 9, Math.min(bawah - 9, yh)); if (yh >= atas && yh <= bawah) { x.setLineDash([4, 3]); x.strokeStyle = '#ffd23f'; x.beginPath(); x.moveTo(0, yh); x.lineTo(lebar, yh); x.stroke(); x.setLineDash([]); }
   x.fillStyle = '#ffd23f'; x.fillRect(lebar, yz - 9, kanan, 18); x.fillStyle = '#000'; x.font = 'bold 11px system-ui,sans-serif'; x.fillText(grSk(z.c), lebar + 4, yz + 4);
-  x.fillStyle = '#7f8bb8'; x.font = '11px system-ui,sans-serif'; x.fillText(grJam(d[0].t), 2, Hh - 2); const tz = grJam(z.t); x.fillText(tz, lebar - x.measureText(tz).width, Hh - 2);
-  if (GR.sel != null && d[GR.sel]) {
-    const k = d[GR.sel], cx = GR.sel * step + step / 2;
-    x.strokeStyle = 'rgba(255,255,255,.5)'; x.beginPath(); x.moveTo(cx, atas); x.lineTo(cx, Hh - 14); x.stroke();
+  x.fillStyle = '#7f8bb8'; x.font = '11px system-ui,sans-serif'; x.fillText(grJam(d[0].t), 2, Hh - 2); const tz = grJam(za.t); x.fillText(tz, lebar - x.measureText(tz).width, Hh - 2);
+  if (GR.sel != null && D[GR.sel]) {
+    const k = D[GR.sel], cx = (GR.sel - GZ.a) * step + step / 2;
+    if (cx >= 0 && cx <= lebar) { x.strokeStyle = 'rgba(255,255,255,.5)'; x.beginPath(); x.moveTo(cx, atas); x.lineTo(cx, Hh - 14); x.stroke(); }
     const g = k.c / k.o - 1;
     $('grInfo').innerHTML = '<b style="color:#fff">' + grJam(k.t) + '</b> · buka ' + grRp(k.o) + ' · tinggi ' + grRp(k.h) + ' · rendah ' + grRp(k.l) + ' · tutup <b class="' + (g >= 0 ? 'up' : 'down') + '">' + grRp(k.c) + ' (' + pct(g) + ')</b>' +
       (k.bm != null ? '<br><span style="color:#38e1ff">BB atas ' + grRp(k.bu) + '</span> · <span style="color:#ff8a3d">tengah ' + grRp(k.bm) + '</span> · <span style="color:#38e1ff">bawah ' + grRp(k.bl) + '</span>' : '');
   }
 }
-function grSentuh(ev){
-  if (!GR.d) return; const cv = $('grCv'), r = cv.getBoundingClientRect(), p = ev.touches ? ev.touches[0] : ev;
-  const lebar = r.width - 64, i = Math.floor((p.clientX - r.left) / (lebar / GR.d.length));
-  GR.sel = Math.max(0, Math.min(GR.d.length - 1, i)); grGambar(); if (ev.cancelable) ev.preventDefault();
-}
+function grPilih(px){ if (GR.d) GR.sel = Math.max(0, Math.min(GR.d.length - 1, Math.floor(GZ.a + px / ($('grCv').clientWidth - 64) * GZ.n))); }
 document.addEventListener('click', (ev) => { const row = ev.target.closest ? ev.target.closest('.wrow.klik, .gklik') : null; if (row) grBuka(row.dataset.gk, row.dataset.gp); });
 $('grX').onclick = grTutup;
 $('grAksi').onclick = () => { const a = GR.aksi; grTutup(); if (a) setTimeout(a.fn, 50); };
 document.querySelectorAll('#grTf button').forEach((b) => b.onclick = () => { GR.tf = b.dataset.tf; grMuat(); });
-$('grCv').addEventListener('touchstart', grSentuh, {passive: false}); $('grCv').addEventListener('touchmove', grSentuh, {passive: false}); $('grCv').addEventListener('mousemove', grSentuh);
+zoomPasang($('grCv'), $('grZm'), GZ, { lebar: () => $('grCv').clientWidth - 64, gambar: grGambar, pilih: grPilih, roda: true });
+
+// Kurva ekuitas (% dari modal awal), ikut zoom yang sama
+var KV = null, KZ = { a: 0, n: 0, len: 0, def: 0, min: 6 };
+function kurvaData(P, up){
+  const ujung = !KZ.len || KZ.a + KZ.n >= KZ.len - 0.01, penuh = !KZ.len || KZ.n >= KZ.len - 0.01;
+  KV = { P, up }; KZ.len = KZ.def = P.length; if (penuh) zoomReset(KZ); else { if (ujung) KZ.a = KZ.len - KZ.n; zoomBatas(KZ); }
+  kurvaGambar();
+}
+function kurvaGambar(){
+  if (!KV) return;
+  zoomTombol($('kvZm'), KZ, KZ.n >= KZ.len - 0.01 ? 'Seluruh riwayat' : Math.round(KZ.n) + ' dari ' + KZ.len + ' titik');
+  const i0 = Math.max(0, Math.floor(KZ.a)), P = KV.P.slice(i0, Math.min(KZ.len, Math.ceil(KZ.a + KZ.n))), penuh = KZ.n >= KZ.len - 0.01;
+  let mn = Math.min(...P, ...(penuh ? [0] : [])), mx = Math.max(...P, ...(penuh ? [0] : []));
+  const kecil = penuh ? 0.5 : 0.05; if (mx - mn < kecil) { const m = (mx + mn) / 2; mn = m - kecil / 2; mx = m + kecil / 2; }
+  const y = (v) => 165 - ((v - mn) / (mx - mn)) * 155, x = (i) => (i + i0 - KZ.a) / Math.max(1, KZ.n - 1) * 300;
+  const line = P.map((v, i) => x(i).toFixed(1) + ',' + y(v).toFixed(1)).join(' '), col = KV.up ? '#2fe36b' : '#ff4d5e';
+  const grid = [0, 1, 2, 3, 4].map((i) => { const yy = 10 + i * 38.75; return '<line x1="0" x2="300" y1="' + yy + '" y2="' + yy + '" stroke="#1d2856" stroke-width="1" vector-effect="non-scaling-stroke"/>'; }).join('');
+  $('curve').innerHTML = '<defs><linearGradient id="ga" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + col + '" stop-opacity=".75"/><stop offset="1" stop-color="' + col + '" stop-opacity=".05"/></linearGradient></defs>' + grid +
+    (mn <= 0 && mx >= 0 ? '<line x1="0" x2="300" y1="' + y(0) + '" y2="' + y(0) + '" stroke="#8d97bd" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>' : '') +
+    '<polygon fill="url(#ga)" points="' + x(0).toFixed(1) + ',170 ' + line + ' ' + x(P.length - 1).toFixed(1) + ',170"/>' +
+    '<polyline fill="none" stroke="' + col + '" stroke-width="2.5" points="' + line + '" vector-effect="non-scaling-stroke" style="filter:drop-shadow(0 0 4px ' + col + ')"/>';
+  $('yax').innerHTML = [0, 1, 2, 3, 4].map((i) => '<span>' + (100 + mx - (mx - mn) * i / 4).toFixed(2) + '%</span>').join('');
+}
+zoomPasang($('curve'), $('kvZm'), KZ, { lebar: () => $('curve').getBoundingClientRect().width || 300, gambar: kurvaGambar });
 window.addEventListener('resize', () => { if ($('grOv').classList.contains('on')) grGambar(); });
 
 function renderSeller(v){
@@ -6918,19 +6995,8 @@ function render(s){
   if (pts[pts.length - 1] !== s.equity) pts.push(s.equity);
   if (pts.length < 2) pts.unshift(s.start_equity);
   const P = pts.map((v) => (v / s.start_equity - 1) * 100);
-  let mn = Math.min(...P, 0), mx = Math.max(...P, 0);
-  if (mx - mn < 0.5) { const m = (mx + mn) / 2; mn = m - 0.25; mx = m + 0.25; }
-  const y = (v) => 165 - ((v - mn) / (mx - mn)) * 155;
-  const x = (i) => (i / (P.length - 1)) * 300;
-  const line = P.map((v, i) => x(i).toFixed(1) + ',' + y(v).toFixed(1)).join(' ');
-  const up = s.equity >= s.start_equity;
-  const col = up ? '#2fe36b' : '#ff4d5e';
-  const grid = [0, 1, 2, 3, 4].map((i) => { const yy = 10 + i * 38.75; return '<line x1="0" x2="300" y1="' + yy + '" y2="' + yy + '" stroke="#1d2856" stroke-width="1" vector-effect="non-scaling-stroke"/>'; }).join('');
-  $('curve').innerHTML = '<defs><linearGradient id="ga" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + col + '" stop-opacity=".75"/><stop offset="1" stop-color="' + col + '" stop-opacity=".05"/></linearGradient></defs>' + grid +
-    '<line x1="0" x2="300" y1="' + y(0) + '" y2="' + y(0) + '" stroke="#8d97bd" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>' +
-    '<polygon fill="url(#ga)" points="0,170 ' + line + ' 300,170"/>' +
-    '<polyline fill="none" stroke="' + col + '" stroke-width="2.5" points="' + line + '" vector-effect="non-scaling-stroke" style="filter:drop-shadow(0 0 4px ' + col + ')"/>';
-  $('yax').innerHTML = [0, 1, 2, 3, 4].map((i) => '<span>' + (100 + mx - (mx - mn) * i / 4).toFixed(2) + '%</span>').join('');
+  const up = s.equity >= s.start_equity, col = up ? '#2fe36b' : '#ff4d5e';
+  kurvaData(P, up);
   const tp = s.equity / s.start_equity - 1;
   $('cpct').textContent = pct(tp); $('cpct').className = tp >= 0 ? 'up' : 'down';
   $('c0').textContent = 'Awal ' + idr(s.start_equity);
