@@ -4579,6 +4579,7 @@ async function getState(env) {
     equity_curve: eq.results.reverse(),
     cycle,
     last_error: cfg.last_error || "",
+    kurs_usd: +cfg.kurs_usd > 0 ? +cfg.kurs_usd : null,
     sig,
     hold,
     ppb,
@@ -6158,6 +6159,12 @@ const idr = (x) => 'Rp' + Math.round(x).toLocaleString('id-ID');
 const sidr = (x) => (x >= 0 ? '+' : '-') + 'Rp' + Math.abs(Math.round(x)).toLocaleString('id-ID');
 const pct = (x, d = 2) => x == null ? '–' : (x >= 0 ? '+' : '') + (x * 100).toFixed(d) + '%';
 const price = (x) => x >= 1 ? 'Rp' + Number(x).toLocaleString('id-ID', {maximumFractionDigits: x < 100 ? 4 : 0}) : 'Rp' + Number(x).toPrecision(4);
+// Saham Amerika ditampilkan dalam DOLAR. Harga disimpan dalam Rupiah (satu modal bersama), dibagi kurs USD terbaru.
+let KURS = null;
+const isUS = (p) => /^US(:|$)/.test(String(p || ''));
+const usd2 = (x) => '$' + Number(x).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const hp = (x, p) => x == null ? '–' : isUS(p) && KURS ? usd2(x / KURS) : price(x);
+const mUS = (x, p) => isUS(p) && KURS ? ' <small style="color:var(--mute)">(' + (x < 0 ? '-' : '') + usd2(Math.abs(x) / KURS) + ')</small>' : '';
 const wprice = (x) => x >= 100 ? Math.round(x).toLocaleString('id-ID') : Number(x).toLocaleString('id-ID', {maximumSignificantDigits: 4});
 const sym = (p) => String(p || '').replace('_idr', '').toUpperCase();
 // tanggal + jam WIB, mis. "Rab, 16 Des 2026 · 12.49"
@@ -6202,17 +6209,17 @@ function renderHSaham(m){
     const man = p.plan && p.plan.manual;
     return '<div class="trade live"' + (man ? ' style="border-color:#38e1ff"' : '') + '><div class="t"><b>' + bendera(p.pasar) + ' ' + esc(nm(p.pair)) + ' <span class="bd"' + (man ? ' style="color:#38e1ff;border-color:#38e1ff"' : '') + '>' + (man ? 'HOLD MANUAL' : 'HOLD SAHAM') + '</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b> · ' + p.buys.map((b) => b.tag).join('+') + '</span><span>jumlah</span><span>' + p.qty.toLocaleString('id-ID') + ' lembar' + (p.pasar === 'ID' ? ' (' + Math.round(p.qty / 100) + ' lot)' : '') + '</span>' +
-      '<span>harga</span><span>rata-rata ' + price(p.avg) + ' · kini ' + price(p.bid) + '</span>' +
-      ((p.plan.S || []).length ? '<span>support</span><span class="up">' + p.plan.S.map((x) => price(x)).join(' / ') + '</span>' : '') + ((p.plan.R || []).length ? '<span>resistance</span><span style="color:var(--gold)">' + p.plan.R.map((x) => price(x)).join(' / ') + '</span>' : '') +
-      (man ? '<span>jual</span><span style="color:#38e1ff"><b>hanya manual oleh Anda</b> · AI tidak menjual</span>' : '<span>SL</span><span class="down">' + price(p.sl) + '</span>') + '<span>modal</span><span>' + idr(p.cost) + '</span>' +
-      ((p.proceeds || 0) > 0 ? '<span>sudah dijual</span><span>' + idr(p.proceeds) + '</span>' : '') +
-      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span></div>' +
-      '<div class="btns" style="margin-top:8px">' + (p.pasar === 'US' || p.qty >= 200 ? '<button class="hsJual" data-id="' + p.id + '" data-persen="50" data-kode="' + esc(nm(p.pair)) + '" data-kini="' + (p.bid || 0) + '" style="border-color:var(--gold);color:#fff">Jual 50%</button>' : '') +
-      '<button class="hsJual" data-id="' + p.id + '" data-persen="100" data-kode="' + esc(nm(p.pair)) + '" data-kini="' + (p.bid || 0) + '" data-hasil="' + laba + '" style="border-color:var(--red);color:#fff">\u{1F534} Jual semua</button></div></div>';
+      '<span>harga</span><span>rata-rata ' + hp(p.avg, p.pair) + ' · kini ' + hp(p.bid, p.pair) + '</span>' +
+      ((p.plan.S || []).length ? '<span>support</span><span class="up">' + p.plan.S.map((x) => hp(x, p.pair)).join(' / ') + '</span>' : '') + ((p.plan.R || []).length ? '<span>resistance</span><span style="color:var(--gold)">' + p.plan.R.map((x) => hp(x, p.pair)).join(' / ') + '</span>' : '') +
+      (man ? '<span>jual</span><span style="color:#38e1ff"><b>hanya manual oleh Anda</b> · AI tidak menjual</span>' : '<span>SL</span><span class="down">' + hp(p.sl, p.pair) + '</span>') + '<span>modal</span><span>' + idr(p.cost) + mUS(p.cost, p.pair) + '</span>' +
+      ((p.proceeds || 0) > 0 ? '<span>sudah dijual</span><span>' + idr(p.proceeds) + mUS(p.proceeds, p.pair) + '</span>' : '') +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + mUS(laba, p.pair) + ' setelah fee</span></div>' +
+      '<div class="btns" style="margin-top:8px">' + (p.pasar === 'US' || p.qty >= 200 ? '<button class="hsJual" data-id="' + p.id + '" data-persen="50" data-kode="' + esc(nm(p.pair)) + '" data-pair="' + esc(p.pair) + '" data-kini="' + (p.bid || 0) + '" style="border-color:var(--gold);color:#fff">Jual 50%</button>' : '') +
+      '<button class="hsJual" data-id="' + p.id + '" data-persen="100" data-kode="' + esc(nm(p.pair)) + '" data-pair="' + esc(p.pair) + '" data-kini="' + (p.bid || 0) + '" data-hasil="' + laba + '" style="border-color:var(--red);color:#fff">\u{1F534} Jual semua</button></div></div>';
   }).join('') || '<div class="empty">Belum ada. Membeli otomatis saat saham tren naik turun ke support S1 dan bursa buka, atau beli manual di bawah.</div>';
   const W = {'SIAP BELI': 'var(--green)', 'TUNGGU TURUN': '#38e1ff', TUNGGU: 'var(--gold)', 'TREN TURUN': 'var(--red)', DATA: 'var(--mute)'};
   $('hsCand').innerHTML = v && v.kandidat ? v.kandidat.slice(0, 24).map((c) => '<div class="srow hrow4 hsPick" data-kode="' + esc(nm(c.pair)) + '" data-pasar="' + c.pasar + '" style="cursor:pointer"><span><b>' + bendera(c.pasar) + ' ' + esc(nm(c.pair)) + '</b> <span class="bd" style="color:' + (W[c.status] || '#fff') + ';border-color:' + (W[c.status] || '#fff') + '">' + esc(c.status) + '</span><br><small style="color:var(--mute)">' + esc(c.note || '') + '</small></span>' +
-    '<span>' + (c.S1 ? price(c.S1) : '–') + '</span><span class="' + (c.dist != null && c.dist <= 0.015 ? 'up' : '') + '">' + (c.dist != null ? pct(c.dist, 1) : '–') + '</span><span>' + (c.R1 ? price(c.R1) : '–') + '</span></div>').join('') : '<div class="empty">Menunggu data harian.</div>';
+    '<span>' + (c.S1 ? hp(c.S1, c.pair) : '–') + '</span><span class="' + (c.dist != null && c.dist <= 0.015 ? 'up' : '') + '">' + (c.dist != null ? pct(c.dist, 1) : '–') + '</span><span>' + (c.R1 ? hp(c.R1, c.pair) : '–') + '</span></div>').join('') : '<div class="empty">Menunggu data harian.</div>';
   $('hsHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>' + bendera(p.pasar) + ' ' + esc(nm(p.pair)) + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason || '') + '</span><b class="' + warna(p.pnl) + '">' + sidr(p.pnl) + '</b></div></div>').join('') || '<div class="empty">Belum ada.</div>';
   $('hsTog').textContent = m.running ? '❚❚ jeda HOLD saham' : '▶ jalankan HOLD saham';
   $('hsNote').textContent = 'Saham AS: 20 saham besar (AAPL, MSFT, NVDA, dll). Saham Indonesia: 20 saham LQ45 (BBCA, BBRI, TLKM, dll), dibeli per lot 100 lembar; saham AS boleh pecahan lembar. SL di bawah support terakhir, maksimal -5%. Setelah R1 terjual, SL naik ke titik impas. Maks 2 saham AS + 2 saham Indonesia, anggaran 12% ekuitas per saham, maks 30 hari. Fee AS 0,1%, BEI beli 0,15% / jual 0,25%. Uang virtual.';
@@ -6452,7 +6459,7 @@ function renderHold(s){
       return '<div class="' + (x ? 'ok' : '') + '" style="--g2:var(--gold)"><b>' + tag + ' ' + (x ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (x ? 'jual ' + idr(x.proceeds) + '<br>' + tglS(x.ts) : 'jual ' + (k === R.length - 1 ? 'sisa' : '1/' + (R.length - k))) + '</small></div>'; }).join('');
     return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="lbadge" style="color:var(--cyan);border-color:var(--cyan)">HOLD' + (p.plan.manual ? ' · MANUAL' : '') + '</span></b><span class="' + (g >= 0 ? 'up' : 'down') + '" style="font-weight:800">' + P(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>jual</span><span><b>' + (p.sells.length ? 'sebagian, ' + tgl(p.sells[p.sells.length - 1].ts) : 'belum dijual') + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + '</span><span>rata-rata</span><span>' + price(p.avg) + '</span><span>kini</span><span>' + price(p.bid) + '</span>' +
-      '<span>modal</span><span>' + idr(p.cost) + ' (anggaran ' + idr(p.plan.budget) + ')</span><span>SL</span><span class="down">' + price(p.sl) + (st.length ? ' (dikunci)' : '') + '</span>' +
+      '<span>modal</span><span>' + idr(p.cost) + ' (anggaran ' + idr(p.plan.budget) + ')</span><span>SL</span><span class="down">' + hp(p.sl, p.pair) + (st.length ? ' (dikunci)' : '') + '</span>' +
       '<span>hasil</span><span class="' + (p.unreal >= 0 ? 'up' : 'down') + '">' + (p.unreal >= 0 ? '+' : '-') + idr(Math.abs(p.unreal)) + ' termasuk yg sudah dijual</span></div>' +
       '<div class="sh" style="margin-top:10px">Tangga beli (support)</div><div class="lad">' + (ladS || '<div>–</div>') + '</div>' +
       '<div class="sh">Tangga jual (resistance)</div><div class="lad">' + (ladR || '<div>–</div>') + '</div>' +
@@ -6636,7 +6643,7 @@ function txRender(){
   $('txList').innerHTML = daftar.length ? daftar.map((x) => {
     const g = x.cost > 0 ? x.pnl / x.cost : (x.pnl_pct || 0); // persen setelah fee, sama dengan hasil Rp
     return '<div class="txrow" style="--c:' + warnaR(x.robot) + '"><div class="a"><b>' + esc(nmP(x.pair)) + ' <span class="rb">' + esc(x.robot) + '</span></b><b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + pct(g) + '</b></div>' +
-      '<div class="m">' + (x.open ? '🟢 DIPEGANG · beli ' + tglS(x.opened_at) + ' · ' + price(x.entry) + ' → kini ' + price(x.bid) : '✔ SELESAI · ' + tglS(x.opened_at) + ' → ' + tglS(x.closed_at) + ' · ' + price(x.entry) + ' → ' + price(x.exit)) + '</div>' +
+      '<div class="m">' + (x.open ? '🟢 DIPEGANG · beli ' + tglS(x.opened_at) + ' · ' + hp(x.entry, x.pair) + ' → kini ' + hp(x.bid, x.pair) : '✔ SELESAI · ' + tglS(x.opened_at) + ' → ' + tglS(x.closed_at) + ' · ' + hp(x.entry, x.pair) + ' → ' + hp(x.exit, x.pair)) + '</div>' +
       '<div class="m">modal ' + idr(x.cost) + ' · hasil <b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + sidr(x.pnl) + '</b>' + (x.open ? ' (belum dijual)' : '') + '</div>' +
       ((x.why || x.alasan) ? '<div class="m">' + esc(x.open ? x.alasan : (x.why || '')) + '</div>' : '') +
       (x.open && x.id != null && x.tabel ? '<button class="txJual" data-t="' + x.tabel + '" data-id="' + x.id + '" data-nama="' + esc(nmP(x.pair)) + '" data-kini="' + (x.bid || 0) + '" data-hasil="' + x.pnl + '">\u{1F534} Jual manual</button>' : '') + '</div>';
@@ -6897,9 +6904,9 @@ function renderPaus(m){
     const laba = p.qty * p.bid * (1 - S.cfg.FEE) - p.cost, g = laba / p.cost;
     return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="bd">PAUS</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + ' (maks 6 jam)</span>' +
-      '<span>harga</span><span>' + price(p.entry) + ' · kini ' + price(p.bid) + '</span><span>target</span><span class="up">' + price(p.tp) + ' (+3%)</span>' +
-      '<span>SL</span><span class="down">' + price(p.sl) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
-      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div>' + jualBtn('paus_pos', p, laba) + '</div>';
+      '<span>harga</span><span>' + hp(p.entry, p.pair) + ' · kini ' + hp(p.bid, p.pair) + '</span><span>target</span><span class="up">' + hp(p.tp, p.pair) + ' (+3%)</span>' +
+      '<span>SL</span><span class="down">' + hp(p.sl, p.pair) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + mUS(p.cost, p.pair) + '</span>' +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + mUS(laba, p.pair) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div>' + jualBtn('paus_pos', p, laba) + '</div>';
   }).join('') || '<div class="empty">Belum ada posisi.</div>';
   $('paList').innerHTML = v && v.daftar && v.daftar.length ? v.daftar.map((c) =>
     '<div class="pdc" style="--b:' + (c.note === 'DIBELI' ? 'var(--green)' : c.ratio >= 0.95 ? '#3d9bff' : 'var(--line, #2a3644)') + '"><div class="r"><b>' + esc(sym(c.pair)) + '/IDR</b><b>' + Math.round(c.ratio * 100) + '% beli</b></div>' +
@@ -6928,9 +6935,9 @@ function renderAis(m){
     const laba = p.qty * p.bid * (1 - S.cfg.FEE) + (p.proceeds || 0) - p.cost, g = laba / p.cost;
     return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="bd">' + esc(p.label) + ' · ' + p.skor + '</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + ' (maks 72 jam)</span>' +
-      '<span>harga</span><span>' + price(p.entry) + ' · kini ' + price(p.bid) + '</span>' +
+      '<span>harga</span><span>' + hp(p.entry, p.pair) + ' · kini ' + hp(p.bid, p.pair) + '</span>' +
       '<span>target</span><span>' + C.TP.map((t, i) => (i < p.stage ? '✅ ' : '') + '+' + Math.round(t * 100) + '% ' + price(p.entry * (1 + t))).join(' · ') + '</span>' +
-      '<span>SL</span><span class="down">' + price(p.sl) + (p.stage ? ' (terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
+      '<span>SL</span><span class="down">' + hp(p.sl, p.pair) + (p.stage ? ' (terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
       '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' termasuk yg sudah dijual</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div>' + jualBtn('ais_pos', p, laba) + '</div>';
   }).join('') || '<div class="empty">Belum ada posisi.</div>';
   const MAX = {BOLL: 20, Volume: 20, Orderbook: 15, RSI: 10, MACD: 10, EMA: 10, Akumulasi: 15};
@@ -6968,9 +6975,9 @@ function renderMacd(m){
     return '<div class="trade live"><div class="t"><b>' + esc(nmP(p.pair)) + ' <span class="bd">' + NM[p.tf] + '</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + '</span>' +
       (p.tf === 'ID' ? '<span>jumlah</span><span>' + (p.qty / 100) + ' lot</span>' : p.tf === 'US' ? '<span>jumlah</span><span>' + p.qty + ' lembar</span>' : '') +
-      '<span>harga</span><span>' + price(p.entry) + ' · kini ' + price(p.bid) + '</span><span>jual</span><span>saat MACD cross turun</span>' +
-      '<span>SL</span><span class="down">' + price(p.sl) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
-      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div>' + jualBtn('macd_pos', p, laba) + '</div>';
+      '<span>harga</span><span>' + hp(p.entry, p.pair) + ' · kini ' + hp(p.bid, p.pair) + '</span><span>jual</span><span>saat MACD cross turun</span>' +
+      '<span>SL</span><span class="down">' + hp(p.sl, p.pair) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + mUS(p.cost, p.pair) + '</span>' +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + mUS(laba, p.pair) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div>' + jualBtn('macd_pos', p, laba) + '</div>';
   }).join('') || '<div class="empty">Belum ada posisi.</div>';
   $('mcList').innerHTML = v ? kode.map((k) => '<div class="sh" style="margin-top:8px">' + NM[k] + '</div>' + (((v.daftar || {})[k] || []).length ? v.daftar[k].map((c) =>
     '<div class="pdc" style="--b:' + (c.note === 'DIBELI' ? 'var(--green)' : c.cross ? '#19d3c5' : c.h > 0 ? 'var(--line, #2a3644)' : 'var(--red)') + '"><div class="r"><b>' + esc(String(c.pair).includes(':') ? String(c.pair).split(':')[1] : sym(c.pair) + '/IDR') + '</b><span class="bd">' + (c.cross ? 'CROSS NAIK' : c.crossDn ? 'CROSS TURUN' : c.h > 0 ? 'MACD > SINYAL' : 'MACD < SINYAL') + '</span></div>' +
@@ -7002,13 +7009,13 @@ function renderSaham(m){
     const kode = String(p.pair).split(':')[1], g = p.bid / p.entry - 1, laba = p.qty * p.bid * (1 - (p.pasar === 'ID' ? 0.0025 : 0.001)) - p.cost;
     return '<div class="trade live"><div class="t"><b>' + esc(kode) + ' <span class="bd">' + NM[p.pasar] + '</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>jumlah</span><span>' + (p.pasar === 'ID' ? (p.qty / 100) + ' lot (' + p.qty + ' lembar)' : p.qty + ' lembar') + '</span>' +
-      '<span>harga</span><span>' + price(p.entry) + ' · kini ' + price(p.bid) + '</span><span>target</span><span class="up">' + price(p.tp) + '</span>' +
-      '<span>SL</span><span class="down">' + price(p.sl) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
-      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div></div>';
+      '<span>harga</span><span>' + hp(p.entry, p.pair) + ' · kini ' + hp(p.bid, p.pair) + '</span><span>target</span><span class="up">' + hp(p.tp, p.pair) + '</span>' +
+      '<span>SL</span><span class="down">' + hp(p.sl, p.pair) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + mUS(p.cost, p.pair) + '</span>' +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + mUS(laba, p.pair) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div></div>';
   }).join('') || '<div class="empty">Belum ada posisi saham.</div>';
   $('shCand').innerHTML = v ? ['US', 'ID'].map((k) => '<div class="sh" style="margin-top:8px">' + NM[k] + '</div>' + ((v.kandidat[k] || []).length ? v.kandidat[k].map((c) =>
     '<div class="pdc" style="--b:' + (c.note === 'DIBELI' ? 'var(--green)' : c.via ? '#ff8a3d' : 'var(--line, #2a3644)') + '"><div class="r"><b>' + esc(c.kode) + '</b><b>' + c.skor + '/100</b></div>' +
-    '<div class="r"><span>' + price(c.px) + ' · RSI ' + (c.rsi || 0).toFixed(0) + ' · jarak EMA20 ' + pct(c.jarak || 0, 1) + (c.via ? ' · ' + esc(c.via) : '') + '</span></div>' +
+    '<div class="r"><span>' + hp(c.px, k) + ' · RSI ' + (c.rsi || 0).toFixed(0) + ' · jarak EMA20 ' + pct(c.jarak || 0, 1) + (c.via ? ' · ' + esc(c.via) : '') + '</span></div>' +
     '<div class="r"><span class="' + (c.note === 'DIBELI' ? 'up' : '') + '">' + esc(c.note || 'memenuhi syarat') + '</span></div></div>').join('') : '<div class="empty">Menunggu data.</div>')).join('') : '<div class="empty">Belum ada data.</div>';
   $('shHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>' + esc(String(p.pair).split(':')[1]) + ' · ' + NM[p.pasar] + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
   const DW = (v && v.dewanUS) || [];
@@ -7046,7 +7053,7 @@ function renderBb(m){
     return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="bd">' + NM[p.tf] + ' · ' + esc(p.det) + '</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + '</span>' +
       '<span>rata-rata</span><span>' + price(p.avg) + ' · kini ' + price(p.bid) + '</span><span>modal</span><span>' + idr(p.cost) + ' (anggaran ' + idr(pl.budget || 0) + ')</span>' +
-      '<span>tambah beli</span><span>' + (pl.tambah || 0) + ' dari ' + m.cfg.MAKS_TAMBAH + ' kali</span><span>SL</span><span class="down">' + price(p.sl) + '</span>' +
+      '<span>tambah beli</span><span>' + (pl.tambah || 0) + ' dari ' + m.cfg.MAKS_TAMBAH + ' kali</span><span>SL</span><span class="down">' + hp(p.sl, p.pair) + '</span>' +
       '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' termasuk yg sudah dijual</span></div>' +
       '<div class="sh">Tangga resistance</div>' + anak + '' + jualBtn('bb_pos', p, laba) + '</div>';
   }).join('') || '<div class="empty">Belum ada posisi.</div>';
@@ -7089,9 +7096,9 @@ function renderMtf(m){
     const t = T[p.tf] || {}, g = p.bid / p.entry - 1, laba = p.qty * p.bid * (1 - S.cfg.FEE) - p.cost;
     return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="bd">' + esc(t.nama || p.tf) + '</span></b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + ' (maks ' + lama(t.maxMs || 0) + ')</span>' +
-      '<span>harga</span><span>' + price(p.entry) + ' · kini ' + price(p.bid) + '</span><span>target</span><span class="up">' + price(p.tp) + '</span>' +
-      '<span>SL</span><span class="down">' + price(p.sl) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
-      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div>' + jualBtn('mtf_pos', p, laba) + '</div>';
+      '<span>harga</span><span>' + hp(p.entry, p.pair) + ' · kini ' + hp(p.bid, p.pair) + '</span><span>target</span><span class="up">' + hp(p.tp, p.pair) + '</span>' +
+      '<span>SL</span><span class="down">' + hp(p.sl, p.pair) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + mUS(p.cost, p.pair) + '</span>' +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + mUS(laba, p.pair) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div>' + jualBtn('mtf_pos', p, laba) + '</div>';
   }).join('') || '<div class="empty">Belum ada posisi.</div>';
   $('mtCand').innerHTML = v ? kode.map((k) => {
     const L = (v.kandidat && v.kandidat[k]) || [];
@@ -7124,9 +7131,9 @@ function renderPpb(b){
     const g = p.bid / p.entry - 1, laba = p.qty * p.bid * (1 - S.cfg.FEE) - p.cost;
     return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + '</b><span class="' + warna(g) + '" style="font-weight:800">' + pct(g) + '</span></div>' +
       '<div class="kv"><span>beli</span><span><b>' + tgl(p.opened_at) + '</b></span><span>lama</span><span>' + lama(Date.now() - p.opened_at) + '</span>' +
-      '<span>harga</span><span>' + price(p.entry) + ' · kini ' + price(p.bid) + '</span><span>target</span><span class="up">' + price(p.entry * (1 + c.TP)) + '</span>' +
-      '<span>SL</span><span class="down">' + price(p.sl) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + '</span>' +
-      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div></div>';
+      '<span>harga</span><span>' + hp(p.entry, p.pair) + ' · kini ' + hp(p.bid, p.pair) + '</span><span>target</span><span class="up">' + price(p.entry * (1 + c.TP)) + '</span>' +
+      '<span>SL</span><span class="down">' + hp(p.sl, p.pair) + (p.sl > p.entry ? ' (impas terkunci)' : '') + '</span><span>modal</span><span>' + idr(p.cost) + mUS(p.cost, p.pair) + '</span>' +
+      '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + mUS(laba, p.pair) + ' setelah fee</span><span>alasan</span><span>' + esc(p.alasan) + '</span></div></div>';
   }).join('') || '<div class="empty">Belum ada posisi.</div>';
   $('ppCand').innerHTML = v && v.kandidat.length ? v.kandidat.map((k) =>
     '<div class="pdc" style="--b:' + (k.tipe === 'PRE-PUMP' ? 'var(--green)' : 'var(--cyan)') + '"><div class="r"><b>' + esc(sym(k.pair)) + '/IDR</b><span class="bd">' + k.tipe + '</span></div>' +
@@ -7248,6 +7255,7 @@ function pnlToday(s){
 
 function render(s){
   S = s;
+  if (s.kurs_usd > 0) KURS = s.kurs_usd;
   const run = s.running;
   $('toggle').textContent = run ? '❚❚' : '▶';
   $('toggle').classList.toggle('off', !run);
@@ -7447,7 +7455,7 @@ $('hsGo').onclick = async (ev) => {
     if (!r.ok || !j.ok) alert(j.error || 'gagal membeli');
     else {
       $('hsKode').value = ''; $('hsNom').value = ''; hsPasar = null; load();
-      alert(j.kode + (j.tambah ? ' ditambah ' : ' dibeli ') + (j.pasar === 'ID' ? (j.qty / 100) + ' lot' : j.qty + ' lembar') + ' @ ' + price(j.harga) + ' = ' + idr(j.nominal) + '.' + (j.bursa_buka ? '' : '\\nBursa tutup: dicatat di harga penutupan terakhir.') + '\\nHanya Anda yang bisa menjualnya.');
+      alert(j.kode + (j.tambah ? ' ditambah ' : ' dibeli ') + (j.pasar === 'ID' ? (j.qty / 100) + ' lot' : j.qty + ' lembar') + ' @ ' + hp(j.harga, j.pasar) + ' = ' + idr(j.nominal) + '.' + (j.bursa_buka ? '' : '\\nBursa tutup: dicatat di harga penutupan terakhir.') + '\\nHanya Anda yang bisa menjualnya.');
     }
   } catch (e) { alert('Gagal: ' + e.message); }
   finally { btn.disabled = false; btn.textContent = 'Beli HOLD manual'; }
@@ -7455,7 +7463,7 @@ $('hsGo').onclick = async (ev) => {
 document.addEventListener('click', async (ev) => {
   const btn = ev.target.closest ? ev.target.closest('.hsJual') : null; if (!btn) return;
   const persen = +btn.dataset.persen || 100, kode = btn.dataset.kode;
-  if (!confirm('Jual ' + (persen >= 100 ? 'SEMUA' : persen + '%') + ' ' + kode + ' sekarang (virtual) di sekitar harga ' + price(+btn.dataset.kini) + '?')) return;
+  if (!confirm('Jual ' + (persen >= 100 ? 'SEMUA' : persen + '%') + ' ' + kode + ' sekarang (virtual) di sekitar harga ' + hp(+btn.dataset.kini, btn.dataset.pair) + '?')) return;
   const k = getKey(); if (!k) return;
   const teks = btn.textContent; btn.disabled = true; btn.textContent = 'Menjual\u2026';
   try {
@@ -7463,7 +7471,7 @@ document.addEventListener('click', async (ev) => {
     const j = await r.json().catch(() => ({}));
     if (r.status === 401) { try { localStorage.removeItem('ak_key'); } catch(e) {} }
     if (!r.ok || !j.ok) { alert(j.error || 'gagal menjual'); btn.disabled = false; btn.textContent = teks; }
-    else { alert(j.kode + ' terjual @ ' + price(j.harga) + ', hasil ' + idr(j.hasil) + '.' + (j.semua ? '\\nTotal ' + (j.pnl >= 0 ? 'untung +' : 'rugi -') + idr(Math.abs(j.pnl)) + ' (' + pct(j.pnl_pct) + ') setelah fee.' : '\\nSisa posisi tetap dipegang.') + (j.bursa_buka ? '' : '\\nBursa tutup: harga penutupan terakhir.')); load(); }
+    else { alert(j.kode + ' terjual @ ' + hp(j.harga, btn.dataset.pair) + ', hasil ' + idr(j.hasil) + '.' + (j.semua ? '\\nTotal ' + (j.pnl >= 0 ? 'untung +' : 'rugi -') + idr(Math.abs(j.pnl)) + ' (' + pct(j.pnl_pct) + ') setelah fee.' : '\\nSisa posisi tetap dipegang.') + (j.bursa_buka ? '' : '\\nBursa tutup: harga penutupan terakhir.')); load(); }
   } catch (e) { alert('gagal: ' + e.message); btn.disabled = false; btn.textContent = teks; }
 });
 $('mcTog').onclick = async () => { if (await post('/api/macd/toggle')) load(); };
