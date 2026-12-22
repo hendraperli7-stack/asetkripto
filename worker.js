@@ -1077,6 +1077,11 @@ async function runCycle(env, source = "cron") {
   await db.batch([...stmts, ...logs]);
   try { POLA = await muatPola(db, now); } catch (e) {}
   try {
+    await antreCycle(env, { now, tickers, notif, jeda: cfg.hold_run === "0" });
+  } catch (e) {
+    galat.push(["hold", "daftar tunggu: " + e.message]);
+  }
+  try {
     await holdCycle(env, (byEx && byEx[ex]) || tickers, notif, tickers);
     if (cfg.hold_error) await cfgStmt(db, "hold_error", "").run();
   } catch (e) {
@@ -1758,8 +1763,11 @@ var HOLD = {
   COOLDOWN_MS: 24 * 36e5
 };
 var holdStable = /^(usdt|usdc|busd|dai|tusd|fdusd|usde|pyusd|idrt|bidr|eurt|xaut|paxg|wbtc|steth|weth|usdg|rlusd|usd1|usdd|usds|usdp|gusd|lusd|susd|crvusd|frax|eurc|eurs|usdq|usdr|usdx|usda|usdb|usd0|usdy|ousg|buidl|wsteth|cbbtc|weeth|xsgd|bfusd)_idr$/;
+// DAFTAR TUNGGU BELI: pesanan Anda yang dibeli otomatis (virtual) begitu harga turun ke harga tunggu
+var ANTRE = { MAKS: 10, HARI: 14, MIN_X: 0.5 };
+var ANTRE_TABLE = "CREATE TABLE IF NOT EXISTS hold_antre (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, target REAL, nominal REAL, dari TEXT, note TEXT, created_at INTEGER, klaim_at INTEGER, done_at INTEGER)";
 async function holdSchema(db) {
-  await db.prepare(HOLD_TABLE).run();
+  await db.batch([db.prepare(HOLD_TABLE), db.prepare(ANTRE_TABLE)]);
 }
 __name(holdSchema, "holdSchema");
 // kas HOLD = modal awal + (hasil jual - modal beli) semua posisi HOLD.
@@ -2108,7 +2116,101 @@ async function holdJualManual(env, b) {
   ]);
   return { ok: true, pair: sym(p.pair), harga: bid, hasil, pnl, pnl_pct: pnl / p.cost };
 }
-async function holdBuy(env, b) {
+async function antreTambah(env, b) {
+  const db = env.DB;
+  await ensureSchema(db);
+  await holdSchema(db);
+  const kode = String(b.pair || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "").replace(/(idr|usdt)$/, "");
+  if (!kode) return { ok: false, error: "isi nama koin, mis. SOL" };
+  const pair = kode + "_idr", nama = sym(pair);
+  const isiN = String(b.nominal ?? "").trim() !== "", nominal = isiN ? m3Angka(b.nominal) : null;
+  if (isiN && !nominal) return { ok: false, error: "nominal tidak terbaca, tulis angka saja mis. 1000000" };
+  if (isiN && nominal < CFG.MIN_ORDER) return { ok: false, error: "nominal minimal " + idr(CFG.MIN_ORDER) };
+  const isiT = String(b.target ?? "").trim() !== "";
+  let target = isiT ? m3Angka(b.target) : null, dari = "MANUAL";
+  if (isiT && !target) return { ok: false, error: "harga tunggu tidak terbaca, mis. 39040 atau 0,07127" };
+  let tk;
+  try { tk = (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+  const t = tk[pair];
+  if (!t || !(t.ask > 0)) return { ok: false, error: nama + " tidak ditemukan di OKX/KuCoin/Gate" };
+  // candle wajib ada: tanpa support & resistance, HOLD tidak bisa mengelola posisi setelah dibeli
+  const k = await holdCandles(nama.toUpperCase());
+  if (!k) return { ok: false, error: `candle harian ${nama} tidak tersedia (butuh minimal 35 hari), jadi support & resistance tidak bisa dihitung` };
+  if (!target) {
+    const an = holdAnalyze(k.c), f = t.last / an.last;
+    const i = an.sups.findIndex((v) => v * f < t.ask);
+    if (i < 0) return { ok: false, error: `support ${nama} belum terbentuk, isi harga tunggu sendiri` };
+    target = an.sups[i] * f;
+    dari = "S" + (i + 1);
+  }
+  if (target >= t.ask) return { ok: false, error: `harga ${nama} sekarang ${price(t.ask)}, sudah di bawah atau sama dengan harga tunggu ${price(target)}. Isi harga lebih rendah, atau tekan "Beli untuk HOLD" untuk beli sekarang` };
+  if (target < t.ask * ANTRE.MIN_X) return { ok: false, error: `harga tunggu ${price(target)} terlalu jauh dari harga sekarang ${price(t.ask)} (maks 50% di bawah). Periksa titik/komanya` };
+  const now = Date.now();
+  // satu koin satu pesanan: pesanan lama untuk koin yang sama diganti
+  const lama = await db.prepare("SELECT id, status FROM hold_antre WHERE pair = ? AND status IN ('TUNGGU', 'PROSES')").bind(pair).first();
+  if (lama && lama.status === "PROSES") return { ok: false, error: nama + " sedang dibeli, coba lagi sebentar" };
+  if (lama) {
+    const u = await db.prepare("UPDATE hold_antre SET target = ?, nominal = ?, dari = ?, note = '', created_at = ? WHERE id = ? AND status = 'TUNGGU'").bind(target, nominal, dari, now, lama.id).run();
+    if (!u.meta || !u.meta.changes) return { ok: false, error: nama + " baru saja diproses, muat ulang halaman" };
+  } else {
+    const ins = await db.prepare("INSERT INTO hold_antre (pair, status, target, nominal, dari, note, created_at) SELECT ?, 'TUNGGU', ?, ?, ?, '', ? WHERE (SELECT COUNT(*) FROM hold_antre WHERE status IN ('TUNGGU', 'PROSES')) < ? AND NOT EXISTS (SELECT 1 FROM hold_antre WHERE pair = ? AND status IN ('TUNGGU', 'PROSES'))")
+      .bind(pair, target, nominal, dari, now, ANTRE.MAKS, pair).run();
+    if (!ins.meta || !ins.meta.changes) return { ok: false, error: `daftar tunggu penuh (maks ${ANTRE.MAKS} koin), batalkan salah satu dulu` };
+  }
+  await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'TUNGGU', ?, ?)").bind(now, pair,
+    `${lama ? "ubah" : "pasang"} daftar tunggu HOLD (virtual): beli saat harga \u2264 ${price(target)} (${dari}) \xB7 ${nominal ? idr(nominal) : "bertahap otomatis"} \xB7 berlaku ${ANTRE.HARI} hari`).run();
+  return { ok: true, pair: nama, target, dari, harga: t.ask, jarak: target / t.ask - 1, nominal, hari: ANTRE.HARI, diganti: !!lama };
+}
+async function antreBatal(env, b) {
+  const db = env.DB;
+  await ensureSchema(db);
+  await holdSchema(db);
+  const p = await db.prepare("SELECT * FROM hold_antre WHERE id = ?").bind(+b.id || 0).first();
+  const now = Date.now();
+  const u = p ? await db.prepare("UPDATE hold_antre SET status = 'BATAL', done_at = ?, note = 'dibatalkan Anda' WHERE id = ? AND status = 'TUNGGU'").bind(now, p.id).run() : null;
+  if (!u || !u.meta || !u.meta.changes) return { ok: false, error: "pesanan tidak ditemukan atau sudah diproses" };
+  await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'BATAL', ?, ?)").bind(now, p.pair, "daftar tunggu HOLD dibatalkan (harga tunggu " + price(p.target) + ")").run();
+  return { ok: true, pair: sym(p.pair) };
+}
+// dijalankan setiap siklus bot (5 menit), sebelum holdCycle
+async function antreCycle(env, { now, tickers, notif, jeda }) {
+  const db = env.DB;
+  await holdSchema(db);
+  // klaim yang menggantung (Worker mati di tengah jalan): selesai kalau posisinya terbentuk, kalau tidak tunggu lagi
+  await db.prepare("UPDATE hold_antre SET status = CASE WHEN EXISTS (SELECT 1 FROM hold_pos h WHERE h.pair = hold_antre.pair AND h.opened_at >= hold_antre.klaim_at) THEN 'DIBELI' ELSE 'TUNGGU' END, done_at = klaim_at WHERE status = 'PROSES' AND klaim_at < ?").bind(now - 10 * 6e4).run();
+  const rows = (await db.prepare("SELECT * FROM hold_antre WHERE status = 'TUNGGU' ORDER BY created_at").all()).results;
+  if (!rows.length) return;
+  const catat = (id, lama, note) => note === (lama || "") ? null : db.prepare("UPDATE hold_antre SET note = ? WHERE id = ? AND status = 'TUNGGU'").bind(note, id).run();
+  const harga = {};
+  for (const p of rows) {
+    const t = tickers[p.pair];
+    if (t && t.ask > 0) harga[p.pair] = t.ask;
+    if (now - p.created_at > ANTRE.HARI * 864e5) {
+      await db.batch([
+        db.prepare("UPDATE hold_antre SET status = 'HABIS', done_at = ?, note = ? WHERE id = ? AND status = 'TUNGGU'").bind(now, `lewat ${ANTRE.HARI} hari, harga tidak sampai`, p.id),
+        db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'HOLD', 'BATAL', ?, ?)").bind(now, p.pair, `daftar tunggu habis masa berlaku (${ANTRE.HARI} hari), harga tidak sampai ${price(p.target)}`)
+      ]);
+      continue;
+    }
+    if (!t || !(t.ask > 0)) { await catat(p.id, p.note, "harga belum tersedia"); continue; }
+    if (t.ask > p.target) { await catat(p.id, p.note, ""); continue; }
+    if (jeda) { await catat(p.id, p.note, "harga sudah sampai, tapi HOLD dijeda"); continue; }
+    // klaim dulu supaya dua siklus yang berjalan bersamaan tidak membeli dua kali
+    const kl = await db.prepare("UPDATE hold_antre SET status = 'PROSES', klaim_at = ? WHERE id = ? AND status = 'TUNGGU' AND target >= ?").bind(now, p.id, t.ask).run();
+    if (!kl.meta || !kl.meta.changes) continue;
+    let r;
+    try { r = await holdBuy(env, { pair: p.pair.replace(/_idr$/, ""), nominal: p.nominal ? String(Math.round(p.nominal)) : "" }, { tickers, antre: p }); }
+    catch (e) { r = { ok: false, error: e.message }; }
+    if (!r.ok) {
+      await db.prepare("UPDATE hold_antre SET status = 'TUNGGU', note = ? WHERE id = ? AND status = 'PROSES'").bind("harga sampai, belum bisa beli: " + r.error, p.id).run();
+      continue;
+    }
+    await db.prepare("UPDATE hold_antre SET status = 'DIBELI', done_at = ?, note = ? WHERE id = ?").bind(now, "dibeli @ " + price(r.harga), p.id).run();
+    notif.push({ action: "ENTER", pair: p.pair, reason: `[HOLD \xB7 DAFTAR TUNGGU] harga tunggu ${price(p.target)} tercapai, dibeli @ ${price(r.harga)} \xB7 ${idr(r.nominal)} \xB7 SL ${price(r.sl)} (${pct(r.sl_pct)})` });
+  }
+  await cfgStmt(db, "antre_harga", JSON.stringify(harga)).run();
+}
+async function holdBuy(env, b, o = {}) {
   const db = env.DB;
   await ensureSchema(db);
   await holdSchema(db);
@@ -2121,7 +2223,7 @@ async function holdBuy(env, b) {
   pair += "_idr";
   const nama = sym(pair);
   let tk;
-  try { tk = (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+  try { tk = o.tickers || (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
   const t = tk[pair];
   if (!t) return { ok: false, error: nama + " tidak ditemukan di OKX/KuCoin/Gate" };
   if ((t.ask - t.bid) / t.last > CFG.SLIP_CAP) return { ok: false, error: `selisih harga beli/jual ${nama} terlalu lebar (${pct((t.ask - t.bid) / t.last)})` };
@@ -2147,7 +2249,7 @@ async function holdBuy(env, b) {
   if (size > kas || size < CFG.MIN_ORDER) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
   const now = Date.now();
   const qty = size * (1 - CFG.FEE) / ask;
-  const plan = { S, R, budget: sekali ? size : budget, sl0: sl, manual: true, sekali };
+  const plan = { S, R, budget: sekali ? size : budget, sl0: sl, manual: true, sekali, ...(o.antre ? { antre: o.antre.target } : {}) };
   const buys = [{ tag: "S1", price: ask, qty, cost: size, ts: now }];
   const ins = await db.prepare("INSERT INTO hold_pos (pair, status, plan, buys, sells, qty, cost, proceeds, sl, peak, opened_at) SELECT ?, 'OPEN', ?, ?, '[]', ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM hold_pos WHERE status = 'OPEN' AND pair = ?)")
     .bind(pair, JSON.stringify(plan), JSON.stringify(buys), qty, size, sl, t.bid, now, pair).run();
@@ -2155,7 +2257,7 @@ async function holdBuy(env, b) {
   await db.batch([
     simpanKas(db),
     db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "HOLD", "MANUAL", pair,
-      `beli manual oleh Anda (virtual) @ ${price(ask)} \xB7 ${idr(size)} \xB7 R ${R.map((v) => price(v)).join(" / ")} \xB7 SL ${price(sl)} (${pct(sl / ask - 1)})`)
+      `${o.antre ? "beli dari DAFTAR TUNGGU Anda, harga tunggu " + price(o.antre.target) + " tercapai" : "beli manual oleh Anda"} (virtual) @ ${price(ask)} \xB7 ${idr(size)} \xB7 R ${R.map((v) => price(v)).join(" / ")} \xB7 SL ${price(sl)} (${pct(sl / ask - 1)})`)
   ]);
   return { ok: true, pair: nama, harga: ask, nominal: size, sl, sl_pct: sl / ask - 1, R, S, sekali };
 }
@@ -2165,11 +2267,12 @@ async function holdState(env) {
   await holdSchema(db);
   const cfg = await getCfg(db);
   const cash = await hitungKas(db); // kas bersama bot utama
-  const [open, closed, st, rc] = await Promise.all([
+  const [open, closed, st, rc, antre] = await Promise.all([
     db.prepare("SELECT * FROM hold_pos WHERE status = 'OPEN' ORDER BY opened_at DESC").all(),
     db.prepare("SELECT * FROM hold_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT 20").all(),
     db.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) AS w, SUM(pnl) AS pnl, AVG(pnl_pct) AS avg FROM hold_pos WHERE status = 'CLOSED'").first(),
-    db.prepare("SELECT COALESCE(SUM(proceeds - cost), 0) AS x FROM hold_pos WHERE status = 'CLOSED'").first()
+    db.prepare("SELECT COALESCE(SUM(proceeds - cost), 0) AS x FROM hold_pos WHERE status = 'CLOSED'").first(),
+    db.prepare("SELECT * FROM hold_antre WHERE status IN ('TUNGGU', 'PROSES') ORDER BY created_at DESC").all()
   ]);
   const view = holdJ(cfg.hold_view || "null", null);
   const curve = holdJ(cfg.hold_curve || "[]", []);
@@ -2183,7 +2286,7 @@ async function holdState(env) {
   // "equity" HOLD = kinerja HOLD sendiri (modal acuan Rp10 juta + semua hasil HOLD); uangnya dari kas bersama
   const posValue = o.reduce((s, p) => s + p.qty * p.bid, 0);
   const equity = HOLD.START + rc.x + o.reduce((s, p) => s + (p.proceeds || 0) - (p.cost || 0), 0) + posValue;
-  return { start: HOLD.START, cash, equity, posValue, bersama: true, running: cfg.hold_run !== "0", open: o, closed: closed.results, stats: st, view, curve, cfg: HOLD };
+  return { start: HOLD.START, cash, equity, posValue, bersama: true, running: cfg.hold_run !== "0", open: o, closed: closed.results, stats: st, view, curve, cfg: HOLD, antre: antre.results, antre_harga: holdJ(cfg.antre_harga || "{}", {}) || {}, antre_hari: ANTRE.HARI };
 }
 __name(holdState, "holdState");
 async function holdReset(env) {
@@ -4509,6 +4612,8 @@ async function resetAccount(env) {
     cfgStmt(db, "mtf_view", ""),
     db.prepare(HOLD_TABLE),
     db.prepare("DELETE FROM hold_pos"),
+    db.prepare(ANTRE_TABLE),
+    db.prepare("DELETE FROM hold_antre"),
     db.prepare(BB_TABLE),
     db.prepare("DELETE FROM bb_pos"),
     db.prepare(SAHAM_TABLE),
@@ -4791,6 +4896,8 @@ var worker_default = {
       }
       if (url.pathname === "/api/hold/reset") return json({ ok: false, error: "HOLD sudah satu modal dengan bot utama. Reset lewat tombol reset akun utama." });
       if (url.pathname === "/api/hold/buy") return json(await holdBuy(env, await request.json().catch(() => ({}))));
+      if (url.pathname === "/api/hold/antre") return json(await antreTambah(env, await request.json().catch(() => ({}))));
+      if (url.pathname === "/api/hold/antre/batal") return json(await antreBatal(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/jual") return json(await robotJualManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/jual") return json(await holdJualManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/toggle") {
@@ -5385,8 +5492,11 @@ button{font-family:var(--font)}
         <input id="hbPair" aria-label="Koin" placeholder="Koin, mis. SOL (atau ketuk di daftar bawah)" autocapitalize="characters" autocomplete="off">
         <input id="hbNom" aria-label="Nominal" inputmode="numeric" placeholder="Nominal Rp (kosong = beli bertahap otomatis)">
         <button id="hbGo" class="mgo">Beli untuk HOLD</button>
-        <div class="note">Nominal diisi: dibeli semua sekarang. Dikosongkan: anggaran 25% ekuitas bersama, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Jual otomatis di R1 · R2 · R3, stop loss, atau setelah 21 hari. Beli manual tidak menunggu tren naik.</div>
+        <input id="hbTgt" aria-label="Harga tunggu" inputmode="decimal" placeholder="Harga tunggu Rp (kosong = support S1)">
+        <button id="hbAntre" class="mgo" style="border-color:var(--cyan);background:#0c1d2e;color:var(--cyan)">⏳ Masuk daftar tunggu</button>
+        <div class="note">Nominal diisi: dibeli semua sekarang. Dikosongkan: anggaran 25% ekuitas bersama, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Jual otomatis di R1 · R2 · R3, stop loss, atau setelah 21 hari. Beli manual tidak menunggu tren naik.<br><b style="color:var(--cyan)">Daftar tunggu</b>: belum dibeli sekarang. Bot mengecek tiap 5 menit dan membeli otomatis begitu harga turun ke harga tunggu, walau tren koin turun. Berlaku 14 hari, bisa dibatalkan.</div>
       </div>
+      <div class="sh">⏳ Daftar tunggu beli (<span id="hAn">0</span>)</div><div id="hAntre"></div>
       <div class="sh">Pantauan area support</div>
       <div class="srow h hrow4"><span>koin · status</span><span>S1</span><span>ke S1</span><span>R1</span></div>
       <div id="hCand"></div>
@@ -6300,6 +6410,16 @@ function agentCards(s){
   ).join('');
 }
 
+async function antreKirim(path, body){
+  const k = getKey(); if (!k) return null;
+  try {
+    const r = await fetch(path + '?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { try { localStorage.removeItem('ak_key'); } catch(e) {} }
+    if (!r.ok || !j.ok) { alert(j.error || 'gagal'); return null; }
+    return j;
+  } catch (e) { alert('Gagal: ' + e.message); return null; }
+}
 function renderHold(s){
   const h = s.hold;
   if (!h || h.equity == null) { $('hNote').textContent = 'HOLD belum aktif' + (h && h.error ? ': ' + h.error : '') + '.'; return; }
@@ -6350,6 +6470,22 @@ function renderHold(s){
       if (!r.ok || !j.ok) { alert(j.error || 'gagal menjual'); btn.disabled = false; btn.textContent = '🔴 Jual semua sekarang'; }
       else { alert(j.pair + ' terjual @ ' + price(j.harga) + '.\\nHasil penjualan ' + idr(j.hasil) + ' · total ' + (j.pnl >= 0 ? 'untung +' : 'rugi -') + idr(Math.abs(j.pnl)) + ' (' + P(j.pnl_pct) + ').'); load(); }
     } catch (e) { alert('gagal: ' + e.message); btn.disabled = false; btn.textContent = '🔴 Jual semua sekarang'; }
+  });
+  const an = h.antre || [], ah = h.antre_harga || {}, cd = {};
+  ((v && v.cands) || []).forEach((c) => { cd[c.pair] = c.price; });
+  $('hAn').textContent = an.length;
+  $('hAntre').innerHTML = an.length ? an.map((p) => {
+    const kini = ah[p.pair] || cd[p.pair], sisa = Math.max(0, Math.ceil((p.created_at + h.antre_hari * 864e5 - Date.now()) / 864e5));
+    return '<div class="trade" style="border-color:var(--cyan)"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="lbadge" style="color:var(--cyan);border-color:var(--cyan)">' + (p.status === 'PROSES' ? 'SEDANG DIBELI' : 'MENUNGGU') + '</span></b><span style="font-weight:800">' + (kini ? P(p.target / kini - 1, 1) : '–') + '</span></div>' +
+      '<div class="kv"><span>beli di</span><span><b>≤ ' + price(p.target) + '</b>' + (p.dari && p.dari !== 'MANUAL' ? ' (support ' + esc(p.dari) + ')' : '') + '</span><span>kini</span><span>' + (kini ? price(kini) : 'menunggu siklus bot') + '</span><span>nominal</span><span>' + (p.nominal ? idr(p.nominal) : 'bertahap otomatis') + '</span><span>berlaku</span><span>' + sisa + ' hari lagi</span>' + (p.note ? '<span>catatan</span><span style="color:var(--gold)">' + esc(p.note) + '</span>' : '') + '</div>' +
+      '<div class="btns"><button class="hAnX" data-id="' + p.id + '" data-koin="' + esc(sym(p.pair)) + '">✕ Batalkan</button></div></div>';
+  }).join('') : '<div class="empty">Kosong. Isi koin di atas lalu tekan "Masuk daftar tunggu".</div>';
+  document.querySelectorAll('.hAnX').forEach((btn) => btn.onclick = async () => {
+    if (!confirm('Batalkan daftar tunggu ' + btn.dataset.koin + '?')) return;
+    btn.disabled = true;
+    const j = await antreKirim('/api/hold/antre/batal', {id: +btn.dataset.id});
+    btn.disabled = false;
+    if (j) load();
   });
   const SC = {'SIAP BELI': 'var(--green)', 'TUNGGU TURUN': 'var(--cyan)', 'TUNGGU': 'var(--gold)', 'TREN TURUN': 'var(--mute)', 'DATA': 'var(--mute)', 'DIPEGANG': 'var(--cyan)'};
   const sp = (x) => x >= 1e9 ? (x / 1e9).toFixed(2).replace('.', ',') + 'M' : x >= 1e6 ? (x / 1e6).toFixed(2).replace('.', ',') + 'jt' : wprice(x);
@@ -7348,8 +7484,20 @@ $('hCand').onclick = (ev) => {
   const koin = el.dataset.koin;
   grBuka(koin, 'KRIPTO', { label: '\u{1F6D2} Beli ' + koin + ' untuk HOLD', fn: () => { $('hbPair').value = koin; $('hbPair').scrollIntoView({behavior: 'smooth', block: 'center'}); $('hbNom').focus(); } });
 };
+$('hbAntre').onclick = async (ev) => {
+  const btn = ev.currentTarget, koin = $('hbPair').value.trim().toUpperCase(), nom = $('hbNom').value.trim(), tgt = $('hbTgt').value.trim();
+  if (!koin) { alert('Isi nama koin dulu, mis. SOL'); return; }
+  if (!confirm('Masukkan ' + koin + ' ke daftar tunggu (virtual)?\\nDibeli otomatis saat harga turun ke ' + (tgt ? 'Rp' + tgt : 'support S1') + ', ' + (nom ? 'nominal Rp' + nom : 'bertahap otomatis') + '.')) return;
+  btn.disabled = true; btn.textContent = 'Memasang…';
+  const j = await antreKirim('/api/hold/antre', {pair: koin, nominal: nom, target: tgt});
+  btn.disabled = false; btn.textContent = '⏳ Masuk daftar tunggu';
+  if (!j) return;
+  $('hbPair').value = ''; $('hbNom').value = ''; $('hbTgt').value = ''; load();
+  alert(j.pair + (j.diganti ? ' di daftar tunggu diperbarui' : ' masuk daftar tunggu') + '.\\nDibeli saat harga ≤ ' + price(j.target) + ' (' + (j.jarak * 100).toFixed(1) + '% dari harga kini ' + price(j.harga) + ').\\nBerlaku ' + j.hari + ' hari.');
+};
 $('hbGo').onclick = async (ev) => {
   const btn = ev.currentTarget;
+  if ($('hbTgt').value.trim()) { alert('Harga tunggu terisi. Tekan "Masuk daftar tunggu", atau kosongkan harga tunggu untuk beli sekarang.'); return; }
   const koin = $('hbPair').value.trim().toUpperCase(), nom = $('hbNom').value.trim();
   if (!koin) { alert('Isi nama koin dulu, mis. SOL'); return; }
   const k = getKey(); if (!k) return;
