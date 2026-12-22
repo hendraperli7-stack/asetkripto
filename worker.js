@@ -1080,11 +1080,8 @@ async function runCycle(env, source = "cron") {
   } catch (e) {
     try { await cfgStmt(db, "hold_error", e.message).run(); } catch (e2) {}
   }
-  try {
-    await ppbCycle(env, { now, gate: byEx && byEx.Gate, tickers, pump: pumpSemua, belajar: pump && pump.belajar, menit: pump && pump.menit, btc1h, marketBad, notif });
-  } catch (e) {
-    try { await cfgStmt(db, "ppb_error", e.message).run(); } catch (e2) {}
-  }
+  // PRE-PUMP BUYER 3% DIHAPUS (22 Des 2026): dari 54 trade hanya 3 kena +3%, ekuitas -7,3%;
+  // data Pump Detector 385 sinyal: tidak ada pola yang rata-rata untung. Robot tidak dijalankan lagi.
   try {
     await mtfCycle(env, { now, tickers, marketBad, btcDayOk, dayHit, notif });
   } catch (e) {
@@ -4233,7 +4230,7 @@ async function getState(env) {
     if (cts) await cfgStmt(db, "sig_cache", JSON.stringify({ cts, v: sig })).run();
   }
   let ppb = null;
-  try { ppb = await ppbState(db, cfg); } catch (e) { ppb = { error: e.message }; }
+  // PRE-PUMP BUYER dihapus: data lama di tabel ppb_pos dibiarkan, tidak dibaca lagi
   let mtf = null;
   try { mtf = await mtfState(db, cfg); } catch (e) { mtf = { error: e.message }; }
   let bb = null;
@@ -5215,17 +5212,6 @@ button{font-family:var(--font)}
       <div class="note" id="hsNote"></div>
     </div>
 
-    <div class="card" data-tab="flow" style="border-color:var(--green)">
-      <div class="phead"><div><b>PRE-PUMP BUYER 3%</b><small>BEKERJA SECARA OTOMATIS</small></div><span id="ppOn" class="pdon off"></span></div>
-      <div class="sbig" style="margin-top:12px"><div style="border-color:var(--green);background:#0c2418;box-shadow:none"><b id="ppEq" style="font-size:19px;line-height:31px">–</b><small>ekuitas · <span id="ppPnl"></span></small></div><div><b id="ppKena">–</b><small id="ppKenaN">kena target +3%</small></div></div>
-      <div class="note" id="ppInfo"></div>
-      <div class="sh">Posisi dipegang (<span id="ppN">0</span>)</div><div id="ppOpen"></div>
-      <div class="sh">Kandidat sebelum pump</div><div id="ppCand"></div>
-      <div class="sh">Belajar dari hasil nyata</div><div id="ppBel"></div>
-      <div class="sh">Riwayat</div><div id="ppHist"></div>
-      <div class="btns"><button id="ppTog">jeda pembeli</button><button id="ppReset">↺ reset akun ini</button></div>
-      <div class="note" id="ppNote"></div>
-    </div>
     <div class="card" data-tab="flow">
       <div class="phead"><div><b>PUMP DETECTOR</b><small>HARGA RUPIAH · DATA GATE</small></div><span id="pdOn" class="pdon"></span></div>
       <div class="pdk">
@@ -6078,8 +6064,8 @@ function agentCards(s){
       vx.length ? vx.slice(0, 3).map((v) => sym(v.pair) + ' ' + v.mult.toFixed(1) + '× ' + pct(v.chg15 || 0, 1)).join(' · ') : 'Tidak ada volume meledak', vx.length ? 'BOOM' : 'IDLE'],
     ['AI PREDICTION','Peluang naik +1,5% (12 jam)','Belajar dari ' + (c.aiN || 0) + ' sinyal lama yang mirip',
       pd.length ? pd.slice(0, 3).map((p) => sym(p.pair) + ' ' + Math.round(p.p * 100) + '%').join(' · ') + (c.aiBase != null ? ' · rata-rata ' + Math.round(c.aiBase * 100) + '%' : '') : ((c.aiN || 0) < 15 ? 'Butuh minimal 15 sinyal selesai' : 'Belum ada kandidat'), pd.length ? 'PREDICT' : 'IDLE'],
-    ['PRE-PUMP BUYER','Beli sebelum pump, jual di +3%','Akun virtual terpisah · SL 1,5% · maks 4 jam',
-      s.ppb && s.ppb.open ? (s.ppb.open.length ? s.ppb.open.map((p) => sym(p.pair) + ' ' + pct(p.bid / p.entry - 1, 1)).join(' · ') : s.ppb.stats.n + ' trade selesai · lihat tab Screener') : 'Aktif setelah siklus berikutnya', s.ppb && s.ppb.open && s.ppb.open.length ? 'LIVE' : 'SCAN'],
+    ['PRE-PUMP BUYER','Robot dihapus 22 Des 2026','Hanya 3 dari 54 trade kena +3% (ekuitas -7,3%)',
+      'Tidak membeli lagi. Pola pump tidak terbukti menguntungkan.', 'IDLE'],
     ['EVALUATOR','Rapor harian ke Telegram','Tiap malam ±21.00 WIB',
       s.eval_brief || 'Rapor pertama malam ini pukul 21.00', s.eval_brief ? 'REPORT' : 'IDLE'],
   ];
@@ -6871,7 +6857,6 @@ function render(s){
   $('wage').textContent = c.ts ? tm(c.ts) : '';
 
   renderPump(c.pump);
-  renderPpb(s.ppb);
   renderMtf(s.mtf);
   renderBb(s.bb);
   renderSaham(s.saham);
@@ -7004,7 +6989,7 @@ $('tgTest').onclick = tgTest;
 $('qTg').onclick = tgTest;
 $('hTog').onclick = async () => { if (await post('/api/hold/toggle')) load(); };
 
-$('ppTog').onclick = async () => { if (await post('/api/ppb/toggle')) load(); };
+
 $('mtTog').onclick = async () => { if (await post('/api/mtf/toggle')) load(); };
 $('bbTog').onclick = async () => { if (await post('/api/bb/toggle')) load(); };
 $('shTog').onclick = async () => { if (await post('/api/saham/toggle')) load(); };
@@ -7061,7 +7046,7 @@ $('txX').onclick = txTutup;
 document.querySelectorAll('#txSeg button').forEach((b) => b.onclick = () => { TX_F = b.dataset.f; txRender(); });
 document.querySelectorAll('#swSeg button').forEach((b) => b.onclick = () => { SW_PASAR = b.dataset.w; try { localStorage.setItem('kb_swp', SW_PASAR); } catch (e) {} if (S) renderWatchSaham(S); });
 document.querySelectorAll('#trSeg button').forEach((b) => b.onclick = () => trPilih(b.dataset.s));
-$('ppReset').onclick = async () => { if (confirm('Reset akun Pre-Pump Buyer ke Rp10.000.000? Posisi & riwayatnya dihapus.')) { if (await post('/api/ppb/reset')) load(); } };
+
 $('hCand').onclick = (ev) => {
   const el = ev.target.closest('[data-koin]'); if (!el) return;
   $('hbPair').value = el.dataset.koin;
