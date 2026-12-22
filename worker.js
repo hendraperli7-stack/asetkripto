@@ -4851,6 +4851,19 @@ var worker_default = {
       return new Response(DASHBOARD_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     if (url.pathname === "/api/transaksi") return json(await semuaTransaksiSelesai(env));
+    if (url.pathname === "/api/khusus") { // harga langsung pantauan khusus (SOXS, SOXL), disimpan 20 detik supaya hemat permintaan
+      const kunci = new Request(url.origin + "/api/khusus"), cache = caches.default;
+      const lama = await cache.match(kunci).catch(() => null);
+      if (lama) return lama;
+      const now = Date.now(), harga = {};
+      await Promise.all(Object.keys(SAHAM.KHUSUS_US).map(async (kode) => {
+        const x = await sahamCandles(kode, "US", now, sahamBuka("US", now));
+        if (x) harga[kode] = { nat: x.px, chg: x.prev > 0 ? x.px / x.prev - 1 : null, pxTs: x.pxTs };
+      }));
+      const res = new Response(JSON.stringify({ ok: true, ts: now, harga }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=20" } });
+      if (Object.keys(harga).length && ctx && ctx.waitUntil) ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
+      return res;
+    }
     if (url.pathname === "/api/grafik") {
       const kunci = new Request(url.origin + "/api/grafik?" + url.searchParams.toString()), cache = caches.default;
       const lama = await cache.match(kunci).catch(() => null);
@@ -6593,8 +6606,13 @@ function renderTrans(s){
 
 var SW_PASAR = 'US';
 try { SW_PASAR = localStorage.getItem('kb_swp') || 'US'; } catch (e) {}
+var KH_LIVE = {};
+async function muatKhusus(){
+  if (document.hidden || SW_PASAR !== 'US' || !$('swatch').offsetParent) return;
+  try { const j = await (await fetch('/api/khusus')).json(); if (j.ok) { KH_LIVE = { ...KH_LIVE, ...j.harga }; if (S) renderWatchSaham(S); } } catch (e) {}
+}
 function renderWatchSaham(s){
-  const sh = s.saham || {}, v = sh.view, W0 = v && v.watch ? v.watch[SW_PASAR] || [] : [], KH = W0.filter((t) => t.khusus), W = W0.filter((t) => !t.khusus);
+  const sh = s.saham || {}, v = sh.view, W0 = v && v.watch ? v.watch[SW_PASAR] || [] : [], KH = W0.filter((t) => t.khusus).map((t) => { const h = KH_LIVE[t.kode]; return h && h.pxTs >= (t.pxTs || 0) ? { ...t, nat: h.nat, chg: h.chg, px: h.nat * (v.kurs || 0) || t.px, pxTs: h.pxTs } : t; }), W = W0.filter((t) => !t.khusus);
   document.querySelectorAll('#swSeg button').forEach((b) => b.classList.toggle('on', b.dataset.w === SW_PASAR));
   const held = new Set([...(sh.open || []), ...((s.hsaham && s.hsaham.open) || [])].map((p) => String(p.pair).split(':')[1]));
   const usd = (x) => '$' + Number(x).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -6604,7 +6622,7 @@ function renderWatchSaham(s){
     (t.why ? '<small class="pkw">' + esc(t.why) + '</small>' : '') + '</span>' +
     '<span class="px">' + (t.px == null ? '–' : SW_PASAR === 'US' ? usd(t.nat != null ? t.nat : t.px / (v.kurs || 1)) + '<br><small style="color:var(--mute);font-weight:600">Rp' + rp(t.px) + '</small>' : 'Rp' + rp(t.px)) + '</span>' +
     '<span class="ch ' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : pct(t.chg)) + '</span></div>';
-  $('swatch').innerHTML = (KH.length ? '<div class="swkh"><div class="sh">⭐ Pantauan khusus · tidak dibeli otomatis</div>' + KH.map(row).join('') + '</div>' : '') + (W.length ? W.slice(0, 8).map(row).join('') : '<div class="empty">Menunggu data saham (sekitar 1 jam setelah robot saham aktif)…</div>');
+  $('swatch').innerHTML = (KH.length ? '<div class="swkh"><div class="sh">⭐ Pantauan khusus · tidak dibeli otomatis' + (KH[0].pxTs ? ' · harga ' + tm(Math.max(...KH.map((t) => t.pxTs || 0))) : '') + '</div>' + KH.map(row).join('') + '</div>' : '') + (W.length ? W.slice(0, 8).map(row).join('') : '<div class="empty">Menunggu data saham (sekitar 1 jam setelah robot saham aktif)…</div>');
   $('swatch2').innerHTML = W.slice(8).map(row).join('');
   $('swMore').textContent = 'Lihat semua ' + W.length + ' saham ' + (SW_PASAR === 'US' ? 'Amerika' : 'Indonesia');
   const buka = v && v.buka ? v.buka[SW_PASAR] : false;
@@ -7605,6 +7623,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
 load();
 // bot baru punya data tiap 5 menit: cukup muat ulang tiap 1 menit, dan hanya saat layar dibuka (hemat jatah database)
 setInterval(() => { if (!document.hidden) load(); }, 60000);
+setTimeout(muatKhusus, 1500); setInterval(muatKhusus, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 setInterval(tick, 1000);
 <\/script>
