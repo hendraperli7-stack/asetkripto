@@ -5414,7 +5414,7 @@ button{font-family:var(--font)}
 <div class="txov" id="grOv" style="background:#050816"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
 <div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
-<div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="grinfo" id="grInfo">Sentuh & geser grafik untuk melihat harga tiap candle.</div></div></div>
+<div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="grinfo" id="grInfo">Sentuh & geser grafik untuk melihat harga tiap candle.</div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
 <div class="txov" id="txOv"><div class="txhd"><b id="txJudul">📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
 <div class="txbody"><div class="txsum" id="txSum"></div><div class="trseg" id="txSeg" style="margin:0 0 10px;grid-template-columns:repeat(3,1fr)"><button data-f="all">Semua</button><button data-f="open">Dipegang</button><button data-f="closed">Selesai</button><button data-f="menang">✅ Menang</button><button data-f="kalah">❌ Kalah</button></div><div id="txList"></div></div></div>
 <nav class="nav" id="nav">
@@ -6311,7 +6311,7 @@ document.addEventListener('click', async (ev) => {
 
 // ===== Grafik harga (ketuk koin / saham di watchlist) =====
 var GR = { kode: '', pasar: 'KRIPTO', tf: '1J', d: null, sel: null };
-function grBuka(kode, pasar){ GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; grMuat(); }
+function grBuka(kode, pasar, aksi){ const ab = $('grAksi'); GR.aksi = aksi || null; ab.style.display = aksi ? '' : 'none'; if (aksi) ab.textContent = aksi.label; GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; grMuat(); }
 function grTutup(){ $('grOv').classList.remove('on'); document.body.style.overflow = ''; }
 function grRp(x){ return x >= 1000 ? 'Rp' + Math.round(x).toLocaleString('id-ID') : x >= 1 ? 'Rp' + x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : 'Rp' + x.toPrecision(4).replace('.', ','); }
 function grSR(d){
@@ -6424,6 +6424,7 @@ function grSentuh(ev){
 }
 document.addEventListener('click', (ev) => { const row = ev.target.closest ? ev.target.closest('.wrow.klik') : null; if (row) grBuka(row.dataset.gk, row.dataset.gp); });
 $('grX').onclick = grTutup;
+$('grAksi').onclick = () => { const a = GR.aksi; grTutup(); if (a) setTimeout(a.fn, 50); };
 document.querySelectorAll('#grTf button').forEach((b) => b.onclick = () => { GR.tf = b.dataset.tf; grMuat(); });
 $('grCv').addEventListener('touchstart', grSentuh, {passive: false}); $('grCv').addEventListener('touchmove', grSentuh, {passive: false}); $('grCv').addEventListener('mousemove', grSentuh);
 window.addEventListener('resize', () => { if ($('grOv').classList.contains('on')) grGambar(); });
@@ -6997,7 +6998,8 @@ $('hsTog').onclick = async () => { if (await post('/api/hsaham/toggle')) load();
 let hsPasar = null;
 document.addEventListener('click', (ev) => {
   const row = ev.target.closest ? ev.target.closest('.hsPick') : null; if (!row) return;
-  $('hsKode').value = row.dataset.kode; hsPasar = row.dataset.pasar; $('hsNom').focus();
+  const kode = row.dataset.kode, pasar = row.dataset.pasar;
+  grBuka(kode, pasar, { label: '\u{1F6D2} Beli ' + kode + ' untuk HOLD manual', fn: () => { $('hsKode').value = kode; hsPasar = pasar; $('hsKode').scrollIntoView({behavior: 'smooth', block: 'center'}); $('hsNom').focus(); } });
 });
 $('hsKode').oninput = () => { hsPasar = null; };
 $('hsGo').onclick = async (ev) => {
@@ -7049,8 +7051,8 @@ document.querySelectorAll('#trSeg button').forEach((b) => b.onclick = () => trPi
 
 $('hCand').onclick = (ev) => {
   const el = ev.target.closest('[data-koin]'); if (!el) return;
-  $('hbPair').value = el.dataset.koin;
-  $('hbPair').scrollIntoView({behavior: 'smooth', block: 'center'});
+  const koin = el.dataset.koin;
+  grBuka(koin, 'KRIPTO', { label: '\u{1F6D2} Beli ' + koin + ' untuk HOLD', fn: () => { $('hbPair').value = koin; $('hbPair').scrollIntoView({behavior: 'smooth', block: 'center'}); $('hbNom').focus(); } });
 };
 $('hbGo').onclick = async (ev) => {
   const btn = ev.currentTarget;
