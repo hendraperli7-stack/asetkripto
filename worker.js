@@ -4875,6 +4875,81 @@ async function grafikHarga(env, url) {
   if (pasar !== "ID") { try { kurs = await ambilKurs(env.DB); } catch (e) { kurs = 0; } }
   return { ok: true, kode, pasar, tf: tfKey, sumber, kurs, usd: pasar !== "ID", c: rows.map((k) => [k.t, k.o, k.h, k.l, k.c, k.v]) };
 }
+// ===================== DAFTAR PASAR: saham Indonesia, kripto, saham AS, dan terlaris =====================
+// Nama ditulis "KODE:Nama". Kode yang tidak ada datanya di Yahoo otomatis tidak ditampilkan.
+var PASAR_ID = "BBCA:Bank Central Asia|BBRI:Bank Rakyat Indonesia|BMRI:Bank Mandiri|BBNI:Bank Negara Indonesia|TLKM:Telkom Indonesia|ASII:Astra International|GOTO:GoTo Gojek Tokopedia|ANTM:Aneka Tambang|ADRO:Alamtri Resources|BUMI:Bumi Resources|BRMS:Bumi Resources Minerals|AMMN:Amman Mineral|BREN:Barito Renewables|BRPT:Barito Pacific|TPIA:Chandra Asri Pacific|CUAN:Petrindo Jaya Kreasi|PTRO:Petrosea|DEWA:Darma Henwa|PGAS:Perusahaan Gas Negara|PTBA:Bukit Asam|MDKA:Merdeka Copper Gold|INCO:Vale Indonesia|UNTR:United Tractors|UNVR:Unilever Indonesia|ICBP:Indofood CBP|INDF:Indofood Sukses Makmur|KLBF:Kalbe Farma|CPIN:Charoen Pokphand|AMRT:Sumber Alfaria Trijaya|SMGR:Semen Indonesia|INTP:Indocement|ISAT:Indosat|EXCL:XLSmart Telecom|MEDC:Medco Energi|AKRA:AKR Corporindo|ITMG:Indo Tambangraya|HRUM:Harum Energy|INDY:Indika Energy|RAJA:Rukun Raharja|ENRG:Energi Mega Persada|ESSA:Essa Industries|TINS:Timah|PSAB:J Resources|ARCI:Archi Indonesia|MBMA:Merdeka Battery|NCKL:Trimegah Bangun Persada|AADI:Adaro Andalan|DSSA:Dian Swastatika Sentosa|PANI:Pantai Indah Kapuk Dua|BRIS:Bank Syariah Indonesia|BBTN:Bank Tabungan Negara|BDMN:Bank Danamon|BNGA:Bank CIMB Niaga|NISP:Bank OCBC NISP|PNBN:Bank Pan Indonesia|ARTO:Bank Jago|BBYB:Bank Neo Commerce|BBKP:KB Bank|BJBR:Bank BJB|BJTM:Bank Jatim|BTPS:Bank BTPN Syariah|AGRO:Bank Raya|MAPI:Mitra Adiperkasa|MAPA:Map Aktif Adiperkasa|ACES:Aspirasi Hidup|ERAA:Erajaya Swasembada|LPPF:Matahari Department Store|RALS:Ramayana Lestari|MIDI:Midi Utama|BUKA:Bukalapak|EMTK:Elang Mahkota Teknologi|SCMA:Surya Citra Media|MNCN:Media Nusantara Citra|WIFI:Solusi Sinergi Digital|TOWR:Sarana Menara|TBIG:Tower Bersama|MTEL:Mitratel|JSMR:Jasa Marga|WIKA:Wijaya Karya|PTPP:PP|ADHI:Adhi Karya|CTRA:Ciputra Development|BSDE:Bumi Serpong Damai|PWON:Pakuwon Jati|SMRA:Summarecon Agung|LPKR:Lippo Karawaci|GGRM:Gudang Garam|HMSP:HM Sampoerna|MYOR:Mayora Indah|SIDO:Sido Muncul|ULTJ:Ultrajaya|ROTI:Nippon Indosari|JPFA:Japfa Comfeed|MAIN:Malindo Feedmill|AALI:Astra Agro Lestari|LSIP:London Sumatra|SSMS:Sawit Sumbermas|TAPG:Triputra Agro|DSNG:Dharma Satya Nusantara|SIMP:Salim Ivomas|MIKA:Mitra Keluarga|HEAL:Medikaloka Hermina|SILO:Siloam Hospitals|KAEF:Kimia Farma|INKP:Indah Kiat|TKIM:Tjiwi Kimia|AUTO:Astra Otoparts|SMSM:Selamat Sempurna|GJTL:Gajah Tunggal|BIRD:Blue Bird|ASSA:Adi Sarana Armada|GIAA:Garuda Indonesia|SRTG:Saratoga|BMTR:Global Mediacom|ELSA:Elnusa|DOID:BUMA Internasional|KRAS:Krakatau Steel|WSKT:Waskita Karya|PGEO:Pertamina Geothermal|CDIA:Chandra Daya Investasi|COIN:Indokripto Koin";
+var PASAR_US = "AAPL:Apple|MSFT:Microsoft|NVDA:NVIDIA|AMZN:Amazon|GOOGL:Alphabet|META:Meta Platforms|TSLA:Tesla|AVGO:Broadcom|TSM:Taiwan Semiconductor|BRK-B:Berkshire Hathaway|JPM:JPMorgan Chase|LLY:Eli Lilly|V:Visa|MA:Mastercard|UNH:UnitedHealth|XOM:Exxon Mobil|WMT:Walmart|COST:Costco|HD:Home Depot|PG:Procter & Gamble|JNJ:Johnson & Johnson|KO:Coca-Cola|PEP:PepsiCo|MCD:McDonald's|NKE:Nike|SBUX:Starbucks|DIS:Walt Disney|NFLX:Netflix|ORCL:Oracle|CRM:Salesforce|ADBE:Adobe|AMD:AMD|INTC:Intel|QCOM:Qualcomm|MU:Micron|ARM:Arm Holdings|ASML:ASML|SMCI:Super Micro|DELL:Dell|IBM:IBM|CSCO:Cisco|PLTR:Palantir|SNOW:Snowflake|NET:Cloudflare|CRWD:CrowdStrike|PANW:Palo Alto Networks|SHOP:Shopify|UBER:Uber|ABNB:Airbnb|PYPL:PayPal|COIN:Coinbase|HOOD:Robinhood|MSTR:Strategy|MARA:MARA Holdings|RIOT:Riot Platforms|BABA:Alibaba|PDD:PDD Holdings|NIO:NIO|BA:Boeing|CAT:Caterpillar|GE:GE Aerospace|F:Ford|GM:General Motors|BAC:Bank of America|WFC:Wells Fargo|GS:Goldman Sachs|C:Citigroup|CVX:Chevron|PFE:Pfizer|MRNA:Moderna|MRK:Merck|ABBV:AbbVie|NVO:Novo Nordisk|T:AT&T|VZ:Verizon|SOFI:SoFi|RIVN:Rivian|SPOT:Spotify|RBLX:Roblox|NDAQ:Nasdaq Inc";
+var PASAR_ETF = "SOXS:Semikonduktor 3\xD7 kebalikan|SOXL:Semikonduktor 3\xD7|QQQ:Nasdaq 100|SPY:S&P 500|TQQQ:Nasdaq 100 3\xD7|SQQQ:Nasdaq 100 3\xD7 kebalikan|GLD:Emas|SLV:Perak";
+var pasarPeta = (t) => new Map(t.split("|").map((x) => [x.slice(0, x.indexOf(":")), x.slice(x.indexOf(":") + 1)]));
+var YH = { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } };
+async function yahooAmbil(path) {
+  for (const host of ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]) {
+    try { const r = await fetch("https://" + host + path, YH); if (r.ok) return await r.json(); if (r.body) await r.body.cancel().catch(() => null); } catch (e) {}
+  }
+  return null;
+}
+// ringkas garis kecil jadi maks n titik
+function garisKecil(c, n = 24) {
+  const v = (c || []).filter((x) => x != null && x > 0);
+  if (v.length <= n) return v.map((x) => +x.toPrecision(6));
+  return Array.from({ length: n }, (_, i) => +v[Math.round(i * (v.length - 1) / (n - 1))].toPrecision(6));
+}
+// harga + garis kecil banyak saham sekaligus (20 kode per permintaan)
+async function sahamBanyak(kode, akhiran) {
+  const out = {}, bagian = [];
+  for (let i = 0; i < kode.length; i += 20) bagian.push(kode.slice(i, i + 20));
+  await Promise.all(bagian.map(async (b) => {
+    const j = await yahooAmbil("/v8/finance/spark?symbols=" + b.map((k) => encodeURIComponent(k + akhiran)).join(",") + "&range=1d&interval=30m");
+    for (const k of b) {
+      const x = j && j[k + akhiran], c = x && (x.close || []).filter((v) => v > 0);
+      const prev = x && (x.previousClose || x.chartPreviousClose);
+      if (c && c.length) out[k] = { px: c[c.length - 1], prev: prev > 0 ? prev : null, g: garisKecil(c) };
+      else if (prev > 0) out[k] = { px: prev, prev, g: [] };
+    }
+  }));
+  return out;
+}
+// satu saham lengkap dengan volumenya (untuk urutan terlaris)
+async function sahamVolume(kode, akhiran) {
+  const j = await yahooAmbil("/v8/finance/chart/" + encodeURIComponent(kode + akhiran) + "?range=1d&interval=30m");
+  const x = j && j.chart && j.chart.result && j.chart.result[0], m = x && x.meta;
+  if (!m || !(m.regularMarketPrice > 0)) return null;
+  const prev = m.previousClose || m.chartPreviousClose;
+  return { px: m.regularMarketPrice, prev: prev > 0 ? prev : null, g: garisKecil(((x.indicators && x.indicators.quote[0]) || {}).close), n: (m.regularMarketVolume || 0) * m.regularMarketPrice };
+}
+async function daftarPasar(env, jenis, now) {
+  const baris = (k, nama, x) => ({ k, nama: nama || "", px: x.px, prev: x.prev, chg: x.prev > 0 ? x.px / x.prev - 1 : null, g: x.g, n: x.n || null });
+  if (jenis === "KRIPTO") {
+    const { tickers } = await fetchTickers(env.DB);
+    const L = Object.values(tickers).filter((t) => t.vol >= 1e9 && !holdStable.test(t.pair)).sort((a, b) => b.vol - a.vol).slice(0, 300);
+    const garis = {};
+    // garis kecil dari catatan harga bot (6 jam terakhir), hanya koin yang dipantau
+    for (const row of (await env.DB.prepare("SELECT d FROM snap3 WHERE ts > ? ORDER BY ts").bind(now - 6 * 36e5).all()).results) {
+      const d = JSON.parse(row.d);
+      for (const t of L) { const x = d[t.ex] && d[t.ex][t.pair]; if (x) (garis[t.pair] ||= []).push(x[0]); }
+    }
+    return L.map((t) => baris(sym(t.pair), "", { px: t.last, prev: t.p24, g: garisKecil(garis[t.pair]), n: t.vol }));
+  }
+  if (jenis === "ID" || jenis === "LARIS_ID") {
+    const peta = pasarPeta(PASAR_ID), kode = [...peta.keys()];
+    if (jenis === "ID") { const h = await sahamBanyak(kode, ".JK"); return kode.filter((k) => h[k]).map((k) => baris(k, peta.get(k), h[k])); }
+    const r = await Promise.all(kode.slice(0, 36).map(async (k) => [k, await sahamVolume(k, ".JK")]));
+    return r.filter(([, x]) => x && x.n > 0).sort((a, b) => b[1].n - a[1].n).map(([k, x]) => baris(k, peta.get(k), x));
+  }
+  const peta = pasarPeta(PASAR_US), etf = pasarPeta(PASAR_ETF), vol = {};
+  const [aktif, e] = await Promise.all([
+    yahooAmbil("/v1/finance/screener/predefined/saved?scrIds=most_actives&count=100"),
+    Promise.all([...etf.keys()].map(async (k) => [k, await sahamVolume(k, "")]))
+  ]);
+  const Q = (aktif && aktif.finance && aktif.finance.result && aktif.finance.result[0] && aktif.finance.result[0].quotes) || [];
+  for (const q of Q) {
+    if (!/^[A-Z]{1,5}(-[A-Z])?$/.test(q.symbol || "")) continue;
+    if (!peta.has(q.symbol)) peta.set(q.symbol, String(q.shortName || q.longName || "").slice(0, 40));
+    vol[q.symbol] = (q.regularMarketVolume || 0) * (q.regularMarketPrice || 0);
+  }
+  const kode = [...peta.keys()].slice(0, 180), h = await sahamBanyak(kode, "");
+  return [...e.filter(([, x]) => x).map(([k, x]) => baris(k, etf.get(k), x)), ...kode.filter((k) => h[k]).map((k) => baris(k, peta.get(k), { ...h[k], n: vol[k] }))].sort((a, b) => (b.n || 0) - (a.n || 0));
+}
 var worker_default = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -4904,6 +4979,22 @@ var worker_default = {
       return new Response(DASHBOARD_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     if (url.pathname === "/api/transaksi") return json(await semuaTransaksiSelesai(env));
+    if (url.pathname === "/api/daftar") { // daftar pasar, disimpan bersama supaya banyak ketukan tidak menambah permintaan ke bursa
+      const jenis = url.searchParams.get("jenis");
+      if (!["ID", "US", "KRIPTO", "LARIS_ID"].includes(jenis)) return json({ ok: false, error: "jenis tidak dikenal" }, 400);
+      const kunci = new Request(url.origin + "/api/daftar?jenis=" + jenis), cache = caches.default;
+      const lama = await cache.match(kunci).catch(() => null);
+      if (lama) return lama;
+      const now = Date.now(), buka = jenis === "KRIPTO" ? true : sahamBuka(jenis === "US" ? "US" : "ID", now);
+      try {
+        const d = await daftarPasar(env, jenis, now);
+        if (!d.length) return json({ ok: false, error: "harga belum bisa diambil, coba lagi sebentar" }, 503);
+        const umur = !buka ? 600 : jenis === "LARIS_ID" ? 180 : 60;
+        const res = new Response(JSON.stringify({ ok: true, ts: now, buka, d }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=" + umur } });
+        if (ctx && ctx.waitUntil) ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
+        return res;
+      } catch (e) { return json({ ok: false, error: e.message }, 503); }
+    }
     if (url.pathname === "/api/khusus") { // harga langsung pantauan khusus (SOXS, SOXL), disimpan 20 detik supaya hemat permintaan
       const kunci = new Request(url.origin + "/api/khusus"), cache = caches.default;
       const lama = await cache.match(kunci).catch(() => null);
@@ -5169,7 +5260,7 @@ button{font-family:var(--font)}
   background:linear-gradient(90deg,color-mix(in srgb,var(--a) 22%,#0b1129),#0b1129 80%);box-shadow:0 0 14px color-mix(in srgb,var(--a) 40%,transparent)}
 .txov{position:fixed;inset:0;z-index:80;background:#050816f2;display:none;flex-direction:column}
 .txov.on{display:flex}
-.swkh{border:1.5px solid #ffd23f;border-radius:14px;padding:4px 10px;margin:8px 0 10px;background:#ffd23f0d}.swkh .sh{margin:6px 0 2px;color:#ffd23f}.belc{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}#blN{margin-top:0}.belc button{flex:1 1 auto;padding:8px 10px;border-radius:10px;border:1.5px solid #22306a;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
+.swkh{border:1.5px solid #ffd23f;border-radius:14px;padding:4px 10px;margin:8px 0 10px;background:#ffd23f0d}.swkh .sh{margin:6px 0 2px;color:#ffd23f}.dpc{display:flex;gap:5px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}.dpc::-webkit-scrollbar{display:none}.dpc button{flex:1 0 auto;padding:10px 8px;border-radius:11px;border:1.5px solid #2c3d85;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.dpc button.on{border-color:var(--cyan);background:#0c2a3c;color:#fff}.dpf{display:grid;grid-template-columns:1fr auto;gap:7px;margin:8px 0 4px}.dpf input,.dpf select{min-width:0;font:600 14px var(--font);padding:9px 11px;border-radius:10px;border:1.5px solid #2c3d85;background:#0a1026;color:#fff}.dpr{display:grid;grid-template-columns:32px minmax(0,1fr) 62px auto;align-items:center;gap:9px;padding:10px 2px;border-bottom:1px solid #1d2856;cursor:pointer}.dpr:last-child{border:none}.dpr .ci{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-size:9.5px;font-weight:800;color:#fff;background:var(--c)}.dpr b{display:block;font-size:14.5px}.dpr small{display:block;color:var(--mute);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dpr .r{text-align:right;font-variant-numeric:tabular-nums}.dpr .r small{font-weight:700}.dpr .r small.up{color:var(--green)}.dpr .r small.down{color:var(--red)}.dpr svg{width:62px;height:28px;display:block}.belc{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}#blN{margin-top:0}.belc button{flex:1 1 auto;padding:8px 10px;border-radius:10px;border:1.5px solid #22306a;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
 .grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
 .grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
@@ -5648,6 +5739,15 @@ button{font-family:var(--font)}
     <div class="card" data-tab="home" style="border-color:var(--cyan)">
       <div class="sec"><span>⏳ Daftar Harga Tunggu</span><span id="anN"></span></div>
       <div id="anList"></div>
+    </div>
+
+    <div class="card" data-tab="home" id="dpCard">
+      <div class="sec"><span>📋 Daftar Pasar</span><span id="dpJam"></span></div>
+      <div class="dpc" id="dpSeg"><button data-d="ID">Saham</button><button data-d="KRIPTO">Kripto</button><button data-d="US">Saham AS</button><button data-d="LARIS">🔥 Terlaris</button></div>
+      <div class="dpf" id="dpAlat"><input id="dpCari" aria-label="Cari kode atau nama" placeholder="Cari kode atau nama" autocomplete="off" autocapitalize="characters"><select id="dpUrut" aria-label="Urutkan"><option value="n">Teramai</option><option value="up">Naik</option><option value="dn">Turun</option><option value="az">A-Z</option></select></div>
+      <div id="dpList"></div>
+      <div class="btns"><button id="dpLagi" style="display:none;flex:1">Tampilkan lebih banyak</button></div>
+      <div class="note" id="dpInfo"></div>
     </div>
 
     <div class="card" data-tab="home">
@@ -6710,6 +6810,54 @@ function renderTrans(s){
   trPilih(TR_SUB);
 }
 
+// ===== Daftar Pasar: Saham / Kripto / Saham AS / Terlaris =====
+var DP = 'ID', DP_N = 15, DP_D = {}, DP_ERR = {};
+try { DP = localStorage.getItem('kb_dp') || 'ID'; } catch (e) {}
+const dpNilai = (p, x) => p === 'US' ? '$' + (x >= 1e9 ? (x / 1e9).toFixed(1) + ' miliar' : (x / 1e6).toFixed(0) + ' juta') : 'Rp' + (x >= 1e12 ? (x / 1e12).toFixed(1).replace('.', ',') + ' T' : (x / 1e9).toFixed(1).replace('.', ',') + ' M');
+function dpGaris(t){
+  const g = t.g || []; if (g.length < 2) return '<span></span>';
+  const dasar = t.prev, mn = Math.min(...g, dasar || Infinity), mx = Math.max(...g, dasar || 0), y = (v) => (25 - (v - mn) / ((mx - mn) || 1) * 22).toFixed(1), c = (t.chg || 0) >= 0 ? '#2fe36b' : '#ff4d5e';
+  return '<svg viewBox="0 0 62 28" aria-hidden="true">' + (dasar ? '<line x1="0" x2="62" y1="' + y(dasar) + '" y2="' + y(dasar) + '" stroke="#5a6596" stroke-dasharray="3 3"/>' : '') + '<polyline fill="none" stroke="' + c + '" stroke-width="1.6" stroke-linejoin="round" points="' + g.map((v, i) => (i / (g.length - 1) * 62).toFixed(1) + ',' + y(v)).join(' ') + '"/></svg>';
+}
+function dpBaris(t, p){
+  const uang = (x) => p === 'US' ? usd2(x) : p === 'ID' ? 'Rp' + Math.round(x).toLocaleString('id-ID') : price(x), beda = t.prev > 0 ? t.px - t.prev : null;
+  const ket = p === 'KRIPTO' ? 'Vol ' + dpNilai(p, t.n || 0) : (DP === 'LARIS' && t.n ? dpNilai(p, t.n) + ' · ' : '') + esc(t.nama);
+  return '<div class="dpr gklik" data-gk="' + esc(t.k) + '" data-gp="' + p + '"><span class="ci" style="--c:' + (p === 'US' ? '#d9651a' : p === 'ID' ? '#d63a6c' : COIN[t.k] || '#3b4a8a') + '">' + esc(t.k.slice(0, 4)) + '</span><span><b>' + esc(t.k) + (p === 'KRIPTO' ? '/IDR' : '') + '</b><small>' + ket + '</small></span>' + dpGaris(t) +
+    '<span class="r"><b>' + uang(t.px) + '</b><small class="' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : (t.chg > 0 ? '▲ ' : t.chg < 0 ? '▼ ' : '') + pct(t.chg)) + '</small></span></div>';
+}
+function dpRender(){
+  document.querySelectorAll('#dpSeg button').forEach((b) => b.classList.toggle('on', b.dataset.d === DP));
+  const laris = DP === 'LARIS'; $('dpAlat').style.display = laris ? 'none' : '';
+  const tunggu = (j) => '<div class="empty">' + (DP_ERR[j] ? 'Belum bisa dimuat: ' + esc(DP_ERR[j]) : 'Memuat harga…') + '</div>';
+  if (laris) {
+    $('dpList').innerHTML = [['LARIS_ID', 'ID', '🇮🇩 Saham Indonesia'], ['KRIPTO', 'KRIPTO', '🪙 Kripto'], ['US', 'US', '🇺🇸 Saham Amerika']].map(([j, p, n]) => '<div class="sh">' + n + '</div>' + (DP_D[j] ? DP_D[j].d.filter((t) => t.n > 0).sort((a, b) => b.n - a.n).slice(0, 10).map((t) => dpBaris(t, p)).join('') : tunggu(j))).join('');
+    $('dpLagi').style.display = 'none'; $('dpInfo').textContent = '10 teratas menurut nilai transaksi hari ini (kripto: 24 jam). Saham Indonesia dihitung dari 36 saham besar. Ramai diperdagangkan bukan berarti sinyal beli.';
+    const t = ['LARIS_ID', 'KRIPTO', 'US'].map((j) => DP_D[j] && DP_D[j].ts).filter(Boolean); $('dpJam').textContent = t.length ? tm(Math.min(...t)) : ''; return;
+  }
+  $('dpUrut').options[0].textContent = DP === 'ID' ? 'Utama' : 'Teramai';
+  const J = DP_D[DP]; $('dpJam').textContent = J ? tm(J.ts) : '';
+  const c = $('dpCari').value.trim().toUpperCase(), u = $('dpUrut').value;
+  let L = J ? J.d.slice() : [];
+  if (c) L = L.filter((t) => t.k.includes(c) || (t.nama || '').toUpperCase().includes(c)).sort((a, b) => (b.k === c) - (a.k === c) || (b.k.startsWith(c)) - (a.k.startsWith(c)));
+  else if (u === 'up') L.sort((a, b) => (b.chg ?? -9) - (a.chg ?? -9)); else if (u === 'dn') L.sort((a, b) => (a.chg ?? 9) - (b.chg ?? 9)); else if (u === 'az') L.sort((a, b) => a.k < b.k ? -1 : 1);
+  const kode = c.replace(/[^A-Z0-9-]/g, ''), lain = kode && !L.some((t) => t.k === kode) ? '<div class="dpr gklik" data-gk="' + esc(kode) + '" data-gp="' + DP + '" style="grid-template-columns:1fr auto"><span><b>Buka ' + esc(kode) + '</b><small>tidak ada di daftar, coba buka grafiknya langsung</small></span><b>›</b></div>' : '';
+  $('dpList').innerHTML = J ? L.slice(0, DP_N).map((t) => dpBaris(t, DP)).join('') + lain : tunggu(DP);
+  $('dpLagi').style.display = L.length > DP_N ? '' : 'none'; $('dpLagi').textContent = 'Tampilkan lebih banyak (' + (L.length - DP_N) + ' lagi)';
+  $('dpInfo').textContent = J ? J.d.length + (DP === 'KRIPTO' ? ' koin teramai · volume & perubahan 24 jam · garis 6 jam terakhir, hanya koin yang dipantau bot' : (DP === 'US' ? ' saham & ETF' : ' saham') + ' · bursa ' + (J.buka ? 'BUKA' : 'tutup, harga penutupan') + ' · perubahan dari penutupan sebelumnya') + '. Kode lain bisa dicari di atas.' : '';
+}
+async function dpMuat(){
+  if (document.hidden || !$('dpCard').offsetParent) return;
+  await Promise.all((DP === 'LARIS' ? ['LARIS_ID', 'KRIPTO', 'US'] : [DP]).map(async (j) => {
+    if (DP_D[j] && Date.now() - DP_D[j].ts < 55000) return;
+    try { const x = await (await fetch('/api/daftar?jenis=' + j)).json(); if (x.ok) { DP_D[j] = x; delete DP_ERR[j]; } else DP_ERR[j] = x.error || 'gagal'; } catch (e) { DP_ERR[j] = 'periksa koneksi internet'; }
+    dpRender();
+  }));
+}
+document.querySelectorAll('#dpSeg button').forEach((b) => b.onclick = () => { DP = b.dataset.d; DP_N = 15; $('dpCari').value = ''; try { localStorage.setItem('kb_dp', DP); } catch (e) {} dpRender(); dpMuat(); });
+$('dpCari').oninput = () => { DP_N = 15; dpRender(); };
+$('dpUrut').onchange = () => { DP_N = 15; dpRender(); };
+$('dpLagi').onclick = () => { DP_N += 25; dpRender(); };
+
 var SW_PASAR = 'US';
 try { SW_PASAR = localStorage.getItem('kb_swp') || 'US'; } catch (e) {}
 var KH_LIVE = {};
@@ -7736,6 +7884,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
 load();
 // bot baru punya data tiap 5 menit: cukup muat ulang tiap 1 menit, dan hanya saat layar dibuka (hemat jatah database)
 setInterval(() => { if (!document.hidden) load(); }, 60000);
+dpRender(); setTimeout(dpMuat, 1200); setInterval(dpMuat, 60000);
 setTimeout(muatKhusus, 1500); setInterval(muatKhusus, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 setInterval(tick, 1000);
