@@ -1770,8 +1770,11 @@ var holdStable = /^(usdt|usdc|busd|dai|tusd|fdusd|usde|pyusd|idrt|bidr|eurt|xaut
 // DAFTAR TUNGGU BELI: pesanan Anda yang dibeli otomatis (virtual) begitu harga turun ke harga tunggu
 var ANTRE = { MAKS: 15, CEK_SAHAM: 2, HARI: 14, MIN_X: 0.5 };
 var ANTRE_TABLE = "CREATE TABLE IF NOT EXISTS hold_antre (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, target REAL, nominal REAL, dari TEXT, note TEXT, created_at INTEGER, klaim_at INTEGER, done_at INTEGER)";
+// JUAL TUNGGU: posisi HOLD yang dijual otomatis (semua sisa) begitu harga naik ke harga yang Anda tentukan. target saham AS dalam dolar
+var JUAL_TUNGGU = { MAKS_X: 3 };
+var JUAL_TABLE = "CREATE TABLE IF NOT EXISTS hold_jual (id INTEGER PRIMARY KEY AUTOINCREMENT, tabel TEXT, pos_id INTEGER, pair TEXT, status TEXT, target REAL, note TEXT, created_at INTEGER, done_at INTEGER)";
 async function holdSchema(db) {
-  await db.batch([db.prepare(HOLD_TABLE), db.prepare(ANTRE_TABLE)]);
+  await db.batch([db.prepare(HOLD_TABLE), db.prepare(ANTRE_TABLE), db.prepare(JUAL_TABLE)]);
 }
 __name(holdSchema, "holdSchema");
 // kas HOLD = modal awal + (hasil jual - modal beli) semua posisi HOLD.
@@ -2096,7 +2099,7 @@ async function sahamJualManualPos(db, t, nama, p) {
   ]);
   return { ok: true, pair: kode, harga: px, pnl, pnl_pct: pnl / p.cost, bursa_buka: buka };
 }
-async function holdJualManual(env, b) {
+async function holdJualManual(env, b, o = {}) {
   const db = env.DB;
   await ensureSchema(db);
   await holdSchema(db);
@@ -2104,19 +2107,20 @@ async function holdJualManual(env, b) {
   const p = await db.prepare("SELECT * FROM hold_pos WHERE id = ? AND status = 'OPEN'").bind(id).first();
   if (!p) return { ok: false, error: "posisi tidak ditemukan atau sudah dijual" };
   let tk;
-  try { tk = (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+  try { tk = o.tickers || (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
   const t = tk[p.pair];
   if (!t || !(t.bid > 0)) return { ok: false, error: "harga " + sym(p.pair) + " tidak tersedia, coba lagi" };
+  if (o.tunggu && t.bid < o.tunggu) return { ok: false, error: "harga turun lagi sebelum sempat dijual" };
   const now = Date.now(), bid = t.bid, sells = holdJ(p.sells || "[]", []) || [];
   const hasil = p.qty * bid * (1 - CFG.FEE);
-  sells.push({ tag: "MANUAL", price: bid, qty: p.qty, proceeds: hasil, ts: now });
+  sells.push({ tag: o.tunggu ? "TUNGGU" : "MANUAL", price: bid, qty: p.qty, proceeds: hasil, ts: now });
   const proceeds = (p.proceeds || 0) + hasil, pnl = proceeds - p.cost;
   const r = await db.prepare("UPDATE hold_pos SET status = 'CLOSED', qty = 0, proceeds = ?, sells = ?, pnl = ?, pnl_pct = ?, exit_reason = ?, closed_at = ? WHERE id = ? AND status = 'OPEN'")
-    .bind(proceeds, JSON.stringify(sells), pnl, pnl / p.cost, "jual manual oleh Anda @ " + price(bid), now, id).run();
+    .bind(proceeds, JSON.stringify(sells), pnl, pnl / p.cost, (o.tunggu ? "jual tunggu " + price(o.tunggu) + " tercapai @ " : "jual manual oleh Anda @ ") + price(bid), now, id).run();
   if (r.meta && r.meta.changes === 0) return { ok: false, error: "posisi sudah dijual" };
   await db.batch([
     simpanKas(db),
-    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'MANUAL', ?, ?)").bind(now, p.pair, "jual manual HOLD (virtual) semua sisa @ " + price(bid) + " \xB7 hasil " + idr(hasil) + " \xB7 PnL total " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")")
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'MANUAL', ?, ?)").bind(now, p.pair, (o.tunggu ? "JUAL TUNGGU Anda " + price(o.tunggu) + " tercapai (virtual), semua sisa @ " : "jual manual HOLD (virtual) semua sisa @ ") + price(bid) + " \xB7 hasil " + idr(hasil) + " \xB7 PnL total " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")")
   ]);
   return { ok: true, pair: sym(p.pair), harga: bid, hasil, pnl, pnl_pct: pnl / p.cost };
 }
@@ -2213,6 +2217,41 @@ async function antreBatal(env, b) {
   await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'BATAL', ?, ?)").bind(now, p.pair, "daftar tunggu dibatalkan (harga tunggu " + antreHarga(p.pair, p.target) + ")").run();
   return { ok: true, pair: antreNama(p.pair) };
 }
+async function jualTungguTambah(env, b) {
+  const db = env.DB, now = Date.now(), tabel = b.tabel === "hsaham_pos" ? "hsaham_pos" : "hold_pos";
+  await ensureSchema(db);
+  await holdSchema(db);
+  await db.prepare(HSAHAM_TABLE).run();
+  const p = await db.prepare("SELECT id, pair FROM " + tabel + " WHERE id = ? AND status = 'OPEN'").bind(+b.id || 0).first();
+  if (!p) return { ok: false, error: "posisi tidak ditemukan atau sudah dijual" };
+  const psr = tabel === "hsaham_pos" ? p.pair.slice(0, 2) : null, nama = antreNama(p.pair), H = (v) => antreHarga(p.pair, v);
+  const target = psr === "US" ? usdAngka(b.target) : m3Angka(b.target);
+  if (!target) return { ok: false, error: "harga jual tidak terbaca, mis. " + (psr === "US" ? "45.50" : "941 atau 0,07127") };
+  let kini;
+  try {
+    if (psr) { const x = await sahamCandles(nama, psr, now, sahamBuka(psr, now)); kini = x && x.px; }
+    else { const t = (await fetchTickers(db)).tickers[p.pair]; kini = t && t.bid; }
+  } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
+  if (!(kini > 0)) return { ok: false, error: "harga " + nama + " belum bisa diambil, coba lagi" };
+  if (target <= kini) return { ok: false, error: `harga ${nama} sekarang ${H(kini)}, sudah di atas atau sama dengan ${H(target)}. Isi harga lebih tinggi, atau tekan Jual semua sekarang` };
+  if (target > kini * JUAL_TUNGGU.MAKS_X) return { ok: false, error: `harga jual ${H(target)} terlalu jauh dari harga sekarang ${H(kini)} (maks 3 kali lipat). Periksa titik/komanya` };
+  // satu posisi satu pesanan jual: pesanan lama diganti
+  const u = await db.prepare("UPDATE hold_jual SET target = ?, note = '', created_at = ? WHERE tabel = ? AND pos_id = ? AND status = 'TUNGGU'").bind(target, now, tabel, p.id).run();
+  const diganti = !!(u.meta && u.meta.changes);
+  if (!diganti) await db.prepare("INSERT INTO hold_jual (tabel, pos_id, pair, status, target, note, created_at) SELECT ?, ?, ?, 'TUNGGU', ?, '', ? WHERE NOT EXISTS (SELECT 1 FROM hold_jual WHERE tabel = ? AND pos_id = ? AND status = 'TUNGGU')").bind(tabel, p.id, p.pair, target, now, tabel, p.id).run();
+  await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'TUNGGU', ?, ?)").bind(now, p.pair, `${diganti ? "ubah" : "pasang"} jual tunggu (virtual): jual semua ${nama} saat harga \u2265 ${H(target)}`).run();
+  return { ok: true, pair: nama, target, teks: H(target), kini: H(kini), jarak: target / kini - 1, diganti };
+}
+async function jualTungguBatal(env, b) {
+  const db = env.DB, now = Date.now();
+  await ensureSchema(db);
+  await holdSchema(db);
+  const p = await db.prepare("SELECT * FROM hold_jual WHERE id = ?").bind(+b.id || 0).first();
+  const u = p ? await db.prepare("UPDATE hold_jual SET status = 'BATAL', done_at = ?, note = 'dibatalkan Anda' WHERE id = ? AND status = 'TUNGGU'").bind(now, p.id).run() : null;
+  if (!u || !u.meta || !u.meta.changes) return { ok: false, error: "jual tunggu tidak ditemukan atau sudah diproses" };
+  await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'BATAL', ?, ?)").bind(now, p.pair, "jual tunggu dibatalkan (harga " + antreHarga(p.pair, p.target) + ")").run();
+  return { ok: true, pair: antreNama(p.pair) };
+}
 // dijalankan setiap siklus bot (5 menit), sebelum holdCycle
 async function antreCycle(env, { now, tickers, notif, jeda }) {
   const db = env.DB;
@@ -2220,20 +2259,40 @@ async function antreCycle(env, { now, tickers, notif, jeda }) {
   // klaim yang menggantung (Worker mati di tengah jalan): selesai kalau posisinya terbentuk, kalau tidak tunggu lagi
   await db.prepare("UPDATE hold_antre SET status = CASE WHEN EXISTS (SELECT 1 FROM hold_pos h WHERE h.pair = hold_antre.pair AND h.opened_at >= hold_antre.klaim_at) OR EXISTS (SELECT 1 FROM hsaham_pos q WHERE q.pair = hold_antre.pair AND q.buys LIKE '%\"antre\":' || hold_antre.id || '}%') THEN 'DIBELI' ELSE 'TUNGGU' END, done_at = klaim_at WHERE status = 'PROSES' AND klaim_at < ?").bind(now - 10 * 6e4).run();
   const rows = (await db.prepare("SELECT * FROM hold_antre WHERE status = 'TUNGGU' ORDER BY created_at").all()).results;
-  if (!rows.length) return;
+  // jual tunggu yang posisinya sudah tertutup (SL, R3, jual manual) ikut selesai
+  await db.prepare("UPDATE hold_jual SET status = 'SELESAI', done_at = ?, note = 'posisi sudah dijual lebih dulu' WHERE status = 'TUNGGU' AND NOT EXISTS (SELECT 1 FROM hold_pos h WHERE hold_jual.tabel = 'hold_pos' AND h.id = hold_jual.pos_id AND h.status = 'OPEN') AND NOT EXISTS (SELECT 1 FROM hsaham_pos q WHERE hold_jual.tabel = 'hsaham_pos' AND q.id = hold_jual.pos_id AND q.status = 'OPEN')").bind(now).run();
+  const jualR = (await db.prepare("SELECT * FROM hold_jual WHERE status = 'TUNGGU' ORDER BY created_at").all()).results;
+  if (!rows.length && !jualR.length) return;
   const catat = (id, lama, note) => note === (lama || "") ? null : db.prepare("UPDATE hold_antre SET note = ? WHERE id = ? AND status = 'TUNGGU'").bind(note, id).run();
   // saham: harga diambil langsung, bergiliran maks ANTRE.CEK_SAHAM per siklus dan hanya saat bursanya buka (hemat jatah permintaan)
   const cfgA = await getCfg(db), lamaH = holdJ(cfgA.antre_harga || "{}", {}) || {}, cekTs = holdJ(cfgA.antre_cek || "{}", {}) || {};
-  const saham = rows.filter((p) => /^(US|ID):/.test(p.pair)), giliran = new Set(saham.filter((p) => sahamBuka(p.pair.slice(0, 2), now)).sort((a, b) => (cekTs[a.pair] || 0) - (cekTs[b.pair] || 0)).slice(0, ANTRE.CEK_SAHAM).map((p) => p.pair));
+  const saham = [...jualR, ...rows].filter((p, i, a) => /^(US|ID):/.test(p.pair) && a.findIndex((q) => q.pair === p.pair) === i), giliran = new Set(saham.filter((p) => sahamBuka(p.pair.slice(0, 2), now)).sort((a, b) => (cekTs[a.pair] || 0) - (cekTs[b.pair] || 0)).slice(0, ANTRE.CEK_SAHAM).map((p) => p.pair));
   const harga = {}, sTk = {};
   for (const p of saham) if (lamaH[p.pair]) harga[p.pair] = lamaH[p.pair];
   await Promise.all([...giliran].map(async (pair) => {
     cekTs[pair] = now;
     const x = await sahamCandles(pair.slice(3), pair.slice(0, 2), now, true);
     // harga basi (mis. hari libur bursa) tidak boleh memicu pembelian
-    if (x && now - x.pxTs < SAHAM.HARGA_BASI) { sTk[pair] = { ask: x.px }; harga[pair] = x.px; }
+    if (x && now - x.pxTs < SAHAM.HARGA_BASI) { sTk[pair] = { ask: x.px, bid: x.px }; harga[pair] = x.px; }
   }));
   for (const k of Object.keys(cekTs)) if (!saham.some((p) => p.pair === k)) delete cekTs[k];
+  // jual dulu, supaya kasnya bisa dipakai pesanan beli. Tetap jalan walau HOLD dijeda, karena ini pesanan Anda sendiri
+  for (const p of jualR) {
+    const psr = p.tabel === "hsaham_pos" ? p.pair.slice(0, 2) : null, tulis = (n) => n === (p.note || "") ? null : db.prepare("UPDATE hold_jual SET note = ? WHERE id = ? AND status = 'TUNGGU'").bind(n, p.id).run();
+    if (psr && !sahamBuka(psr, now)) { await tulis("bursa tutup, dicek lagi saat buka"); continue; }
+    if (psr && !giliran.has(p.pair)) continue;
+    const t = psr ? sTk[p.pair] : tickers[p.pair];
+    if (!t || !(t.bid > 0)) { await tulis("harga belum tersedia"); continue; }
+    if (t.bid < p.target) { await tulis(""); continue; }
+    let r;
+    // posisi hanya bisa ditutup sekali (WHERE status = 'OPEN'), jadi dua siklus bersamaan tidak menjual dua kali
+    try { r = psr ? await hsahamJualManual(env, { id: p.pos_id, persen: 100 }, { tunggu: p.target }) : await holdJualManual(env, { id: p.pos_id }, { tickers, tunggu: p.target }); }
+    catch (e) { r = { ok: false, error: e.message }; }
+    if (!r.ok) { await tulis("harga sampai, belum bisa jual: " + r.error); continue; }
+    const di = psr === "US" ? antreHarga(p.pair, r.asli) : price(r.harga);
+    await db.prepare("UPDATE hold_jual SET status = 'TERJUAL', done_at = ?, note = ? WHERE id = ?").bind(now, "terjual @ " + di, p.id).run();
+    notif.push({ action: "EXIT", pair: p.pair, reason: `[JUAL TUNGGU] harga ${antreHarga(p.pair, p.target)} tercapai, semua terjual @ ${di} \xB7 ${r.pnl >= 0 ? "untung +" : "rugi -"}${idr(Math.abs(r.pnl))} (${pct(r.pnl_pct)}) setelah fee` });
+  }
   for (const p of rows) {
     const psr = /^(US|ID):/.test(p.pair) ? p.pair.slice(0, 2) : null;
     const t = psr ? sTk[p.pair] : tickers[p.pair];
@@ -2323,12 +2382,13 @@ async function holdState(env) {
   await holdSchema(db);
   const cfg = await getCfg(db);
   const cash = await hitungKas(db); // kas bersama bot utama
-  const [open, closed, st, rc, antre] = await Promise.all([
+  const [open, closed, st, rc, antre, jual] = await Promise.all([
     db.prepare("SELECT * FROM hold_pos WHERE status = 'OPEN' ORDER BY opened_at DESC").all(),
     db.prepare("SELECT * FROM hold_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT 20").all(),
     db.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) AS w, SUM(pnl) AS pnl, AVG(pnl_pct) AS avg FROM hold_pos WHERE status = 'CLOSED'").first(),
     db.prepare("SELECT COALESCE(SUM(proceeds - cost), 0) AS x FROM hold_pos WHERE status = 'CLOSED'").first(),
-    db.prepare("SELECT * FROM hold_antre WHERE status IN ('TUNGGU', 'PROSES') ORDER BY created_at DESC").all()
+    db.prepare("SELECT * FROM hold_antre WHERE status IN ('TUNGGU', 'PROSES') ORDER BY created_at DESC").all(),
+    db.prepare("SELECT * FROM hold_jual WHERE status = 'TUNGGU' ORDER BY created_at DESC").all()
   ]);
   const view = holdJ(cfg.hold_view || "null", null);
   const curve = holdJ(cfg.hold_curve || "[]", []);
@@ -2342,7 +2402,7 @@ async function holdState(env) {
   // "equity" HOLD = kinerja HOLD sendiri (modal acuan Rp10 juta + semua hasil HOLD); uangnya dari kas bersama
   const posValue = o.reduce((s, p) => s + p.qty * p.bid, 0);
   const equity = HOLD.START + rc.x + o.reduce((s, p) => s + (p.proceeds || 0) - (p.cost || 0), 0) + posValue;
-  return { start: HOLD.START, cash, equity, posValue, bersama: true, running: cfg.hold_run !== "0", open: o, closed: closed.results, stats: st, view, curve, cfg: HOLD, antre: antre.results, antre_harga: holdJ(cfg.antre_harga || "{}", {}) || {}, antre_hari: ANTRE.HARI };
+  return { start: HOLD.START, cash, equity, posValue, bersama: true, running: cfg.hold_run !== "0", open: o, closed: closed.results, stats: st, view, curve, cfg: HOLD, antre: antre.results, jual: jual.results, antre_harga: holdJ(cfg.antre_harga || "{}", {}) || {}, antre_hari: ANTRE.HARI };
 }
 __name(holdState, "holdState");
 async function holdReset(env) {
@@ -3646,15 +3706,16 @@ async function hsahamBeliManual(env, b, o = {}) {
   ]);
   return { ok: true, pasar, kode, qty, harga: px, usd: h.usd, nominal: biaya, bursa_buka: buka, tambah: !!ada };
 }
-async function hsahamJualManual(env, b) {
+async function hsahamJualManual(env, b, o = {}) {
   const db = env.DB;
   await ensureSchema(db);
   await db.prepare(HSAHAM_TABLE).run();
   const p = await db.prepare("SELECT * FROM hsaham_pos WHERE id = ? AND status = 'OPEN'").bind(+b.id).first();
   if (!p) return { ok: false, error: "posisi tidak ditemukan atau sudah dijual" };
   const pasar = p.pasar, kode = String(p.pair).split(":")[1], now = Date.now(), lot = HSAHAM_LOT[pasar];
-  let px = null;
-  try { const h = await hsahamHarga(db, pasar, kode, now); px = h && h.px; } catch (e) {}
+  let px = null, asli = null;
+  try { const h = await hsahamHarga(db, pasar, kode, now); px = h && h.px; asli = h && (h.usd || h.px); } catch (e) {}
+  if (o.tunggu && !(asli >= o.tunggu)) return { ok: false, error: "harga turun lagi sebelum sempat dijual" };
   px = px || p.last;
   if (!(px > 0)) return { ok: false, error: "harga " + kode + " belum tersedia, coba lagi" };
   const persen = Math.min(100, Math.max(1, +b.persen || 100));
@@ -3664,12 +3725,12 @@ async function hsahamJualManual(env, b) {
   if (semua) q = p.qty;
   const hasil = q * px * (1 - SAHAM.FEE[pasar].jual);
   const sells = holdJ(p.sells || "[]", []) || [];
-  sells.push({ tag: "MANUAL", price: px, qty: q, proceeds: hasil, ts: now });
+  sells.push({ tag: o.tunggu ? "TUNGGU" : "MANUAL", price: px, qty: q, proceeds: hasil, ts: now });
   const proceeds = (p.proceeds || 0) + hasil, buka = sahamBuka(pasar, now);
   let r, pnl = null;
   if (semua) {
     pnl = proceeds - p.cost;
-    r = await db.prepare("UPDATE hsaham_pos SET status = 'CLOSED', qty = 0, proceeds = ?, sells = ?, last = ?, closed_at = ?, pnl = ?, pnl_pct = ?, exit_reason = ? WHERE id = ? AND status = 'OPEN'").bind(proceeds, JSON.stringify(sells), px, now, pnl, pnl / p.cost, "jual manual oleh Anda @ " + price(px), p.id).run();
+    r = await db.prepare("UPDATE hsaham_pos SET status = 'CLOSED', qty = 0, proceeds = ?, sells = ?, last = ?, closed_at = ?, pnl = ?, pnl_pct = ?, exit_reason = ? WHERE id = ? AND status = 'OPEN'").bind(proceeds, JSON.stringify(sells), px, now, pnl, pnl / p.cost, (o.tunggu ? "jual tunggu " + antreHarga(p.pair, o.tunggu) + " tercapai @ " : "jual manual oleh Anda @ ") + price(px), p.id).run();
   } else {
     r = await db.prepare("UPDATE hsaham_pos SET qty = ?, proceeds = ?, sells = ?, last = ? WHERE id = ? AND status = 'OPEN' AND qty = ?").bind(+(p.qty - q).toFixed(4), proceeds, JSON.stringify(sells), px, p.id, p.qty).run();
   }
@@ -3678,9 +3739,9 @@ async function hsahamJualManual(env, b) {
   await db.batch([
     simpanKas(db),
     db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'MANUAL', ?, ?)").bind(now, p.pair,
-      "jual manual HOLD saham (virtual) " + kode + " " + (semua ? "semua " : persen + "% ") + jml + " @ " + price(px) + " · hasil " + idr(hasil) + (semua ? " · PnL total " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")" : "") + (buka ? "" : " · bursa tutup, harga penutupan terakhir"))
+      (o.tunggu ? "JUAL TUNGGU Anda " + antreHarga(p.pair, o.tunggu) + " tercapai (virtual) " : "jual manual HOLD saham (virtual) ") + kode + " " + (semua ? "semua " : persen + "% ") + jml + " @ " + price(px) + " · hasil " + idr(hasil) + (semua ? " · PnL total " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")" : "") + (buka ? "" : " · bursa tutup, harga penutupan terakhir"))
   ]);
-  return { ok: true, kode, harga: px, qty: q, hasil, semua, pnl, pnl_pct: semua ? pnl / p.cost : null, bursa_buka: buka };
+  return { ok: true, kode, harga: px, asli, qty: q, hasil, semua, pnl, pnl_pct: semua ? pnl / p.cost : null, bursa_buka: buka };
 }
 async function hsahamState(db, cfg) {
   await db.prepare(HSAHAM_TABLE).run();
@@ -4680,6 +4741,8 @@ async function resetAccount(env) {
     db.prepare("DELETE FROM hold_pos"),
     db.prepare(ANTRE_TABLE),
     db.prepare("DELETE FROM hold_antre"),
+    db.prepare(JUAL_TABLE),
+    db.prepare("DELETE FROM hold_jual"),
     db.prepare(BB_TABLE),
     db.prepare("DELETE FROM bb_pos"),
     db.prepare(SAHAM_TABLE),
@@ -5069,6 +5132,8 @@ var worker_default = {
       if (url.pathname === "/api/hold/buy") return json(await holdBuy(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/antre") return json(await antreTambah(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/antre/batal") return json(await antreBatal(env, await request.json().catch(() => ({}))));
+      if (url.pathname === "/api/jual-tunggu") return json(await jualTungguTambah(env, await request.json().catch(() => ({}))));
+      if (url.pathname === "/api/jual-tunggu/batal") return json(await jualTungguBatal(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/jual") return json(await robotJualManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/jual") return json(await holdJualManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/toggle") {
@@ -5274,6 +5339,12 @@ button{font-family:var(--font)}
 .grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
 .grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
 .gklik:active{background:#16204a}.wl .wrow.klik{cursor:pointer}.wl .wrow.klik:active{background:#16204a}
+.jtov{position:fixed;inset:0;z-index:95;background:#050816c9;display:none;align-items:flex-end;justify-content:center}.jtov.on{display:flex}
+.jtbox{width:100%;max-width:560px;background:#0b1129;border:1.5px solid var(--gold);border-bottom:0;border-radius:20px 20px 0 0;padding:16px 16px 26px;font-size:14px;line-height:1.45}.jtbox .hd{display:flex;justify-content:space-between;align-items:center;font-size:18px;font-weight:800;margin-bottom:6px}.jtbox .hd button{background:none;border:1.5px solid #3b4a8a;color:#fff;border-radius:10px;padding:6px 12px;font-size:15px}
+.jtbox input{width:100%;box-sizing:border-box;margin:10px 0 8px;padding:13px 12px;border-radius:12px;border:1.5px solid #3b4a8a;background:#0a1026;color:#fff;font-size:18px;font-weight:700}#jtC{display:flex;flex-wrap:wrap;gap:6px}#jtC button{background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;padding:9px 10px;font-size:13px;font-weight:700}
+#jtEst{margin:10px 0;min-height:40px}#jtNote{color:var(--mute);font-size:12.5px;margin-top:10px}#jtGo{width:100%;padding:14px;border-radius:13px;border:0;background:var(--gold);color:#141414;font-weight:800;font-size:16px}#jtGo:disabled{opacity:.6}
+.btns .jtBuka{border-color:var(--gold);color:#fff}.txrow .jtBuka{display:block;width:100%;margin-top:8px;padding:9px 10px;border-radius:10px;border:1.5px solid var(--gold);background:#ffd23f1a;color:#fff;font-weight:800;font-size:13.5px}
+.jtin{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;padding:8px 10px;border:1.5px dashed var(--gold);border-radius:11px;font-size:13px}.jtin small{color:var(--gold)}.jtin .jtX{flex:none;background:none;border:1.5px solid #3b4a8a;color:#fff;border-radius:9px;padding:6px 10px;font-size:12.5px;font-weight:700}
 .txhd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #22306a}
 .txhd b{font-size:18px}.txhd button{background:none;border:1.5px solid #3b4a8a;color:#fff;border-radius:10px;padding:6px 12px;font-size:15px}
 .txbody{overflow:auto;padding:10px 14px 40px;flex:1}
@@ -5926,6 +5997,7 @@ button{font-family:var(--font)}
 <div id="blTgtBox"><input id="blTgt" aria-label="Harga tunggu" inputmode="decimal" autocomplete="off"><div class="belc" id="blS"></div></div>
 <input id="blNom" aria-label="Nominal Rupiah" inputmode="numeric" autocomplete="off"><div class="belc" id="blN"><button type="button" data-v="500.000">500 rb</button><button type="button" data-v="1.000.000">1 jt</button><button type="button" data-v="2.000.000">2 jt</button><button type="button" data-v="5.000.000">5 jt</button></div>
 <button type="button" id="blGo" class="mgo" style="border-color:#2fe36b;background:#0c2418;color:#fff;font-size:15px;padding:13px"></button><div class="note" id="blNote"></div><div id="blAntre"></div></div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
+<div class="jtov" id="jtOv"><div class="jtbox"><div class="hd"><span id="jtJudul"></span><button id="jtTutup" type="button">✕</button></div><div id="jtKini"></div><input id="jtTgt" aria-label="Harga jual" inputmode="decimal" autocomplete="off"><div id="jtC"></div><div id="jtEst"></div><button id="jtGo" type="button"></button><div id="jtNote"></div></div></div>
 <div class="txov" id="txOv"><div class="txhd"><b id="txJudul">📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
 <div class="txbody"><div class="txsum" id="txSum"></div><div class="trseg" id="txSeg" style="margin:0 0 10px;grid-template-columns:repeat(3,1fr)"><button data-f="all">Semua</button><button data-f="open">Dipegang</button><button data-f="closed">Selesai</button><button data-f="menang">✅ Menang</button><button data-f="kalah">❌ Kalah</button></div><div id="txList"></div></div></div>
 <nav class="nav" id="nav">
@@ -6403,7 +6475,7 @@ function renderHSaham(m){
       ((p.proceeds || 0) > 0 ? '<span>sudah dijual</span><span>' + idr(p.proceeds) + mUS(p.proceeds, p.pair) + '</span>' : '') +
       '<span>hasil</span><span class="' + warna(laba) + '">' + sidr(laba) + mUS(laba, p.pair) + ' setelah fee</span></div>' +
       '<div class="btns" style="margin-top:8px">' + (p.pasar === 'US' || p.qty >= 200 ? '<button class="hsJual" data-id="' + p.id + '" data-persen="50" data-kode="' + esc(nm(p.pair)) + '" data-pair="' + esc(p.pair) + '" data-kini="' + (p.bid || 0) + '" style="border-color:var(--gold);color:#fff">Jual 50%</button>' : '') +
-      '<button class="hsJual" data-id="' + p.id + '" data-persen="100" data-kode="' + esc(nm(p.pair)) + '" data-pair="' + esc(p.pair) + '" data-kini="' + (p.bid || 0) + '" data-hasil="' + laba + '" style="border-color:var(--red);color:#fff">\u{1F534} Jual semua</button></div></div>';
+      '<button class="hsJual" data-id="' + p.id + '" data-persen="100" data-kode="' + esc(nm(p.pair)) + '" data-pair="' + esc(p.pair) + '" data-kini="' + (p.bid || 0) + '" data-hasil="' + laba + '" style="border-color:var(--red);color:#fff">\u{1F534} Jual semua</button>' + jtTombol('hsaham_pos', p.id) + '</div>' + jtInfo('hsaham_pos', p.id) + '</div>';
   }).join('') || '<div class="empty">Belum ada. Membeli otomatis saat saham tren naik turun ke support S1 dan bursa buka, atau beli manual di bawah.</div>';
   const W = {'SIAP BELI': 'var(--green)', 'TUNGGU TURUN': '#38e1ff', TUNGGU: 'var(--gold)', 'TREN TURUN': 'var(--red)', DATA: 'var(--mute)'};
   $('hsCand').innerHTML = v && v.kandidat ? v.kandidat.slice(0, 24).map((c) => '<div class="srow hrow4 hsPick" data-kode="' + esc(nm(c.pair)) + '" data-pasar="' + c.pasar + '" style="cursor:pointer"><span><b>' + bendera(c.pasar) + ' ' + esc(nm(c.pair)) + '</b> <span class="bd" style="color:' + (W[c.status] || '#fff') + ';border-color:' + (W[c.status] || '#fff') + '">' + esc(c.status) + '</span><br><small style="color:var(--mute)">' + esc(c.note || '') + '</small></span>' +
@@ -6617,9 +6689,9 @@ function antreKartu(p, h){
     '<div class="btns"><button class="hAnX" data-id="' + p.id + '" data-koin="' + esc(anN(p.pair)) + '">✕ Batalkan</button></div></div>';
 }
 function renderAntre(s){
-  const h = s.hold || {}, L = h.antre || [];
-  $('anN').textContent = L.length ? L.length + ' menunggu' : '';
-  $('anList').innerHTML = L.length ? [['🪙 Kripto', (p) => !/^(US|ID):/.test(p.pair)], ['🇺🇸 Saham Amerika', (p) => p.pair.startsWith('US:')], ['🇮🇩 Saham Indonesia', (p) => p.pair.startsWith('ID:')]].map(([n, f]) => { const x = L.filter(f); return x.length ? '<div class="sh">' + n + '</div>' + x.map((p) => antreKartu(p, h)).join('') : ''; }).join('') : '<div class="empty">Kosong. Ketuk koin atau saham di watchlist, lalu pilih ⏳ Harga tunggu.</div>';
+  const h = s.hold || {}, L = h.antre || [], JL = h.jual || [];
+  $('anN').textContent = L.length + JL.length ? L.length + JL.length + ' menunggu' : '';
+  $('anList').innerHTML = (JL.length ? '<div class="sh">🎯 Menunggu dijual</div>' + JL.map(jtKartu).join('') : '') + (L.length ? [['🪙 Kripto', (p) => !/^(US|ID):/.test(p.pair)], ['🇺🇸 Saham Amerika', (p) => p.pair.startsWith('US:')], ['🇮🇩 Saham Indonesia', (p) => p.pair.startsWith('ID:')]].map(([n, f]) => { const x = L.filter(f); return x.length ? '<div class="sh">' + n + '</div>' + x.map((p) => antreKartu(p, h)).join('') : ''; }).join('') : JL.length ? '' : '<div class="empty">Kosong. Beli tunggu: ketuk koin atau saham di watchlist, pilih ⏳ Harga tunggu. Jual tunggu: tombol 🎯 di posisi yang dipegang.</div>');
   belAntre();
 }
 document.addEventListener('click', async (ev) => {
@@ -6630,6 +6702,77 @@ document.addEventListener('click', async (ev) => {
   btn.disabled = false;
   if (j) load();
 });
+// ===== Jual tunggu: jual otomatis saat harga naik ke harga yang ditentukan =====
+var JT = null;
+const jtAda = (t, id) => (((S && S.hold) || {}).jual || []).find((x) => x.tabel === t && x.pos_id === +id);
+const jtPos = (t, id) => ((((S && (t === 'hold_pos' ? S.hold : S.hsaham)) || {}).open) || []).find((x) => x.id === +id);
+const jtKurs = (pair) => String(pair).startsWith('US:') ? KURS || null : 1;
+const jtKini = (p) => p && p.bid && jtKurs(p.pair) ? p.bid / jtKurs(p.pair) : null;
+const jtFee = (t, p) => t === 'hold_pos' ? S.cfg.FEE : p.pasar === 'ID' ? 0.0025 : 0.001;
+const jtTombol = (t, id) => '<button class="jtBuka" data-t="' + t + '" data-id="' + id + '">🎯 ' + (jtAda(t, id) ? 'Ubah jual tunggu' : 'Jual tunggu') + '</button>';
+function jtInfo(t, id){
+  const j = jtAda(t, id); if (!j) return '';
+  const k = jtKini(jtPos(t, id));
+  return '<div class="jtin"><span>🎯 dijual otomatis di <b>≥ ' + anP(j.pair, j.target) + '</b>' + (k ? ' (' + pct(j.target / k - 1, 1) + ' lagi)' : '') + (j.note ? '<br><small>' + esc(j.note) + '</small>' : '') + '</span><button class="jtX" data-id="' + j.id + '" data-koin="' + esc(anN(j.pair)) + '">✕ Batal</button></div>';
+}
+function jtKartu(j){
+  const p = jtPos(j.tabel, j.pos_id), k = jtKini(p);
+  return '<div class="trade" style="border-color:var(--gold)"><div class="t"><b>' + anB(j.pair) + esc(anN(j.pair)) + ' <span class="lbadge" style="color:var(--gold);border-color:var(--gold)">JUAL TUNGGU</span></b><span style="font-weight:800">' + (k ? pct(j.target / k - 1, 1) : '–') + '</span></div>' +
+    '<div class="kv"><span>jual di</span><span><b>≥ ' + anP(j.pair, j.target) + '</b></span><span>kini</span><span>' + (k ? anP(j.pair, k) : '–') + '</span>' + (p ? '<span>perkiraan</span><span>' + jtHasil(j.tabel, p, j.target) + '</span>' : '') + (j.note ? '<span>catatan</span><span style="color:var(--gold)">' + esc(j.note) + '</span>' : '') + '</div>' +
+    '<div class="btns">' + jtTombol(j.tabel, j.pos_id) + '<button class="jtX" data-id="' + j.id + '" data-koin="' + esc(anN(j.pair)) + '">✕ Batalkan</button></div></div>';
+}
+function jtHasil(t, p, v){
+  const ks = jtKurs(p.pair); if (!ks) return '–';
+  const h = p.qty * v * ks * (1 - jtFee(t, p)) + (p.proceeds || 0) - p.cost;
+  return '<b class="' + (h >= 0 ? 'up' : 'down') + '">' + (h >= 0 ? 'untung +' : 'rugi -') + idr(Math.abs(h)) + '</b> (' + pct(h / p.cost) + ')';
+}
+// cara baca angka sama dengan server: saham AS dolar, lainnya Rupiah
+function jtBaca(x, us){
+  let t = x.replace(/[$\\s]|rp|usd/gi, '');
+  if (us) { if (t.lastIndexOf(',') > t.lastIndexOf('.')) t = t.replace(/\\./g, '').replace(',', '.'); else t = t.replace(/,/g, ''); }
+  else if (t.includes(',')) t = t.replace(/\\./g, '').replace(',', '.');
+  else if ((t.match(/\\./g) || []).length > 1 || /^[1-9]\\d{0,2}\\.\\d{3}$/.test(t)) t = t.replace(/\\./g, '');
+  const v = Number(t); return Number.isFinite(v) && v > 0 ? v : null;
+}
+const jtTulis = (v, us) => us ? v.toFixed(2) : v >= 1000 ? String(Math.round(v)) : v.toFixed(Math.min(14, Math.max(0, 4 - Math.floor(Math.log10(v))))).replace(/0+$/, '').replace(/\\.$/, '').replace('.', ',');
+function jtTutup(){ JT = null; $('jtOv').classList.remove('on'); }
+function jtHitung(){
+  if (!JT) return;
+  const p = jtPos(JT.t, JT.id), us = p && p.pair.startsWith('US:'), v = jtBaca($('jtTgt').value.trim(), us), k = jtKini(p);
+  $('jtEst').innerHTML = !p ? 'Posisi ini sudah dijual.' : !v ? 'Isi harga, atau ketuk salah satu pilihan di atas.' : k && v <= k ? '<span class="down">Harus lebih tinggi dari harga kini ' + anP(p.pair, k) + '.</span>' : 'Dijual di ≥ ' + anP(p.pair, v) + (k ? ' (' + pct(v / k - 1, 1) + ' dari kini)' : '') + '<br>Perkiraan hasil: ' + jtHasil(JT.t, p, v);
+}
+document.addEventListener('click', async (ev) => {
+  const el = ev.target.closest ? ev.target : null; if (!el) return;
+  const bk = el.closest('.jtBuka'), x = el.closest('.jtX');
+  if (bk) {
+    const t = bk.dataset.t, id = +bk.dataset.id, p = jtPos(t, id); if (!p) return;
+    const us = p.pair.startsWith('US:'), k = jtKini(p), ks = jtKurs(p.pair), j = jtAda(t, id);
+    JT = {t, id};
+    $('jtJudul').textContent = '🎯 Jual tunggu ' + anN(p.pair);
+    $('jtKini').innerHTML = 'Harga kini <b>' + (k ? anP(p.pair, k) : '–') + '</b> · rata-rata beli <b>' + (ks ? anP(p.pair, p.avg / ks) : '–') + '</b>';
+    $('jtTgt').value = j ? jtTulis(j.target, us) : '';
+    $('jtTgt').placeholder = us ? 'Harga jual dalam dolar, mis. 45.50' : 'Harga jual Rp';
+    const R = ks ? ((p.plan || {}).R || []).map((v, i) => ['R' + (i + 1), v / ks]).filter((r) => k && r[1] > k) : [];
+    $('jtC').innerHTML = R.concat(k ? [3, 5, 10].map((n) => ['+' + n + '%', k * (1 + n / 100)]) : []).map((r) => '<button type="button" data-v="' + jtTulis(r[1], us) + '">' + r[0] + ' · ' + anP(p.pair, r[1]) + '</button>').join('');
+    $('jtNote').textContent = (t === 'hold_pos' ? 'Dicek tiap 5 menit. Semua sisa koin dijual sekaligus. Tangga jual R1-R3 dan stop loss tetap jalan, jadi sebagian bisa terjual lebih dulu.' : 'Dicek bergiliran saat bursa buka, 2 saham tiap 5 menit. Semua sisa saham dijual sekaligus.') + ' Berlaku sampai terjual atau dibatalkan. Uang virtual.';
+    $('jtGo').textContent = j ? 'Simpan perubahan' : 'Pasang jual tunggu';
+    $('jtOv').classList.add('on'); jtHitung();
+  } else if (x) {
+    if (!confirm('Batalkan jual tunggu ' + x.dataset.koin + '?')) return;
+    x.disabled = true; const r = await antreKirim('/api/jual-tunggu/batal', {id: +x.dataset.id}); x.disabled = false;
+    if (r) { await load(); if ($('txOv').classList.contains('on')) txRender(); }
+  } else if (el.closest('#jtC button')) { $('jtTgt').value = el.closest('button').dataset.v; jtHitung(); }
+  else if (el.id === 'jtOv' || el.closest('#jtTutup')) jtTutup();
+  else if (el.closest('#jtGo') && JT) {
+    const b = $('jtGo'), lama = b.textContent; if (!$('jtTgt').value.trim()) { alert('Isi harga jual dulu'); return; }
+    b.disabled = true; b.textContent = 'Memproses…';
+    const r = await antreKirim('/api/jual-tunggu', {tabel: JT.t, id: JT.id, target: $('jtTgt').value.trim()});
+    b.disabled = false; b.textContent = lama; if (!r) return;
+    jtTutup(); await load(); if ($('txOv').classList.contains('on')) txRender();
+    alert('Jual tunggu ' + r.pair + (r.diganti ? ' diperbarui' : ' dipasang') + '.\\nDijual semua saat harga ≥ ' + r.teks + ' (' + pct(r.jarak, 1) + ' dari harga kini ' + r.kini + ').');
+  }
+});
+$('jtTgt').addEventListener('input', jtHitung);
 // ===== Panel beli di bawah grafik =====
 var BEL = 'kini';
 const belPair = () => GR.pasar === 'KRIPTO' ? GR.kode.toLowerCase() + '_idr' : GR.pasar + ':' + GR.kode;
@@ -6708,7 +6851,7 @@ function renderHold(s){
       '<span>hasil</span><span class="' + (p.unreal >= 0 ? 'up' : 'down') + '">' + (p.unreal >= 0 ? '+' : '-') + idr(Math.abs(p.unreal)) + ' termasuk yg sudah dijual</span></div>' +
       '<div class="sh" style="margin-top:10px">Tangga beli (support)</div><div class="lad">' + (ladS || '<div>–</div>') + '</div>' +
       '<div class="sh">Tangga jual (resistance)</div><div class="lad">' + (ladR || '<div>–</div>') + '</div>' +
-      '<div class="btns"><button class="hJual" data-id="' + p.id + '" data-koin="' + esc(sym(p.pair)) + '" data-kini="' + p.bid + '" data-hasil="' + p.unreal + '" style="border-color:var(--red);color:#fff">🔴 Jual semua sekarang</button></div></div>';
+      '<div class="btns"><button class="hJual" data-id="' + p.id + '" data-koin="' + esc(sym(p.pair)) + '" data-kini="' + p.bid + '" data-hasil="' + p.unreal + '" style="border-color:var(--red);color:#fff">🔴 Jual semua sekarang</button>' + jtTombol('hold_pos', p.id) + '</div>' + jtInfo('hold_pos', p.id) + '</div>';
   }).join('') : '<div class="empty">Belum ada. HOLD membeli otomatis saat koin tren naik turun ke support S1, atau beli manual di bawah ini.</div>';
   document.querySelectorAll('.hJual').forEach((btn) => btn.onclick = async () => {
     const koin = btn.dataset.koin, hs = +btn.dataset.hasil || 0;
@@ -6932,7 +7075,7 @@ function txRender(){
       '<div class="m">' + (x.open ? '🟢 DIPEGANG · beli ' + tglS(x.opened_at) + ' · ' + hp(x.entry, x.pair) + ' → kini ' + hp(x.bid, x.pair) : '✔ SELESAI · ' + tglS(x.opened_at) + ' → ' + tglS(x.closed_at) + ' · ' + hp(x.entry, x.pair) + ' → ' + hp(x.exit, x.pair)) + '</div>' +
       '<div class="m">modal ' + idr(x.cost) + ' · hasil <b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + sidr(x.pnl) + '</b>' + (x.open ? ' (belum dijual)' : '') + '</div>' +
       ((x.why || x.alasan) ? '<div class="m">' + esc(x.open ? x.alasan : (x.why || '')) + '</div>' : '') +
-      (x.open && x.id != null && x.tabel ? '<button class="txJual" data-t="' + x.tabel + '" data-id="' + x.id + '" data-nama="' + esc(nmP(x.pair)) + '" data-kini="' + (x.bid || 0) + '" data-hasil="' + x.pnl + '">\u{1F534} Jual manual</button>' : '') + '</div>';
+      (x.open && x.id != null && x.tabel ? '<button class="txJual" data-t="' + x.tabel + '" data-id="' + x.id + '" data-nama="' + esc(nmP(x.pair)) + '" data-kini="' + (x.bid || 0) + '" data-hasil="' + x.pnl + '">\u{1F534} Jual manual</button>' + (x.tabel === 'hold_pos' || x.tabel === 'hsaham_pos' ? jtTombol(x.tabel, x.id) + jtInfo(x.tabel, x.id) : '') : '') + '</div>';
   }).join('') : '<div class="empty">' + (TX_SELESAI == null && TX_F !== 'open' ? 'Memuat…' : 'Belum ada transaksi.') + '</div>';
 }
 
