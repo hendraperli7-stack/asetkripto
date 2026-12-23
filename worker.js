@@ -3163,7 +3163,9 @@ async function sahamCandles(kode, pasar, now, buka) {
       const live = buka && c.length && pxTs - c[c.length - 1].t < 20 * 36e5 ? c.pop() : null;
       if (c.length < MTF.MIN_CANDLE || !(px > 0)) return null;
       // penutupan sebelumnya: candle terakhir yang tutup (saat buka) atau candle sebelum terakhir (saat tutup)
-      const prev = live ? c[c.length - 1].c : c.length > 1 ? c[c.length - 2].c : px;
+      // (setelah tutup, Yahoo kadang belum mengisi candle hari ini: candle terakhir = kemarin, jadi itulah pembandingnya)
+      const adaHariIni = !live && c.length > 1 && pxTs - c[c.length - 1].t < 20 * 36e5;
+      const prev = adaHariIni ? c[c.length - 2].c : c.length ? c[c.length - 1].c : px;
       return { c, live: live || { c: px }, px, pxTs, prev, cur: x.meta.currency || (pasar === "ID" ? "IDR" : "USD") };
     } catch (e) {}
   }
