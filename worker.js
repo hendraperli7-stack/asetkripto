@@ -3169,7 +3169,9 @@ async function sahamCandles(kode, pasar, now, buka) {
       // penutupan sebelumnya: candle terakhir yang tutup (saat buka) atau candle sebelum terakhir (saat tutup)
       // (setelah tutup, Yahoo kadang belum mengisi candle hari ini: candle terakhir = kemarin, jadi itulah pembandingnya)
       const adaHariIni = !live && c.length > 1 && pxTs - c[c.length - 1].t < 20 * 36e5;
-      const prev = adaHariIni ? c[c.length - 2].c : c.length ? c[c.length - 1].c : px;
+      // persen resmi Yahoo paling tepat; candle hanya cadangan karena Yahoo kadang mengosongkan candle kemarin
+      const persen = x.meta.regularMarketChangePercent;
+      const prev = typeof persen === "number" && persen > -100 ? px / (1 + persen / 100) : adaHariIni ? c[c.length - 2].c : c.length ? c[c.length - 1].c : px;
       return { c, live: live || { c: px }, px, pxTs, prev, cur: x.meta.currency || (pasar === "ID" ? "IDR" : "USD") };
     } catch (e) {}
   }
