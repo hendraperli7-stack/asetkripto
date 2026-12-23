@@ -166,6 +166,10 @@ async function pisahkanKoinKembar(db, byEx) {
   for (const [pair, n] of Object.entries(kunci)) for (const m of ada) if (m !== n) delete byEx[m][pair];
 }
 __name(pisahkanKoinKembar, "pisahkanKoinKembar");
+// Token yang sama dengan kode berbeda: XANT di OKX = ANTX di Gate & KuCoin (token saham Anthropic, xStock)
+var KODE_LAIN = { XANT: "ANTX" };
+var kodeBursa = (k) => KODE_LAIN[String(k).toUpperCase()] || k;
+var KODE_ASLI = Object.fromEntries(Object.entries(KODE_LAIN).map(([a, b]) => [b, a]));
 async function fetchGlobalTickers(db, sabar) {
   const rate = await ambilKurs(db);
   const H = { headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" } };
@@ -210,7 +214,7 @@ async function fetchGlobalTickers(db, sabar) {
       for (const t of norm(await r.json())) {
         if (!t.s || !t.s.endsWith("-USDT") || skip.test(t.s)) continue;
         if (!(t.last > 0 && t.bid > 0 && t.ask > 0)) continue;
-        const pair = t.s.slice(0, -5).toLowerCase() + "_idr";
+        const kd = t.s.slice(0, -5), pair = (name !== "OKX" && KODE_ASLI[kd] || kd).toLowerCase() + "_idr";
         out[pair] = { pair, last: t.last * rate, bid: t.bid * rate, ask: t.ask * rate, vol: t.vol * rate, p24: (t.open > 0 ? t.open : t.last) * rate };
       }
       if (Object.keys(out).length > 30) { byEx[name] = out; delete gagal[name]; }
@@ -399,11 +403,11 @@ async function buyRadarTrades(exName, symU) {
     return (j.data || []).map((t) => ({ ts: +t.ts, usd: +t.px * +t.sz, buy: t.side === "buy" }));
   }
   if (exName === "Gate") {
-    const j = await (await fetch(`https://api.gateio.ws/api/v4/spot/trades?currency_pair=${symU}_USDT&limit=500`, H)).json();
+    const j = await (await fetch(`https://api.gateio.ws/api/v4/spot/trades?currency_pair=${kodeBursa(symU)}_USDT&limit=500`, H)).json();
     return (Array.isArray(j) ? j : []).map((t) => ({ ts: +t.create_time_ms, usd: +t.price * +t.amount, buy: t.side === "buy" }));
   }
   if (exName === "KuCoin") {
-    const j = await (await fetch(`https://api.kucoin.com/api/v1/market/histories?symbol=${symU}-USDT`, H)).json();
+    const j = await (await fetch(`https://api.kucoin.com/api/v1/market/histories?symbol=${kodeBursa(symU)}-USDT`, H)).json();
     return (j.data || []).map((t) => ({ ts: Math.floor(+t.time / 1e6), usd: +t.price * +t.size, buy: t.side === "buy" }));
   }
   return [];
@@ -1051,7 +1055,7 @@ async function runCycle(env, source = "cron") {
     equityBefore,
     equityNow,
     bids: Object.fromEntries(stillOpen.map((p) => [p.pair, (tickers[p.pair] || {}).bid || null])),
-    watch: ["btc", "eth", "sol", "pepe", "doge", "pol", "vet", "xrp"].map((k) => tickers[k + "_idr"]).filter(Boolean).map((t) => ({ pair: t.pair, last: t.last, chg24: t.p24 > 0 ? t.last / t.p24 - 1 : 0 })),
+    watch: ["btc", "eth", "sol", "xant", "pepe", "doge", "pol", "vet", "xrp"].map((k) => tickers[k + "_idr"]).filter(Boolean).map((t) => ({ pair: t.pair, last: t.last, chg24: t.p24 > 0 ? t.last / t.p24 - 1 : 0 })),
     top: cands.filter((c) => c.mult !== null).sort((a, b) => b.score - a.score || b.mult - a.mult).slice(0, 8).map((c) => ({ pair: c.pair, mult: c.mult, chg15: c.chg15, chg1h: c.chg1h, chg4h: c.chg4h, spread: c.spread, score: c.score, lbl: c.lbl, flag: flagged.includes(c) }))
   };
   if (warm) cycle.top = universe.slice(0, 6).map((c) => ({ pair: c.pair, mult: null, chg15: null, spread: (c.ask - c.bid) / c.last, flag: false }));
@@ -1787,7 +1791,7 @@ async function holdCandles(sym) {
     }
   } catch (e) {}
   try {
-    const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + sym + "_USDT&interval=1d&limit=90", H);
+    const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kodeBursa(sym) + "_USDT&interval=1d&limit=90", H);
     if (r.ok) {
       const j = await r.json();
       const c = (Array.isArray(j) ? j : []).map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2] }));
@@ -2641,7 +2645,7 @@ async function mtfCandles(symU, tf, now) {
     }
   } catch (e) {}
   try {
-    const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + symU + "_USDT&interval=" + tf.gate + "&limit=" + (tf.agg ? 300 : 100), H);
+    const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kodeBursa(symU) + "_USDT&interval=" + tf.gate + "&limit=" + (tf.agg ? 300 : 100), H);
     if (r.ok) {
       const j = await r.json();
       let rows = (Array.isArray(j) ? j : []).map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2], v: +k[6] }));
@@ -3926,7 +3930,7 @@ async function aisOrderbook(symU) {
     if (r.ok) { const j = await r.json(), d = j.data && j.data[0]; if (d) { const v = hitung(d.bids.map((x) => [+x[0], +x[1]]), d.asks.map((x) => [+x[0], +x[1]])); if (v != null) return v; } }
   } catch (e) {}
   try {
-    const r = await fetch("https://api.gateio.ws/api/v4/spot/order_book?currency_pair=" + symU + "_USDT&limit=100", H);
+    const r = await fetch("https://api.gateio.ws/api/v4/spot/order_book?currency_pair=" + kodeBursa(symU) + "_USDT&limit=100", H);
     if (r.ok) { const j = await r.json(); const v = hitung((j.bids || []).map((x) => [+x[0], +x[1]]), (j.asks || []).map((x) => [+x[0], +x[1]])); if (v != null) return v; }
   } catch (e) {}
   return null;
@@ -4862,7 +4866,7 @@ async function grafikHarga(env, url) {
     } catch (e) {}
     if (!rows) {
       try {
-        const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kode + "_USDT&interval=" + tf.gate + "&limit=300", H);
+        const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kodeBursa(kode) + "_USDT&interval=" + tf.gate + "&limit=300", H);
         if (r.ok) {
           const d = await r.json();
           if (Array.isArray(d) && d.length > 5) { rows = d.map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2], v: +k[6] })); sumber = "Gate"; }
@@ -4923,14 +4927,15 @@ async function daftarPasar(env, jenis, now) {
   const baris = (k, nama, x) => ({ k, nama: nama || "", px: x.px, prev: x.prev, chg: x.prev > 0 ? x.px / x.prev - 1 : null, g: x.g, n: x.n || null });
   if (jenis === "KRIPTO") {
     const { tickers } = await fetchTickers(env.DB);
-    const L = Object.values(tickers).filter((t) => t.vol >= 1e9 && !holdStable.test(t.pair)).sort((a, b) => b.vol - a.vol).slice(0, 300);
+    const pin = tickers.xant_idr; // selalu tampil paling atas
+    const L = [...(pin ? [pin] : []), ...Object.values(tickers).filter((t) => t !== pin && t.vol >= 1e9 && !holdStable.test(t.pair)).sort((a, b) => b.vol - a.vol).slice(0, 300)];
     const garis = {};
     // garis kecil dari catatan harga bot (6 jam terakhir), hanya koin yang dipantau
     for (const row of (await env.DB.prepare("SELECT d FROM snap3 WHERE ts > ? ORDER BY ts").bind(now - 6 * 36e5).all()).results) {
       const d = JSON.parse(row.d);
       for (const t of L) { const x = d[t.ex] && d[t.ex][t.pair]; if (x) (garis[t.pair] ||= []).push(x[0]); }
     }
-    return L.map((t) => baris(sym(t.pair), "", { px: t.last, prev: t.p24, g: garisKecil(garis[t.pair]), n: t.vol }));
+    return L.map((t) => baris(sym(t.pair), t === pin ? "Token saham Anthropic (xStock)" : "", { px: t.last, prev: t.p24, g: garisKecil(garis[t.pair]), n: t.vol }));
   }
   if (jenis === "ID" || jenis === "LARIS_ID") {
     const peta = pasarPeta(PASAR_ID), kode = [...peta.keys()];
@@ -6823,7 +6828,7 @@ function dpGaris(t){
 }
 function dpBaris(t, p){
   const uang = (x) => p === 'US' ? usd2(x) : p === 'ID' ? 'Rp' + Math.round(x).toLocaleString('id-ID') : price(x), beda = t.prev > 0 ? t.px - t.prev : null;
-  const ket = p === 'KRIPTO' ? 'Vol ' + dpNilai(p, t.n || 0) : (DP === 'LARIS' && t.n ? dpNilai(p, t.n) + ' · ' : '') + esc(t.nama);
+  const ket = p === 'KRIPTO' ? 'Vol ' + dpNilai(p, t.n || 0) + (t.nama ? ' · ' + esc(t.nama) : '') : (DP === 'LARIS' && t.n ? dpNilai(p, t.n) + ' · ' : '') + esc(t.nama);
   return '<div class="dpr gklik" data-gk="' + esc(t.k) + '" data-gp="' + p + '"><span class="ci" style="--c:' + (p === 'US' ? '#d9651a' : p === 'ID' ? '#d63a6c' : COIN[t.k] || '#3b4a8a') + '">' + esc(t.k.slice(0, 4)) + '</span><span><b>' + esc(t.k) + (p === 'KRIPTO' ? '/IDR' : '') + '</b><small>' + ket + '</small></span>' + dpGaris(t) +
     '<span class="r"><b>' + uang(t.px) + '</b><small class="' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : (t.chg > 0 ? '▲ ' : t.chg < 0 ? '▼ ' : '') + pct(t.chg)) + '</small></span></div>';
 }
