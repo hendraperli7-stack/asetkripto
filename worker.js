@@ -5100,6 +5100,18 @@ async function sinyalKripto(kode, now) {
   }));
   return { ok: true, ts: now, lengkap: Object.keys(d).length >= kode.length * 0.6, d };
 }
+// Saran untuk saham AS & ETF di luar pantauan robot (yang dipantau sudah ada di saham_view). Maks 15 kode per permintaan.
+async function sinyalAS(kode, now) {
+  const d = {}, buka = sahamBuka("US", now);
+  await Promise.all(kode.map(async (k) => {
+    try {
+      const x = await sahamCandles(k, "US", now, buka);
+      const pr = x && sahamPerintah({ px: x.px, a: mtfAnalisa(x.c, x.live, x.px), b: bbAnalisa(x.c, x.live, x.px) });
+      if (pr) d[k] = pr;
+    } catch (e) {}
+  }));
+  return { ok: true, ts: now, buka, lengkap: Object.keys(d).length >= kode.length * 0.6, d };
+}
 var worker_default = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -5131,11 +5143,12 @@ var worker_default = {
     if (url.pathname === "/api/transaksi") return json(await semuaTransaksiSelesai(env));
     if (url.pathname === "/api/sinyal") {
       const koin = url.searchParams.has("koin") ? [...new Set(url.searchParams.get("koin").split(","))].filter((k) => /^[A-Z0-9]{1,15}$/.test(k)).sort().slice(0, 15) : null;
-      if (koin && !koin.length) return json({ ok: false, error: "koin tidak dikenal" }, 400);
-      const b = Number(url.searchParams.get("b") || 0), kunci = new Request(url.origin + "/api/sinyal?" + (koin ? "koin=" + koin.join(",") : "b=" + b)), cache = caches.default;
+      const saham = url.searchParams.has("saham") ? [...new Set(url.searchParams.get("saham").split(","))].filter((k) => /^[A-Z0-9]{1,6}(-[A-Z])?$/.test(k)).sort().slice(0, 15) : null;
+      if ((koin && !koin.length) || (saham && !saham.length)) return json({ ok: false, error: "kode tidak dikenal" }, 400);
+      const b = Number(url.searchParams.get("b") || 0), kunci = new Request(url.origin + "/api/sinyal?" + (koin ? "koin=" + koin.join(",") : saham ? "saham=" + saham.join(",") : "b=" + b)), cache = caches.default;
       const lama = await cache.match(kunci).catch(() => null);
       if (lama) return lama;
-      const x = koin ? await sinyalKripto(koin, Date.now()) : await sinyalID(b, Date.now());
+      const x = koin ? await sinyalKripto(koin, Date.now()) : saham ? await sinyalAS(saham, Date.now()) : await sinyalID(b, Date.now());
       if (!x) return json({ ok: false, error: "bagian tidak dikenal" }, 400);
       const res = new Response(JSON.stringify(x), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=" + (!x.lengkap ? 120 : koin || x.buka ? 1800 : 3600) } });
       if (ctx && ctx.waitUntil) ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
@@ -7066,19 +7079,19 @@ function dpGaris(t){
 function dpBaris(t, p){
   const uang = (x) => p === 'US' ? usd2(x) : p === 'ID' ? 'Rp' + Math.round(x).toLocaleString('id-ID') : price(x), beda = t.prev > 0 ? t.px - t.prev : null;
   const ket = p === 'KRIPTO' ? 'Vol ' + dpNilai(p, t.n || 0) + (t.nama ? ' · ' + esc(t.nama) : '') : (DP === 'LARIS' && t.n ? dpNilai(p, t.n) + ' · ' : '') + esc(t.nama);
-  return '<div class="dpr gklik' + (p !== 'US' ? ' id' : '') + '" data-gk="' + esc(t.k) + '" data-gp="' + p + '"><span class="ci" style="--c:' + (p === 'US' ? '#d9651a' : p === 'ID' ? '#d63a6c' : COIN[t.k] || '#3b4a8a') + '">' + esc(t.k.slice(0, 4)) + '</span><span><b>' + esc(t.k) + (p === 'KRIPTO' ? '/IDR' : '') + '</b><small>' + ket + '</small></span>' + dpGaris(t) +
-    '<span class="r"><b>' + uang(t.px) + '</b><small class="' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : (t.chg > 0 ? '▲ ' : t.chg < 0 ? '▼ ' : '') + pct(t.chg)) + '</small></span></div>' + (p !== 'US' ? dpPilihan(t.k, p) : '');
+  return '<div class="dpr gklik' + ' id' + '" data-gk="' + esc(t.k) + '" data-gp="' + p + '"><span class="ci" style="--c:' + (p === 'US' ? '#d9651a' : p === 'ID' ? '#d63a6c' : COIN[t.k] || '#3b4a8a') + '">' + esc(t.k.slice(0, 4)) + '</span><span><b>' + esc(t.k) + (p === 'KRIPTO' ? '/IDR' : '') + '</b><small>' + ket + '</small></span>' + dpGaris(t) +
+    '<span class="r"><b>' + uang(t.px) + '</b><small class="' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : (t.chg > 0 ? '▲ ' : t.chg < 0 ? '▼ ' : '') + pct(t.chg)) + '</small></span></div>' + dpPilihan(t.k, p);
 }
-// ===== Pilihan BELI / JUAL / TAHAN di setiap saham Indonesia & kripto. Tombol berwarna = saran robot =====
+// ===== Pilihan BELI / JUAL / TAHAN di setiap saham Indonesia, saham AS & kripto. Tombol berwarna = saran robot =====
 var SN = {}, SN_T = {}, SN_JML = 1, SN_AKTIF = false;
-const snAmbil = (k) => { const w = (((((S && S.saham) || {}).view || {}).watch || {}).ID || []).find((t) => t.kode === k); return w && w.cmd ? { k: w.cmd, r: w.why } : SN[k]; };
-function idPos(k){
-  const out = [], s = S || {}, kunci = 'ID:' + k;
+const snAmbil = (k, ps) => { const w = (((((S && S.saham) || {}).view || {}).watch || {})[ps] || []).find((t) => t.kode === k); return w && w.cmd ? { k: w.cmd, r: w.why } : ps === 'US' ? SNK['US:' + k] : SN[k]; };
+function idPos(k, ps){
+  const out = [], s = S || {}, kunci = ps + ':' + k, sisa = ps === 'US' ? 0.999 : 0.9975;
   for (const [t, m, nama] of [['saham_pos', s.saham, 'Robot Saham'], ['macd_pos', s.macd, 'Robot MACD'], ['hsaham_pos', s.hsaham, 'HOLD']])
-    for (const p of (m && m.open) || []) if (p.pair === kunci) { const pl = p.plan || {}; out.push({ t, id: p.id, nama: t === 'hsaham_pos' && pl.manual && !pl.tahan ? 'HOLD manual' : nama, qty: p.qty, bid: p.bid, cost: p.cost, hasil: p.qty * (p.bid || 0) * 0.9975 + (p.proceeds || 0) - p.cost, tahan: !!(p.tahan || pl.tahan), manual: t === 'hsaham_pos' && !!pl.manual && !pl.tahan }); }
+    for (const p of (m && m.open) || []) if (p.pair === kunci) { const pl = p.plan || {}; out.push({ t, id: p.id, nama: t === 'hsaham_pos' && pl.manual && !pl.tahan ? 'HOLD manual' : nama, qty: p.qty, bid: p.bid, cost: p.cost, hasil: p.qty * (p.bid || 0) * sisa + (p.proceeds || 0) - p.cost, tahan: !!(p.tahan || pl.tahan), manual: t === 'hsaham_pos' && !!pl.manual && !pl.tahan }); }
   return out;
 }
-// Saran kripto diambil hanya untuk koin yang sedang tampil (15 per permintaan). null = candle harian tidak cukup
+// Saran kripto & saham AS diambil hanya untuk yang sedang tampil (15 per permintaan). null = candle harian tidak cukup
 var SNK = {}, SNK_T = {}, SNK_AKTIF = false, SNK_J = 0;
 function krPos(k){
   const out = [], s = S || {}, kunci = k.toLowerCase() + '_idr', fee = (s.cfg && s.cfg.FEE) || 0;
@@ -7086,25 +7099,26 @@ function krPos(k){
     for (const p of o || []) if (p.pair === kunci) out.push({ t, id: p.id, nama, qty: p.qty, bid: p.bid, cost: p.cost, hasil: p.qty * (p.bid || 0) * (1 - fee) + (p.proceeds || 0) + (p.part_proceeds || 0) - p.cost, tahan: !!p.tahan, manual: t === 'hold_pos' });
   return out;
 }
-const dpPos = (k, ps) => ps === 'KRIPTO' ? krPos(k) : idPos(k);
-const dpJml = (p, ps) => ps === 'KRIPTO' ? idr(p.qty * (p.bid || 0)) : Math.round(p.qty / 100) + ' lot';
+const dpPos = (k, ps) => ps === 'KRIPTO' ? krPos(k) : idPos(k, ps);
+const dpJml = (p, ps) => ps === 'KRIPTO' ? idr(p.qty * (p.bid || 0)) : ps === 'US' ? p.qty.toLocaleString('id-ID', {maximumFractionDigits: 4}) + ' lembar' : Math.round(p.qty / 100) + ' lot';
 function snkJadwal(){ clearTimeout(SNK_J); SNK_J = setTimeout(snkMuat, 400); }
 async function snkMuat(){
   if (SNK_AKTIF || document.hidden) return;
-  const perlu = () => [...new Set([...document.querySelectorAll('#dpList .dpr[data-gp="KRIPTO"]')].map((e) => e.dataset.gk))].filter((k) => /^[A-Z0-9]{1,15}$/.test(k) && !(SNK_T[k] > Date.now()));
+  // kunci simpanan: kripto = kode koin, saham AS = 'US:' + kode (kodenya bisa sama, mis. COIN)
+  const perlu = (ps) => [...new Set([...document.querySelectorAll('#dpList .dpo button[data-a="BELI"][data-p="' + ps + '"]')].map((e) => e.dataset.k))].filter((k) => (ps === 'US' ? /^[A-Z0-9]{1,6}(-[A-Z])?$/ : /^[A-Z0-9]{1,15}$/).test(k) && !(SNK_T[(ps === 'US' ? 'US:' : '') + k] > Date.now()) && !(ps === 'US' && (snAmbil(k, ps) || {}).k && !SNK['US:' + k]));
   SNK_AKTIF = true;
   try {
-    for (let i = 0, L; i < 25 && (L = perlu().slice(0, 15)).length; i++) {
-      let x = null; try { x = await (await fetch('/api/sinyal?koin=' + L.sort().join(','))).json(); } catch (e) {}
+    for (const ps of ['KRIPTO', 'US']) for (let i = 0, L; i < 25 && (L = perlu(ps).slice(0, 15)).length; i++) {
+      let x = null; try { x = await (await fetch('/api/sinyal?' + (ps === 'US' ? 'saham=' : 'koin=') + L.sort().join(','))).json(); } catch (e) {}
       const ok = x && x.ok;
-      for (const k of L) { if (ok) SNK[k] = x.d[k] || SNK[k] || null; SNK_T[k] = Date.now() + (ok && x.d[k] ? 15 : 3) * 6e4; }
+      for (const k of L) { const q = (ps === 'US' ? 'US:' : '') + k; if (ok) SNK[q] = x.d[k] || SNK[q] || null; SNK_T[q] = Date.now() + (ok && x.d[k] ? 15 : 3) * 6e4; }
       dpRender();
     }
   } finally { SNK_AKTIF = false; }
 }
 function dpPilihan(k, ps){
-  const kr = ps === 'KRIPTO', x = kr ? SNK[k] : snAmbil(k), P = dpPos(k, ps), saran = x ? 'Saran robot <b style="display:inline;font-size:11.5px">' + x.k + '</b>: ' + esc(P.length ? String(x.r).replace('hindari', 'pertimbangkan jual') : x.r) : (kr ? x === undefined && !SNK_T[k] : SN_AKTIF) ? 'Menghitung saran robot…' : 'Saran robot belum tersedia' + (kr && x === null ? ' (data harian koin ini belum cukup)' : '');
-  const pg = P.map((p) => '<br><span class="' + (p.hasil >= 0 ? 'up' : 'down') + '">● Dipegang ' + p.nama + ' ' + dpJml(p, ps) + ' · ' + pct(p.hasil / p.cost) + '</span>' + (p.tahan ? ' · 🔒 ditahan' : p.manual && kr ? ' · robot tidak menjual' : '')).join('');
+  const kr = ps !== 'ID', x = ps === 'KRIPTO' ? SNK[k] : snAmbil(k, ps), P = dpPos(k, ps), saran = x ? 'Saran robot <b style="display:inline;font-size:11.5px">' + x.k + '</b>: ' + esc(P.length ? String(x.r).replace('hindari', 'pertimbangkan jual') : x.r) : (kr ? x === undefined && !SNK_T[(ps === 'US' ? 'US:' : '') + k] : SN_AKTIF) ? 'Menghitung saran robot…' : 'Saran robot belum tersedia' + (kr && x === null ? ' (data harian belum cukup)' : '');
+  const pg = P.map((p) => '<br><span class="' + (p.hasil >= 0 ? 'up' : 'down') + '">● Dipegang ' + p.nama + ' ' + dpJml(p, ps) + ' · ' + pct(p.hasil / p.cost) + '</span>' + (p.tahan ? ' · 🔒 ditahan' : p.manual && ps === 'KRIPTO' ? ' · robot tidak menjual' : '')).join('');
   const b = (a, teks) => '<button type="button" class="dpa ' + a + (x && x.k === a ? ' on' : '') + '" data-a="' + a + '" data-k="' + esc(k) + '" data-p="' + ps + '">' + teks + '</button>';
   return '<div class="dpo"><small>' + saran + pg + '</small><div>' + b('BELI', 'Beli') + b('JUAL', 'Jual') + b('TAHAN', P.some((p) => p.tahan) ? '🔒 Ditahan' : 'Tahan') + '</div></div>';
 }
@@ -7132,9 +7146,9 @@ document.addEventListener('click', async (ev) => {
     for (const p of P) {
       const nama = k + ' (' + p.nama + ', ' + dpJml(p, ps) + ')';
       if (a === 'JUAL') {
-        if (!confirm('Jual SEMUA ' + nama + ' sekarang (virtual) di sekitar ' + price(p.bid) + '?\\nPerkiraan hasil: ' + sidr(p.hasil) + ' setelah fee.')) continue;
+        if (!confirm('Jual SEMUA ' + nama + ' sekarang (virtual) di sekitar ' + (kr ? price(p.bid) : hp(p.bid, ps)) + '?\\nPerkiraan hasil: ' + sidr(p.hasil) + ' setelah fee.')) continue;
         const j = p.t === 'hold_pos' ? await antreKirim('/api/hold/jual', {id: p.id}) : p.t === 'hsaham_pos' ? await antreKirim('/api/hsaham/jual', {id: p.id, persen: 100}) : await antreKirim('/api/jual', {tabel: p.t, id: p.id});
-        if (j) alert(k + ' terjual @ ' + price(j.harga) + '.\\nHasil: ' + sidr(j.pnl) + ' (' + pct(j.pnl_pct) + ') setelah fee.' + (j.bursa_buka === false ? '\\nBursa tutup: harga penutupan terakhir.' : ''));
+        if (j) alert(k + ' terjual @ ' + (kr ? price(j.harga) : hp(j.harga, ps)) + '.\\nHasil: ' + sidr(j.pnl) + ' (' + pct(j.pnl_pct) + ') setelah fee.' + (j.bursa_buka === false ? '\\nBursa tutup: harga penutupan terakhir.' : ''));
       } else if (p.manual) alert(nama + ' sudah aman: ' + (kr ? 'robot tidak menjual posisi HOLD, hanya Anda yang menjual.' : 'posisi ini Anda beli sendiri, robot tidak menjualnya.'));
       else {
         if (!confirm(p.tahan ? 'Lepas tahan ' + nama + '?\\nRobot kembali boleh menjual sesuai target, stop loss, dan batas waktu. Kalau salah satunya sudah terlewati, posisi bisa langsung dijual.' : 'Tahan ' + nama + '?\\nRobot TIDAK akan menjual dan stop loss tidak aktif. Hanya Anda yang menjual.')) continue;
@@ -7146,7 +7160,7 @@ document.addEventListener('click', async (ev) => {
   } finally { btn.disabled = false; }
 });
 function dpRender(){
-  if (DP === 'KRIPTO' || DP === 'LARIS') snkJadwal();
+  if (DP !== 'ID') snkJadwal();
   document.querySelectorAll('#dpSeg button').forEach((b) => b.classList.toggle('on', b.dataset.d === DP));
   const laris = DP === 'LARIS'; $('dpAlat').style.display = laris ? 'none' : '';
   const tunggu = (j) => '<div class="empty">' + (DP_ERR[j] ? 'Belum bisa dimuat: ' + esc(DP_ERR[j]) : 'Memuat harga…') + '</div>';
@@ -7164,7 +7178,7 @@ function dpRender(){
   const kode = c.replace(/[^A-Z0-9-]/g, ''), lain = kode && !L.some((t) => t.k === kode) ? '<div class="dpr gklik" data-gk="' + esc(kode) + '" data-gp="' + DP + '" style="grid-template-columns:1fr auto"><span><b>Buka ' + esc(kode) + '</b><small>tidak ada di daftar, coba buka grafiknya langsung</small></span><b>›</b></div>' : '';
   $('dpList').innerHTML = J ? L.slice(0, DP_N).map((t) => dpBaris(t, DP)).join('') + lain : tunggu(DP);
   $('dpLagi').style.display = L.length > DP_N ? '' : 'none'; $('dpLagi').textContent = 'Tampilkan lebih banyak (' + (L.length - DP_N) + ' lagi)';
-  $('dpInfo').textContent = J ? J.d.length + (DP === 'KRIPTO' ? ' koin teramai · volume & perubahan 24 jam · garis 6 jam terakhir, hanya koin yang dipantau bot' : (DP === 'US' ? ' saham & ETF' : ' saham') + ' · bursa ' + (J.buka ? 'BUKA' : 'tutup, harga penutupan') + ' · perubahan dari penutupan sebelumnya') + (DP === 'ID' ? '. Tombol berwarna = saran robot dari candle harian, diperbarui sekitar tiap 30 menit saat bursa buka. Bukan saran investasi. Beli/jual memakai uang virtual' : DP === 'KRIPTO' ? '. Tombol berwarna = saran robot dari candle harian, diperbarui sekitar tiap 30 menit. Bukan saran investasi. Beli/jual memakai uang virtual' : '') + '. Kode lain bisa dicari di atas.' : '';
+  $('dpInfo').textContent = J ? J.d.length + (DP === 'KRIPTO' ? ' koin teramai · volume & perubahan 24 jam · garis 6 jam terakhir, hanya koin yang dipantau bot' : (DP === 'US' ? ' saham & ETF' : ' saham') + ' · bursa ' + (J.buka ? 'BUKA' : 'tutup, harga penutupan') + ' · perubahan dari penutupan sebelumnya') + (DP !== 'KRIPTO' ? '. Tombol berwarna = saran robot dari candle harian, diperbarui sekitar tiap 30 menit saat bursa buka. Bukan saran investasi. Beli/jual memakai uang virtual' : '. Tombol berwarna = saran robot dari candle harian, diperbarui sekitar tiap 30 menit. Bukan saran investasi. Beli/jual memakai uang virtual') + '. Kode lain bisa dicari di atas.' : '';
 }
 async function dpMuat(){
   if (document.hidden || !$('dpCard').offsetParent) return;
@@ -7893,7 +7907,7 @@ function render(s){
   renderGuards(s);
   renderHold(s);
   try { renderHSaham(s.hsaham); } catch (e) {}
-  try { if (DP !== 'US') dpRender(); } catch (e) {}
+  try { dpRender(); } catch (e) {}
   try { renderAntre(s); } catch (e) { console.error(e); }
   const pd = pnlToday(s);
   $('kDay').textContent = pct(pd); $('kDay').className = pd >= 0 ? 'up' : 'down';
