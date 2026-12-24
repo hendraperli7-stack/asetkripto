@@ -1955,9 +1955,12 @@ async function holdCycle(env, tickers, notify, semua) {
           if (ask <= p.plan.S[k] * (1 + HOLD.NEAR / 2) && bid > p.sl) {
             // batas risiko: total modal koin ini tidak boleh melewati batas rugi 1% ekuitas bila kena SL
             const batas = batasRisikoHold(cash + lainVal + open.reduce((t, q) => t + (q.qty || 0) * ((harga[q.pair] || {}).bid || 0), 0), p.plan.S, p.sl);
-            const size = Math.min(p.plan.budget * HOLD.SPLIT[k], cash, Math.max(0, batas - p.cost));
-            if (size < CFG.MIN_ORDER) {
-              if (!p.plan.sekali) { p.plan.sekali = true; stmts.push(db.prepare("UPDATE hold_pos SET plan = ? WHERE id = ?").bind(JSON.stringify(p.plan), p.id)); L("SKIP", p.pair, `${tag} dibatalkan: modal koin ini sudah mencapai batas risiko (rugi maks 1% ekuitas bila kena SL)`); }
+            // cicilan pilihan Anda (plan.porsi) dibeli sesuai nominalnya, tidak dibatasi batas risiko robot
+            const cic = p.plan.porsi && p.plan.porsi[tag] != null;
+            if (cic && !(p.plan.porsi[tag] > 0)) continue;
+            const size = cic ? Math.min(p.plan.porsi[tag], cash) : Math.min(p.plan.budget * HOLD.SPLIT[k], cash, Math.max(0, batas - p.cost));
+            if (size < CFG.MIN_ORDER || (cic && size < p.plan.porsi[tag] * 0.98)) {
+              if (!p.plan.sekali) { p.plan.sekali = true; stmts.push(db.prepare("UPDATE hold_pos SET plan = ? WHERE id = ?").bind(JSON.stringify(p.plan), p.id)); L("SKIP", p.pair, cic ? `cicilan ${tag} dibatalkan: kas bersama tidak cukup (butuh ${idr(p.plan.porsi[tag])}, sisa ${idr(cash)})` : `${tag} dibatalkan: modal koin ini sudah mencapai batas risiko (rugi maks 1% ekuitas bila kena SL)`); }
               break;
             }
             buyPart(p, k, ask, size);
@@ -2121,6 +2124,37 @@ async function sahamJualManualPos(db, t, nama, p) {
     db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', 'MANUAL', ?, ?)").bind(now, p.pair, "jual manual " + nama + " (virtual) " + kode + " @ " + price(px) + " \xB7 PnL " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)) + " (" + pct(pnl / p.cost) + ")" + (buka ? "" : " \xB7 bursa tutup, harga penutupan terakhir"))
   ]);
   return { ok: true, pair: kode, harga: px, pnl, pnl_pct: pnl / p.cost, bursa_buka: buka };
+}
+// CICIL untuk posisi HOLD kripto yang sudah ada: tambahan nominal dibagi ke support yang belum dibeli (S2/S3).
+// Robot hanya MEMBELI cicilan saat harga turun ke support itu; tetap tidak pernah menjual.
+async function holdCicil(env, b) {
+  const db = env.DB;
+  await holdSchema(db);
+  const p = await db.prepare("SELECT * FROM hold_pos WHERE id = ? AND status = 'OPEN'").bind(+b.id).first();
+  if (!p) return { ok: false, error: "posisi tidak ditemukan atau sudah dijual" };
+  const plan = holdJ(p.plan, {}) || {}, buys = holdJ(p.buys, []) || [], sells = holdJ(p.sells || "[]", []) || [], nama = sym(p.pair);
+  if (b.batal) {
+    if (!plan.porsi) return { ok: false, error: "tidak ada cicilan aktif" };
+    plan.sekali = true; delete plan.porsi; delete plan.cicil;
+    await db.batch([db.prepare("UPDATE hold_pos SET plan = ? WHERE id = ? AND status = 'OPEN'").bind(JSON.stringify(plan), p.id),
+      db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'HOLD', 'MANUAL', ?, ?)").bind(Date.now(), p.pair, "cicilan " + nama + " yang belum terbeli dibatalkan oleh Anda")]);
+    return { ok: true, batal: true, pair: nama };
+  }
+  if (sells.length) return { ok: false, error: nama + " sudah dijual sebagian, cicilan tidak bisa ditambah" };
+  const S = plan.S || [], sisa = S.map((v, k) => ({ tag: "S" + (k + 1), v })).filter((x) => x.tag !== "S1" && !buys.some((y) => y.tag === x.tag));
+  if (!sisa.length) return { ok: false, error: "semua tangga support " + nama + " sudah terbeli" };
+  const nominal = m3Angka(b.nominal);
+  if (!(nominal >= CFG.MIN_ORDER * sisa.length)) return { ok: false, error: "nominal cicilan minimal " + idr(CFG.MIN_ORDER * sisa.length) };
+  const kas = await hitungKas(db);
+  if (nominal > kas) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
+  // bobot mengikuti tangga HOLD (S2 30% : S3 40%), dinormalkan ke tangga yang tersisa
+  const w = sisa.map((x) => HOLD.SPLIT[+x.tag.slice(1) - 1] || 0.3), tw = w.reduce((a, c) => a + c, 0);
+  const porsi = Object.fromEntries(sisa.map((x, i) => [x.tag, Math.round(nominal * w[i] / tw)]));
+  plan.porsi = porsi; plan.cicil = true; plan.sekali = false; plan.budget = (p.cost || 0) + nominal;
+  await db.batch([db.prepare("UPDATE hold_pos SET plan = ? WHERE id = ? AND status = 'OPEN'").bind(JSON.stringify(plan), p.id),
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'HOLD', 'MANUAL', ?, ?)").bind(Date.now(), p.pair,
+      "cicilan " + nama + " diaktifkan oleh Anda: " + sisa.map((x) => x.tag + " " + price(x.v) + " " + idr(porsi[x.tag])).join(", ") + " \xB7 dibeli otomatis saat harga turun ke support itu, tetap tidak dijual robot")]);
+  return { ok: true, pair: nama, porsi, level: Object.fromEntries(sisa.map((x) => [x.tag, x.v])) };
 }
 async function holdJualManual(env, b, o = {}) {
   const db = env.DB;
@@ -2380,14 +2414,20 @@ async function holdBuy(env, b, o = {}) {
   if (h.open.some((p) => p.pair === pair)) return { ok: false, error: "HOLD sudah memegang " + nama };
   const kas = h.cash; // kas bersama bot utama
   const lain = (await posisiLain(db, []));
+  // CICIL: nominal Anda dibagi ke tangga support. 3 tangga = 30% · 30% · 40%, 2 tangga = 50% · 50%
+  const cicil = !!b.cicil && !!nominal;
+  if (cicil && S.length < 2) return { ok: false, error: "belum ada support di bawah harga " + nama + ", jadi tidak bisa dicicil. Kosongkan pilihan cicil untuk beli sekaligus." };
+  const bagi = S.length >= 3 ? HOLD.SPLIT : [0.5, 0.5];
+  const porsi = cicil ? Object.fromEntries(S.slice(1).map((v, k) => ["S" + (k + 2), Math.round(nominal * bagi[k + 1])])) : null;
   const budget = nominal || (kas + mtfNilai(lain, tk)) * HOLD.BUDGET_PCT;
   // kalau tidak ada support di bawah harga, tidak ada tahap 2/3: tetap hanya 30% yang dibeli
-  const sekali = !!nominal || S.length < 2;
-  const size = nominal || Math.min(budget * HOLD.SPLIT[0], kas);
+  const sekali = (!!nominal && !cicil) || S.length < 2;
+  const size = cicil ? Math.round(nominal * bagi[0]) : nominal || Math.min(budget * HOLD.SPLIT[0], kas);
+  if (cicil && nominal > kas) return { ok: false, error: "kas bersama tidak cukup untuk seluruh cicilan " + idr(nominal) + " (sisa " + idr(kas) + ")" };
   if (size > kas || size < CFG.MIN_ORDER) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
   const now = Date.now();
   const qty = size * (1 - CFG.FEE) / ask;
-  const plan = { S, R, budget: sekali ? size : budget, sl0: sl, manual: true, sekali, ...(o.antre ? { antre: o.antre.target } : {}) };
+  const plan = { S, R, budget: sekali ? size : budget, sl0: sl, manual: true, sekali, ...(cicil ? { cicil: true, porsi } : {}), ...(o.antre ? { antre: o.antre.target } : {}) };
   const buys = [{ tag: "S1", price: ask, qty, cost: size, ts: now }];
   const ins = await db.prepare("INSERT INTO hold_pos (pair, status, plan, buys, sells, qty, cost, proceeds, sl, peak, opened_at) SELECT ?, 'OPEN', ?, ?, '[]', ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM hold_pos WHERE status = 'OPEN' AND pair = ?)")
     .bind(pair, JSON.stringify(plan), JSON.stringify(buys), qty, size, sl, t.bid, now, pair).run();
@@ -2395,9 +2435,9 @@ async function holdBuy(env, b, o = {}) {
   await db.batch([
     simpanKas(db),
     db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, ?, ?, ?, ?)").bind(now, "HOLD", "MANUAL", pair,
-      `${o.antre ? "beli dari DAFTAR TUNGGU Anda, harga tunggu " + price(o.antre.target) + " tercapai" : "beli manual oleh Anda"} (virtual) @ ${price(ask)} \xB7 ${idr(size)} \xB7 R ${R.map((v) => price(v)).join(" / ")} \xB7 batas kabar rugi ${price(sl)} (${pct(sl / ask - 1)}) \xB7 tidak dijual robot`)
+      `${o.antre ? "beli dari DAFTAR TUNGGU Anda, harga tunggu " + price(o.antre.target) + " tercapai" : "beli manual oleh Anda"}${cicil ? " CICIL" : ""} (virtual) @ ${price(ask)} \xB7 ${idr(size)}${cicil ? " \xB7 sisa cicilan " + Object.entries(porsi).map(([t, v]) => t + " " + price(S[+t.slice(1) - 1]) + " " + idr(v)).join(", ") : ""} \xB7 R ${R.map((v) => price(v)).join(" / ")} \xB7 batas kabar rugi ${price(sl)} (${pct(sl / ask - 1)}) \xB7 tidak dijual robot`)
   ]);
-  return { ok: true, pair: nama, harga: ask, nominal: size, sl, sl_pct: sl / ask - 1, R, S, sekali };
+  return { ok: true, pair: nama, harga: ask, nominal: size, sl, sl_pct: sl / ask - 1, R, S, sekali, cicil, porsi };
 }
 __name(holdBuy, "holdBuy");
 async function holdState(env) {
@@ -5239,6 +5279,7 @@ var worker_default = {
       if (url.pathname === "/api/jual-tunggu/batal") return json(await jualTungguBatal(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/jual") return json(await robotJualManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/jual") return json(await holdJualManual(env, await request.json().catch(() => ({}))));
+      if (url.pathname === "/api/hold/cicil") return json(await holdCicil(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/toggle") {
         const c = await getCfg(env.DB);
         const next = c.hold_run === "0" ? "1" : "0";
@@ -5838,10 +5879,11 @@ button{font-family:var(--font)}
       <div class="mform">
         <input id="hbPair" aria-label="Koin" placeholder="Koin, mis. SOL (atau ketuk di daftar bawah)" autocapitalize="characters" autocomplete="off">
         <input id="hbNom" aria-label="Nominal" inputmode="numeric" placeholder="Nominal Rp (kosong = beli bertahap otomatis)">
+        <label style="display:flex;gap:10px;align-items:center;padding:10px 12px;border:1.5px solid #22306a;border-radius:12px;background:#0a1026;font-size:14px"><input type="checkbox" id="hbCicil" style="width:20px;height:20px;accent-color:#2fe36b;flex:none"><span><b>🪜 Beli cicil</b> · nominal dibagi: 30% sekarang (S1), 30% di S2, 40% di S3. Sisanya dibeli otomatis saat harga turun ke support.</span></label>
         <button id="hbGo" class="mgo">Beli untuk HOLD</button>
         <input id="hbTgt" aria-label="Harga tunggu" inputmode="decimal" placeholder="Harga tunggu Rp (kosong = support S1)">
         <button id="hbAntre" class="mgo" style="border-color:var(--cyan);background:#0c1d2e;color:var(--cyan)">⏳ Masuk daftar tunggu</button>
-        <div class="note">Nominal diisi: dibeli semua sekarang. Dikosongkan: anggaran 25% ekuitas bersama, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Robot tidak menjual, hanya Anda yang menjual (tanpa stop loss). Beli manual tidak menunggu tren naik.<br><b style="color:var(--cyan)">Daftar tunggu</b>: belum dibeli sekarang. Bot mengecek tiap 5 menit dan membeli otomatis begitu harga turun ke harga tunggu, walau tren koin turun. Berlaku 14 hari, bisa dibatalkan.</div>
+        <div class="note">Nominal diisi: dibeli semua sekarang, kecuali dicentang <b>Beli cicil</b> (nominal dibagi ke S1·S2·S3). Posisi yang sudah dipegang juga bisa dicicil lewat tombol 🪜 Beli cicil. Dikosongkan: anggaran 25% ekuitas bersama, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Robot tidak menjual, hanya Anda yang menjual (tanpa stop loss). Beli manual tidak menunggu tren naik.<br><b style="color:var(--cyan)">Daftar tunggu</b>: belum dibeli sekarang. Bot mengecek tiap 5 menit dan membeli otomatis begitu harga turun ke harga tunggu, walau tren koin turun. Berlaku 14 hari, bisa dibatalkan.</div>
       </div>
       <div class="sh">⏳ Daftar tunggu beli (<span id="hAn">0</span>)</div><div id="hAntre"></div>
       <div class="sh">Pantauan area support</div>
@@ -6947,7 +6989,7 @@ function renderHold(s){
     const bt = p.buys.map((b) => b.tag), st = p.sells.map((x) => x.tag);
     const S = p.plan.S || [], R = p.plan.R || [];
     const ladS = S.map((v, k) => { const tag = 'S' + (k + 1); const b = p.buys.find((x) => x.tag === tag);
-      return '<div class="' + (b ? 'ok' : '') + '" style="--g2:var(--green)"><b>' + tag + ' ' + (b ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (b ? 'beli ' + idr(b.cost) + '<br>' + tglS(b.ts) : (p.plan.sekali ? 'tidak dipakai' : st.length ? 'batal' : 'menunggu ' + Math.round(h.cfg.SPLIT[k] * 100) + '%')) + '</small></div>'; }).join('');
+      return '<div class="' + (b ? 'ok' : '') + '" style="--g2:var(--green)"><b>' + tag + ' ' + (b ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (b ? 'beli ' + idr(b.cost) + '<br>' + tglS(b.ts) : (p.plan.sekali ? 'tidak dipakai' : st.length ? 'batal' : p.plan.porsi && p.plan.porsi[tag] ? 'cicil ' + idr(p.plan.porsi[tag]) : 'menunggu ' + Math.round(h.cfg.SPLIT[k] * 100) + '%')) + '</small></div>'; }).join('');
     const ladR = R.map((v, k) => { const tag = 'R' + (k + 1); const x = p.sells.find((y) => y.tag === tag);
       return '<div class="' + (x ? 'ok' : '') + '" style="--g2:var(--gold)"><b>' + tag + ' ' + (x ? '✓' : '') + '</b>' + wprice(v) + '<br><small>' + (x ? 'jual ' + idr(x.proceeds) + '<br>' + tglS(x.ts) : (p.plan.kabar && p.plan.kabar[tag] ? 'sudah tersentuh' : 'acuan')) + '</small></div>'; }).join('');
     return '<div class="trade live"><div class="t"><b>$' + esc(sym(p.pair)) + ' <span class="lbadge" style="color:var(--cyan);border-color:var(--cyan)">HOLD' + (p.plan.manual ? ' · MANUAL' : '') + '</span></b><span class="' + (g >= 0 ? 'up' : 'down') + '" style="font-weight:800">' + P(g) + '</span></div>' +
@@ -6956,7 +6998,7 @@ function renderHold(s){
       '<span>hasil</span><span class="' + (p.unreal >= 0 ? 'up' : 'down') + '">' + (p.unreal >= 0 ? '+' : '-') + idr(Math.abs(p.unreal)) + ' termasuk yg sudah dijual</span></div>' +
       '<div class="sh" style="margin-top:10px">Tangga beli (support)</div><div class="lad">' + (ladS || '<div>–</div>') + '</div>' +
       '<div class="sh">Acuan jual (resistance) · tidak dijual robot</div><div class="lad">' + (ladR || '<div>–</div>') + '</div>' +
-      '<div class="btns"><button class="hJual" data-id="' + p.id + '" data-koin="' + esc(sym(p.pair)) + '" data-kini="' + p.bid + '" data-hasil="' + p.unreal + '" style="border-color:var(--red);color:#fff">🔴 Jual semua sekarang</button>' + jtTombol('hold_pos', p.id) + '</div>' + jtInfo('hold_pos', p.id) + '</div>';
+      '<div class="btns"><button class="hJual" data-id="' + p.id + '" data-koin="' + esc(sym(p.pair)) + '" data-kini="' + p.bid + '" data-hasil="' + p.unreal + '" style="border-color:var(--red);color:#fff">🔴 Jual semua sekarang</button>' + jtTombol('hold_pos', p.id) + hcTombol(p) + '</div>' + jtInfo('hold_pos', p.id) + '</div>';
   }).join('') : '<div class="empty">Belum ada. HOLD membeli otomatis saat koin tren naik turun ke support S1, atau beli manual di bawah ini.</div>';
   document.querySelectorAll('.hJual').forEach((btn) => btn.onclick = async () => {
     const koin = btn.dataset.koin, hs = +btn.dataset.hasil || 0;
@@ -7497,6 +7539,35 @@ function renderDokter(d){
   $('dkHist').innerHTML = H.length ? H.map((x) => '<div class="pdc" style="--b:' + (x.beres ? 'var(--green)' : 'var(--gold)') + '"><div class="r"><span>' + tglS(x.ts) + '</span><span class="bd">' + (x.beres ? 'BERES' : 'DILAPORKAN') + '</span></div><div class="r"><span style="color:#fff">' + esc(x.masalah) + '</span></div><div class="r"><span>→ ' + esc(x.tindakan) + '</span></div></div>').join('') : '<div class="empty">Belum ada kesalahan yang ditemukan.</div>';
 }
 $('dkGo').onclick = async (ev) => { const b = ev.currentTarget; b.disabled = true; b.textContent = 'Memeriksa…'; try { const j = await post('/api/dokter'); if (j && j.dokter) renderDokter(j.dokter); } catch (e) { alert('Gagal memeriksa: ' + e.message); } b.disabled = false; b.textContent = 'Periksa sekarang'; };
+
+// ===== Beli cicil HOLD kripto =====
+function hcSisa(p){ const S = (p.plan && p.plan.S) || []; return S.map((v, k) => ({ tag: 'S' + (k + 1), v })).filter((x) => x.tag !== 'S1' && !p.buys.some((b) => b.tag === x.tag)); }
+function hcTombol(p){
+  if (p.sells.length || !hcSisa(p).length) return '';
+  const aktif = p.plan.porsi && !p.plan.sekali && hcSisa(p).some((x) => p.plan.porsi[x.tag] > 0);
+  return aktif ? '<button class="hcBtn" data-id="' + p.id + '" data-batal="1" data-koin="' + esc(sym(p.pair)) + '" style="border-color:var(--mute);color:#c5cbe6">✕ Batal cicil</button>'
+    : '<button class="hcBtn" data-id="' + p.id + '" data-koin="' + esc(sym(p.pair)) + '" data-lv="' + esc(hcSisa(p).map((x) => x.tag + ' ' + price(x.v)).join(' · ')) + '" style="border-color:#2fe36b;color:#fff">🪜 Beli cicil ' + hcSisa(p).map((x) => x.tag).join('·') + '</button>';
+}
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest ? ev.target.closest('.hcBtn') : null; if (!btn) return;
+  const koin = btn.dataset.koin, batal = !!btn.dataset.batal;
+  let body;
+  if (batal) { if (!confirm('Batalkan cicilan ' + koin + ' yang belum terbeli?')) return; body = {id: +btn.dataset.id, batal: true}; }
+  else {
+    const nom = prompt('Beli cicil ' + koin + ' (virtual)\\nTangga: ' + btn.dataset.lv + '\\n\\nIsi total nominal cicilan (Rp). Dibagi ke tangga di atas dan dibeli otomatis saat harga turun ke sana. Robot tetap tidak menjual.', '');
+    if (nom == null || !nom.trim()) return; body = {id: +btn.dataset.id, nominal: nom.trim()};
+  }
+  const k = getKey(); if (!k) return;
+  const teks = btn.textContent; btn.disabled = true; btn.textContent = 'Menyimpan…';
+  try {
+    const r = await fetch('/api/hold/cicil?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { try { localStorage.removeItem('ak_key'); } catch(e) {} }
+    if (!r.ok || !j.ok) { alert(j.error || 'gagal'); btn.disabled = false; btn.textContent = teks; return; }
+    alert(j.batal ? 'Cicilan ' + j.pair + ' dibatalkan.' : 'Cicilan ' + j.pair + ' aktif:\\n' + Object.keys(j.porsi).map((t) => t + ' ' + price(j.level[t]) + ' → ' + idr(j.porsi[t])).join('\\n') + '\\nDibeli otomatis saat harga turun ke support itu.');
+    load();
+  } catch (e) { alert('gagal: ' + e.message); btn.disabled = false; btn.textContent = teks; }
+});
 
 function renderSeller(v){
   const on = $('slOn');
@@ -8135,16 +8206,18 @@ $('hbGo').onclick = async (ev) => {
   const k = getKey(); if (!k) return;
   const c = ((S && S.hold && S.hold.view && S.hold.view.cands) || []).find((x) => sym(x.pair).toUpperCase() === koin);
   const awas = c && c.status === 'TREN TURUN' ? '\\n\\nPerhatian: ' + koin + ' sedang TREN TURUN, HOLD otomatis tidak akan membelinya.' : '';
-  if (!confirm('Beli ' + koin + ' untuk HOLD (virtual), ' + (nom ? 'nominal Rp' + nom : 'bertahap otomatis') + '?' + awas)) return;
+  const cicil = $('hbCicil').checked;
+  if (cicil && !nom) { alert('Beli cicil butuh nominal. Isi total nominal yang mau dicicil, mis. 3000000'); return; }
+  if (!confirm('Beli ' + koin + ' untuk HOLD (virtual), ' + (nom ? (cicil ? 'CICIL total Rp' + nom + ' (30% sekarang, 30% di S2, 40% di S3)' : 'nominal Rp' + nom + ' sekaligus') : 'bertahap otomatis') + '?' + awas)) return;
   btn.disabled = true; btn.textContent = 'Membeli…';
   try {
-    const r = await fetch('/api/hold/buy?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({pair: koin, nominal: nom})});
+    const r = await fetch('/api/hold/buy?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({pair: koin, nominal: nom, cicil})});
     const j = await r.json().catch(() => ({}));
     if (r.status === 401) { try { localStorage.removeItem('ak_key'); } catch(e) {} }
     if (!r.ok || !j.ok) alert(j.error || 'gagal membeli');
     else {
-      $('hbPair').value = ''; $('hbNom').value = ''; load();
-      alert(j.pair + ' dibeli @ ' + price(j.harga) + ' sebesar ' + idr(j.nominal) + '.\\nRobot tidak akan menjualnya, hanya Anda.\\nAcuan jual: ' + j.R.map((v) => price(v)).join(' / ') + '.');
+      $('hbPair').value = ''; $('hbNom').value = ''; $('hbCicil').checked = false; load();
+      alert(j.pair + ' dibeli @ ' + price(j.harga) + ' sebesar ' + idr(j.nominal) + '.' + (j.cicil ? '\\nSisa cicilan: ' + Object.keys(j.porsi).map((t) => t + ' ' + price(j.S[+t.slice(1) - 1]) + ' ' + idr(j.porsi[t])).join(', ') + ' (dibeli otomatis saat harga turun ke sana).' : '') + '\\nRobot tidak akan menjualnya, hanya Anda.\\nAcuan jual: ' + j.R.map((v) => price(v)).join(' / ') + '.');
     }
   } catch (e) { alert('Gagal: ' + e.message); }
   finally { btn.disabled = false; btn.textContent = 'Beli untuk HOLD'; }
