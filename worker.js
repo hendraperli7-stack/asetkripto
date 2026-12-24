@@ -5755,7 +5755,7 @@ button{font-family:var(--font)}
         <button id="hbGo" class="mgo">Beli untuk HOLD</button>
         <input id="hbTgt" aria-label="Harga tunggu" inputmode="decimal" placeholder="Harga tunggu Rp (kosong = support S1)">
         <button id="hbAntre" class="mgo" style="border-color:var(--cyan);background:#0c1d2e;color:var(--cyan)">⏳ Masuk daftar tunggu</button>
-        <div class="note">Nominal diisi: dibeli semua sekarang. Dikosongkan: anggaran 25% ekuitas bersama, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Jual otomatis di R1 · R2 · R3, stop loss, atau setelah 21 hari. Beli manual tidak menunggu tren naik.<br><b style="color:var(--cyan)">Daftar tunggu</b>: belum dibeli sekarang. Bot mengecek tiap 5 menit dan membeli otomatis begitu harga turun ke harga tunggu, walau tren koin turun. Berlaku 14 hari, bisa dibatalkan.</div>
+        <div class="note">Nominal diisi: dibeli semua sekarang. Dikosongkan: anggaran 25% ekuitas bersama, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Robot tidak menjual, hanya Anda yang menjual (tanpa stop loss). Beli manual tidak menunggu tren naik.<br><b style="color:var(--cyan)">Daftar tunggu</b>: belum dibeli sekarang. Bot mengecek tiap 5 menit dan membeli otomatis begitu harga turun ke harga tunggu, walau tren koin turun. Berlaku 14 hari, bisa dibatalkan.</div>
       </div>
       <div class="sh">⏳ Daftar tunggu beli (<span id="hAn">0</span>)</div><div id="hAntre"></div>
       <div class="sh">Pantauan area support</div>
