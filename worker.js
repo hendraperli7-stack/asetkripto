@@ -1977,6 +1977,8 @@ async function holdCycle(env, tickers, notify, semua) {
     }
   }
   const still = open.filter((p) => !p.closed);
+  // batas MAX_OPEN hanya untuk koin yang dibeli robot; koin yang dibeli pemilik (manual) tidak dihitung
+  const jatahRobot = () => still.filter((p) => !(p.plan || {}).manual).length;
   const recent = new Set((await db.prepare("SELECT DISTINCT pair FROM hold_pos WHERE closed_at > ?").bind(now - HOLD.COOLDOWN_MS).all()).results.map((r) => r.pair));
   for (const p of open) if (p.closed) recent.add(p.pair);
   const posVal = () => still.reduce((s, p) => s + p.qty * ((harga[p.pair] || {}).bid || 0), 0);
@@ -2010,7 +2012,7 @@ async function holdCycle(env, tickers, notify, semua) {
     if (still.some((p) => p.pair === c.pair)) { c.note = "sudah dipegang"; continue; }
     if (lain.some((p) => p.pair === c.pair)) { c.note = "dipegang robot lain"; continue; }
     if (recent.has(c.pair)) { c.note = "jeda 24 jam setelah keluar"; continue; }
-    if (still.length >= HOLD.MAX_OPEN) { c.note = `maks ${HOLD.MAX_OPEN} koin`; continue; }
+    if (jatahRobot() >= HOLD.MAX_OPEN) { c.note = `maks ${HOLD.MAX_OPEN} koin robot`; continue; }
     { const k7 = konfirmasi7(c.pair); if (!k7.ok) { c.note = k7.note; continue; } }
     const budget = Math.min((cash + posVal() + lainVal) * HOLD.BUDGET_PCT * hatiX(), batasRisikoHold(cash + posVal() + lainVal, c.S, c.sl));
     const size = Math.min(budget * HOLD.SPLIT[0], cash);
@@ -2027,7 +2029,7 @@ async function holdCycle(env, tickers, notify, semua) {
   }
   // prioritas HOLD: selama slot HOLD masih kosong, robot lain wajib menyisakan 15% ekuitas bersama di kas untuk HOLD
   {
-    const cad = running && still.length < HOLD.MAX_OPEN ? Math.round((cash + posVal() + lainVal) * HOLD.CADANGAN) : 0;
+    const cad = running && jatahRobot() < HOLD.MAX_OPEN ? Math.round((cash + posVal() + lainVal) * HOLD.CADANGAN) : 0;
     HOLD_CAD = cad;
     if (String(cad) !== String(cfg.hold_cadangan || "")) stmts.push(cfgStmt(db, "hold_cadangan", String(cad)));
   }
@@ -6902,7 +6904,7 @@ function renderHold(s){
     '<div class="srow"><span><b>$' + esc(sym(p.pair)) + '</b> <span style="color:var(--mute);font-size:10.5px">' + ((p.closed_at - p.opened_at) / 864e5).toFixed(1) + ' hari · beli ' + (JSON.parse(p.buys || '[]').map((b) => b.tag).join('+') || '–') + ' · jual ' + (JSON.parse(p.sells || '[]').map((b) => b.tag).join('+') || '–') + ' · ' + esc(p.exit_reason) + '<br>beli ' + tgl(p.opened_at) + '<br>jual ' + tgl(p.closed_at) + '</span></span><span></span><span></span>' +
     '<span class="' + (p.pnl >= 0 ? 'up' : 'down') + '">' + P(p.pnl_pct) + '</span></div>').join('') : '<div class="empty">Belum ada.</div>';
   $('hTog').textContent = h.running ? '❚❚ jeda HOLD' : '▶ jalankan HOLD';
-  $('hNote').textContent = 'Aturan: koin tren naik (harga & SMA20 di atas SMA50), tidak menunggu BTC · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL tidak dipakai · robot tidak pernah menjual: R1-R3 dan batas rugi hanya dikabarkan lewat Telegram · tanpa batas hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin (kalau sudah penuh, robot berhenti membeli sampai Anda menjual).' + (h.error ? ' Error: ' + h.error : '');
+  $('hNote').textContent = 'Aturan: koin tren naik (harga & SMA20 di atas SMA50), tidak menunggu BTC · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL tidak dipakai · robot tidak pernah menjual: R1-R3 dan batas rugi hanya dikabarkan lewat Telegram · tanpa batas hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin dari robot; koin yang Anda beli sendiri tidak dihitung (kalau jatah robot penuh, robot berhenti membeli sampai Anda menjual koinnya).' + (h.error ? ' Error: ' + h.error : '');
 }
 
 function robotSvg(col, st, pnl, no){
