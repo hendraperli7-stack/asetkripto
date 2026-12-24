@@ -6957,6 +6957,14 @@ $('jtTgt').addEventListener('input', jtHitung);
 // ===== Panel beli di bawah grafik =====
 var BEL = 'kini';
 const belPair = () => GR.pasar === 'KRIPTO' ? GR.kode.toLowerCase() + '_idr' : GR.pasar + ':' + GR.kode;
+// posisi yang sudah Anda pegang di HOLD -> tombol beli menjadi CICIL (tambah beli sekarang)
+function belPos(){
+  if (!GR.kode || !S) return null;
+  const pr = belPair();
+  if (GR.pasar === 'KRIPTO') { const p = ((S.hold && S.hold.open) || []).find((x) => x.pair === pr); return p ? { t: 'hold_pos', p, n: p.buys.filter((b) => /^C\\d+$/.test(b.tag)).length } : null; }
+  const p = ((S.hsaham && S.hsaham.open) || []).find((x) => x.pair === pr && x.plan && x.plan.manual);
+  return p ? { t: 'hsaham_pos', p, n: Math.max(0, p.buys.length - 1) } : null;
+}
 function belAntre(){
   const h = (S && S.hold) || {}, x = GR.kode ? (h.antre || []).filter((p) => p.pair === belPair()) : [];
   $('blAntre').innerHTML = x.map((p) => antreKartu(p, h)).join('');
@@ -6967,16 +6975,31 @@ function belGambar(){
   $('blTgtBox').style.display = tg ? '' : 'none';
   $('blTgt').placeholder = 'Harga tunggu ' + (us ? 'dalam dolar, mis. 338.22' : 'Rp') + (kr ? ' (kosong = support S1)' : '');
   $('blNom').placeholder = 'Nominal Rp' + (kr ? ' (kosong = bertahap otomatis)' : ', mis. 2.000.000');
-  $('blGo').textContent = tg ? '⏳ Pasang harga tunggu ' + GR.kode : '🛒 Beli ' + GR.kode + ' sekarang';
+  const pos = tg ? null : belPos();
+  $('blGo').textContent = tg ? '⏳ Pasang harga tunggu ' + GR.kode : pos ? '➕ Cicil beli ' + GR.kode + ' sekarang' : '🛒 Beli ' + GR.kode + ' sekarang';
+  if (pos) $('blNom').placeholder = 'Jumlah cicilan Rp, mis. 1.000.000';
   const S3 = (GR.sr && GR.sr.S) || [];
   $('blS').innerHTML = S3.map((v, i) => '<button type="button" data-v="' + (us ? v.toFixed(2) : v >= 1000 ? Math.round(v) : String(+v.toPrecision(5)).replace('.', ',')) + '">S' + (i + 1) + ' ' + grRp(v) + '</button>').join('');
   $('blNote').textContent = (tg ? 'Dibeli otomatis saat harga turun ke harga tunggu, berlaku 14 hari. ' + (kr ? 'Dicek tiap 5 menit. ' : 'Dicek bergiliran saat bursa buka, 2 saham tiap 5 menit. ') : '') + (kr ? 'Masuk Sistem HOLD: TIDAK dijual robot dan tanpa stop loss, hanya Anda yang menjual.' : 'Masuk HOLD manual: TIDAK dijual otomatis dan tanpa stop loss, hanya Anda yang menjual.') + ' Uang virtual.';
+  if (pos) { const p = pos.p; $('blNote').innerHTML = '<b style="color:#2fe36b">Sudah dipegang</b> · modal ' + idr(p.cost) + ' · rata-rata ' + (kr ? price(p.avg) : hp(p.avg, GR.pasar)) + (pos.n ? ' · ' + pos.n + '× cicil' : '') + '. Isi jumlah lalu tekan Cicil beli: langsung dibeli sekarang dan ditambahkan ke posisi ini. Tetap TIDAK dijual robot, hanya Anda yang menjual. Uang virtual.'; }
   belAntre();
 }
 async function belKirim(){
   const kr = GR.pasar === 'KRIPTO', tg = BEL === 'tunggu', kode = GR.kode, pasar = GR.pasar, nom = $('blNom').value.trim(), tgt = $('blTgt').value.trim(), b = $('blGo');
   if (!kr && !nom) { alert('Isi nominal Rp yang mau dibeli'); return; }
   if (!kr && tg && !tgt) { alert('Isi harga tunggu dulu, atau ketuk S1 / S2 / S3'); return; }
+  const pos = tg ? null : belPos();
+  if (pos) {
+    if (!nom) { alert('Isi jumlah cicilan Rp, mis. 1000000'); return; }
+    if (!confirm('Cicil beli ' + kode + ' Rp' + nom + ' sekarang (virtual)?\\n\\nModal kini ' + idr(pos.p.cost) + '. Ditambahkan ke posisi yang sudah ada, tetap tidak dijual robot.')) return;
+    b.disabled = true; b.textContent = 'Membeli…';
+    const j = kr ? await antreKirim('/api/hold/tambah', {id: pos.p.id, nominal: nom}) : await antreKirim('/api/hsaham/beli', {kode, pasar, nominal: nom});
+    b.disabled = false; belGambar();
+    if (!j) return;
+    $('blNom').value = ''; await load(); belGambar();
+    alert(kr ? 'Cicilan ke-' + j.ke + ' ' + j.pair + ': ' + idr(j.nominal) + ' @ ' + price(j.harga) + '.\\nModal kini ' + idr(j.modal) + ' · rata-rata ' + price(j.avg) + '.' : j.kode + ' ditambah ' + (j.pasar === 'ID' ? (j.qty / 100) + ' lot' : j.qty + ' lembar') + ' = ' + idr(j.nominal) + '.' + (j.bursa_buka ? '' : '\\nBursa tutup: harga penutupan terakhir.'));
+    return;
+  }
   const uang = nom ? 'Rp' + nom : 'bertahap otomatis';
   if (!confirm(tg ? 'Pasang harga tunggu ' + kode + ' (virtual)?\\n\\nDibeli saat harga ≤ ' + (tgt ? (pasar === 'US' ? '$' : 'Rp') + tgt : 'support S1') + '\\nNominal: ' + uang : 'Beli ' + kode + ' sekarang (virtual)?\\n\\nNominal: ' + uang + (kr ? '' : '\\nTidak dijual otomatis, hanya Anda yang menjual.'))) return;
   b.disabled = true; b.textContent = 'Memproses…';
