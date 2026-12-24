@@ -322,6 +322,8 @@ async function ensureSchema(db) {
     db.prepare(PAUS_TABLE)
   ]);
   try { await db.prepare("ALTER TABLE macd_pos ADD COLUMN last REAL").run(); } catch (e) {}
+  // tahan = 1: ditahan pemilik, robot tidak boleh menjual
+  for (const t of ["saham_pos", "macd_pos"]) try { await db.prepare("ALTER TABLE " + t + " ADD COLUMN tahan INTEGER").run(); } catch (e) {}
   try { await db.prepare("ALTER TABLE signals ADD COLUMN src TEXT").run(); } catch (e) {}
   try { await db.prepare("DELETE FROM snapshots").run(); } catch (e) {}
   try { await db.prepare("ALTER TABLE signals ADD COLUMN score INTEGER").run(); } catch (e) {}
@@ -3345,6 +3347,8 @@ async function sahamCycle(env, o) {
     const key = p.pair, pasar = p.pasar, px = buka[pasar] ? hargaSegar(key) : null;
     const lastPx = (cache[key] && cache[key].px) || p.last || p.entry;
     if (!px) { if (lastPx !== p.last) stmts.push(db.prepare("UPDATE saham_pos SET last = ? WHERE id = ?").bind(lastPx, p.id)); sisa.push({ ...p, last: lastPx }); continue; }
+    // DITAHAN pemilik: robot hanya memperbarui harga, tidak pernah menjual
+    if (p.tahan) { stmts.push(db.prepare("UPDATE saham_pos SET last = ?, peak = ? WHERE id = ?").bind(px, Math.max(p.peak || 0, px), p.id)); sisa.push({ ...p, last: px }); continue; }
     const g = px / p.entry - 1, peak = Math.max(p.peak || 0, px);
     let why = null;
     if (px >= p.tp) why = "target tercapai " + pct(g);
@@ -3759,6 +3763,24 @@ async function hsahamJualManual(env, b, o = {}) {
   ]);
   return { ok: true, kode, harga: px, asli, qty: q, hasil, semua, pnl, pnl_pct: semua ? pnl / p.cost : null, bursa_buka: buka };
 }
+// Tombol TAHAN: posisi saham milik robot dikunci (robot tidak menjual) atau dilepas lagi ke robot
+async function sahamTahan(env, b) {
+  const db = env.DB, t = String(b.tabel || ""), id = +b.id || 0, on = b.on ? 1 : 0, now = Date.now();
+  if (!["saham_pos", "macd_pos", "hsaham_pos"].includes(t)) return { ok: false, error: "robot tidak dikenal" };
+  await ensureSchema(db);
+  const p = await db.prepare("SELECT * FROM " + t + " WHERE id = ? AND status = 'OPEN'").bind(id).first();
+  if (!p || !/^(US|ID):/.test(p.pair)) return { ok: false, error: "posisi tidak ditemukan atau sudah dijual" };
+  let u;
+  if (t === "hsaham_pos") {
+    const plan = holdJ(p.plan, {}) || {};
+    if (plan.manual && !plan.tahan) return { ok: false, error: "posisi ini Anda beli sendiri, robot memang tidak menjualnya" };
+    if (on) { plan.manual = true; plan.tahan = 1; } else { delete plan.manual; delete plan.tahan; }
+    u = await db.prepare("UPDATE hsaham_pos SET plan = ? WHERE id = ? AND status = 'OPEN'").bind(JSON.stringify(plan), id).run();
+  } else u = await db.prepare("UPDATE " + t + " SET tahan = ? WHERE id = ? AND status = 'OPEN'").bind(on, id).run();
+  if (!u.meta || !u.meta.changes) return { ok: false, error: "posisi baru saja dijual, muat ulang" };
+  await db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'YOU', ?, ?, ?)").bind(now, on ? "TAHAN" : "LEPAS", p.pair, on ? "posisi ditahan: robot tidak menjual, stop loss tidak aktif, hanya Anda yang menjual" : "tahan dilepas: robot kembali mengelola posisi (target, stop loss, batas waktu)").run();
+  return { ok: true, kode: p.pair.split(":")[1], on: !!on };
+}
 async function hsahamState(db, cfg) {
   await db.prepare(HSAHAM_TABLE).run();
   const [o, c, st] = await db.batch([
@@ -3834,6 +3856,7 @@ async function macdCycle(env, o) {
       const px = sBuka[p.tf] ? sHarga(p.pair) : null, y = sCache[p.pair];
       const lastPx = (y && y.px) || p.last || p.entry;
       if (!px) { if (lastPx !== p.last) stmts.push(db.prepare("UPDATE macd_pos SET last = ? WHERE id = ?").bind(lastPx, p.id)); sisa.push({ ...p, last: lastPx }); continue; }
+      if (p.tahan) { stmts.push(db.prepare("UPDATE macd_pos SET last = ?, peak = ? WHERE id = ?").bind(px, Math.max(p.peak || 0, px), p.id)); sisa.push({ ...p, last: px }); continue; }
       const g = px / p.entry - 1, peak = Math.max(p.peak || 0, px);
       let why = null;
       if (px <= p.sl) why = p.sl > p.entry ? "SL impas terkunci " + pct(g) : "stop loss " + pct(g);
@@ -5043,6 +5066,22 @@ async function daftarPasar(env, jenis, now) {
   const kode = [...peta.keys()].slice(0, 180), h = await sahamBanyak(kode, "");
   return [...e.filter(([, x]) => x).map(([k, x]) => baris(k, etf.get(k), x)), ...kode.filter((k) => h[k]).map((k) => baris(k, peta.get(k), { ...h[k], n: vol[k] }))].sort((a, b) => (b.n || 0) - (a.n || 0));
 }
+// Saran BELI / JUAL / TAHAN untuk saham Indonesia di luar 20 saham pantauan robot (yang 20 sudah ada di saham_view).
+// Rumusnya sama (sahamPerintah). Dibagi per 20 saham supaya tidak melewati batas permintaan keluar Worker.
+var SINYAL_PER = 20;
+async function sinyalID(b, now) {
+  const kode = [...pasarPeta(PASAR_ID).keys()].filter((k) => !SAHAM.ID.includes(k)), jml = Math.ceil(kode.length / SINYAL_PER);
+  if (!(Number.isInteger(b) && b >= 0 && b < jml)) return null;
+  const isi = kode.slice(b * SINYAL_PER, (b + 1) * SINYAL_PER), buka = sahamBuka("ID", now), d = {};
+  await Promise.all(isi.map(async (k) => {
+    try {
+      const x = await sahamCandles(k, "ID", now, buka);
+      const pr = x && sahamPerintah({ px: x.px, a: mtfAnalisa(x.c, x.live, x.px), b: bbAnalisa(x.c, x.live, x.px) });
+      if (pr) d[k] = pr;
+    } catch (e) {}
+  }));
+  return { ok: true, ts: now, b, jml, buka, lengkap: Object.keys(d).length >= isi.length * 0.6, d };
+}
 var worker_default = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -5072,6 +5111,16 @@ var worker_default = {
       return new Response(DASHBOARD_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     if (url.pathname === "/api/transaksi") return json(await semuaTransaksiSelesai(env));
+    if (url.pathname === "/api/sinyal") {
+      const b = Number(url.searchParams.get("b") || 0), kunci = new Request(url.origin + "/api/sinyal?b=" + b), cache = caches.default;
+      const lama = await cache.match(kunci).catch(() => null);
+      if (lama) return lama;
+      const x = await sinyalID(b, Date.now());
+      if (!x) return json({ ok: false, error: "bagian tidak dikenal" }, 400);
+      const res = new Response(JSON.stringify(x), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=" + (!x.lengkap ? 120 : x.buka ? 1800 : 3600) } });
+      if (ctx && ctx.waitUntil) ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
+      return res;
+    }
     if (url.pathname === "/api/daftar") { // daftar pasar, disimpan bersama supaya banyak ketukan tidak menambah permintaan ke bursa
       const jenis = url.searchParams.get("jenis");
       if (!["ID", "US", "KRIPTO", "LARIS_ID"].includes(jenis)) return json({ ok: false, error: "jenis tidak dikenal" }, 400);
@@ -5189,6 +5238,7 @@ var worker_default = {
         await env.DB.batch([cfgStmt(env.DB, "saham_run", next), env.DB.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'SAHAM', ?, '-', ?)").bind(Date.now(), next === "1" ? "RESUME" : "PAUSE", next === "1" ? "robot saham dijalankan" : "robot saham dijeda (tidak beli baru, posisi tetap dijaga)")]);
         return json({ running: next === "1" });
       }
+      if (url.pathname === "/api/saham/tahan") return json(await sahamTahan(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hsaham/beli") return json(await hsahamBeliManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hsaham/jual") return json(await hsahamJualManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hsaham/toggle") {
@@ -5359,6 +5409,7 @@ button{font-family:var(--font)}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
 .grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
 .grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
+.dpo{padding:0 2px 11px;border-bottom:1px solid #1d2856}.dpo:last-child{border:none}.dpr.id{border:none;padding-bottom:5px}.dpo small{display:block;font-size:11.5px;line-height:1.4;color:#a9b2d8;margin-bottom:6px}.dpo div{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}.dpa{min-height:40px;border-radius:10px;border:1.5px solid #2c3d85;background:#0a1026;color:#c5cbe6;font:800 13px var(--font);touch-action:manipulation}.dpa.BELI.on{background:#2fe36b;border-color:#2fe36b;color:#04150a}.dpa.JUAL.on{background:#ff4d5e;border-color:#ff4d5e;color:#1a0205}.dpa.TAHAN.on{background:#ffd23f;border-color:#ffd23f;color:#1a1400}.dpa:disabled{opacity:.5}
 .gklik:active{background:#16204a}.wl .wrow.klik{cursor:pointer}.wl .wrow.klik:active{background:#16204a}
 .jtov{position:fixed;inset:0;z-index:95;background:#050816c9;display:none;align-items:flex-end;justify-content:center}.jtov.on{display:flex}
 .jtbox{width:100%;max-width:560px;background:#0b1129;border:1.5px solid var(--gold);border-bottom:0;border-radius:20px 20px 0 0;padding:16px 16px 26px;font-size:14px;line-height:1.45}.jtbox .hd{display:flex;justify-content:space-between;align-items:center;font-size:18px;font-weight:800;margin-bottom:6px}.jtbox .hd button{background:none;border:1.5px solid #3b4a8a;color:#fff;border-radius:10px;padding:6px 12px;font-size:15px}
@@ -6995,9 +7046,61 @@ function dpGaris(t){
 function dpBaris(t, p){
   const uang = (x) => p === 'US' ? usd2(x) : p === 'ID' ? 'Rp' + Math.round(x).toLocaleString('id-ID') : price(x), beda = t.prev > 0 ? t.px - t.prev : null;
   const ket = p === 'KRIPTO' ? 'Vol ' + dpNilai(p, t.n || 0) + (t.nama ? ' · ' + esc(t.nama) : '') : (DP === 'LARIS' && t.n ? dpNilai(p, t.n) + ' · ' : '') + esc(t.nama);
-  return '<div class="dpr gklik" data-gk="' + esc(t.k) + '" data-gp="' + p + '"><span class="ci" style="--c:' + (p === 'US' ? '#d9651a' : p === 'ID' ? '#d63a6c' : COIN[t.k] || '#3b4a8a') + '">' + esc(t.k.slice(0, 4)) + '</span><span><b>' + esc(t.k) + (p === 'KRIPTO' ? '/IDR' : '') + '</b><small>' + ket + '</small></span>' + dpGaris(t) +
-    '<span class="r"><b>' + uang(t.px) + '</b><small class="' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : (t.chg > 0 ? '▲ ' : t.chg < 0 ? '▼ ' : '') + pct(t.chg)) + '</small></span></div>';
+  return '<div class="dpr gklik' + (p === 'ID' ? ' id' : '') + '" data-gk="' + esc(t.k) + '" data-gp="' + p + '"><span class="ci" style="--c:' + (p === 'US' ? '#d9651a' : p === 'ID' ? '#d63a6c' : COIN[t.k] || '#3b4a8a') + '">' + esc(t.k.slice(0, 4)) + '</span><span><b>' + esc(t.k) + (p === 'KRIPTO' ? '/IDR' : '') + '</b><small>' + ket + '</small></span>' + dpGaris(t) +
+    '<span class="r"><b>' + uang(t.px) + '</b><small class="' + ((t.chg || 0) >= 0 ? 'up' : 'down') + '">' + (t.chg == null ? '–' : (t.chg > 0 ? '▲ ' : t.chg < 0 ? '▼ ' : '') + pct(t.chg)) + '</small></span></div>' + (p === 'ID' ? dpPilihan(t.k) : '');
 }
+// ===== Pilihan BELI / JUAL / TAHAN di setiap saham Indonesia. Tombol berwarna = saran robot =====
+var SN = {}, SN_T = {}, SN_JML = 1, SN_AKTIF = false;
+const snAmbil = (k) => { const w = (((((S && S.saham) || {}).view || {}).watch || {}).ID || []).find((t) => t.kode === k); return w && w.cmd ? { k: w.cmd, r: w.why } : SN[k]; };
+function idPos(k){
+  const out = [], s = S || {}, kunci = 'ID:' + k;
+  for (const [t, m, nama] of [['saham_pos', s.saham, 'Robot Saham'], ['macd_pos', s.macd, 'Robot MACD'], ['hsaham_pos', s.hsaham, 'HOLD']])
+    for (const p of (m && m.open) || []) if (p.pair === kunci) { const pl = p.plan || {}; out.push({ t, id: p.id, nama: t === 'hsaham_pos' && pl.manual && !pl.tahan ? 'HOLD manual' : nama, qty: p.qty, bid: p.bid, cost: p.cost, hasil: p.qty * (p.bid || 0) * 0.9975 + (p.proceeds || 0) - p.cost, tahan: !!(p.tahan || pl.tahan), manual: t === 'hsaham_pos' && !!pl.manual && !pl.tahan }); }
+  return out;
+}
+function dpPilihan(k){
+  const x = snAmbil(k), P = idPos(k), saran = x ? 'Saran robot <b style="display:inline;font-size:11.5px">' + x.k + '</b>: ' + esc(P.length ? String(x.r).replace('hindari', 'pertimbangkan jual') : x.r) : SN_AKTIF ? 'Menghitung saran robot…' : 'Saran robot belum tersedia';
+  const pg = P.map((p) => '<br><span class="' + (p.hasil >= 0 ? 'up' : 'down') + '">● Dipegang ' + p.nama + ' ' + Math.round(p.qty / 100) + ' lot · ' + pct(p.hasil / p.cost) + '</span>' + (p.tahan ? ' · 🔒 ditahan' : '')).join('');
+  const b = (a, teks) => '<button type="button" class="dpa ' + a + (x && x.k === a ? ' on' : '') + '" data-a="' + a + '" data-k="' + esc(k) + '">' + teks + '</button>';
+  return '<div class="dpo"><small>' + saran + pg + '</small><div>' + b('BELI', 'Beli') + b('JUAL', 'Jual') + b('TAHAN', P.some((p) => p.tahan) ? '🔒 Ditahan' : 'Tahan') + '</div></div>';
+}
+async function snMuat(){
+  if (SN_AKTIF || (DP !== 'ID' && DP !== 'LARIS')) return;
+  SN_AKTIF = true;
+  try {
+    for (let b = 0; b < SN_JML; b++) {
+      if (SN_T[b] > Date.now()) continue;
+      try {
+        const x = await (await fetch('/api/sinyal?b=' + b)).json();
+        if (x.ok) { Object.assign(SN, x.d); SN_JML = x.jml; SN_T[b] = Date.now() + (x.lengkap ? 15 : 3) * 6e4; } else SN_T[b] = Date.now() + 3 * 6e4;
+      } catch (e) { SN_T[b] = Date.now() + 6e4; }
+      dpRender();
+    }
+  } finally { SN_AKTIF = false; dpRender(); }
+}
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest ? ev.target.closest('.dpa') : null; if (!btn) return;
+  const a = btn.dataset.a, k = btn.dataset.k, P = idPos(k);
+  if (a === 'BELI') { grBuka(k, 'ID'); setTimeout(() => $('grBeli').scrollIntoView({behavior: 'smooth', block: 'center'}), 350); return; }
+  if (!P.length) { alert('Anda belum memegang ' + k + '.\\n' + (a === 'JUAL' ? 'Tombol Jual dipakai setelah sahamnya dibeli.' : 'Tombol Tahan mengunci saham yang sudah dibeli supaya robot tidak menjualnya.')); return; }
+  btn.disabled = true;
+  try {
+    for (const p of P) {
+      const nama = k + ' (' + p.nama + ', ' + Math.round(p.qty / 100) + ' lot)';
+      if (a === 'JUAL') {
+        if (!confirm('Jual SEMUA ' + nama + ' sekarang (virtual) di sekitar ' + price(p.bid) + '?\\nPerkiraan hasil: ' + sidr(p.hasil) + ' setelah fee.')) continue;
+        const j = p.t === 'hsaham_pos' ? await antreKirim('/api/hsaham/jual', {id: p.id, persen: 100}) : await antreKirim('/api/jual', {tabel: p.t, id: p.id});
+        if (j) alert(k + ' terjual @ ' + price(j.harga) + '.\\nHasil: ' + sidr(j.pnl) + ' (' + pct(j.pnl_pct) + ') setelah fee.' + (j.bursa_buka === false ? '\\nBursa tutup: harga penutupan terakhir.' : ''));
+      } else if (p.manual) alert(nama + ' sudah aman: posisi ini Anda beli sendiri, robot tidak menjualnya.');
+      else {
+        if (!confirm(p.tahan ? 'Lepas tahan ' + nama + '?\\nRobot kembali boleh menjual sesuai target, stop loss, dan batas waktu.' : 'Tahan ' + nama + '?\\nRobot TIDAK akan menjual dan stop loss tidak aktif. Hanya Anda yang menjual.')) continue;
+        const j = await antreKirim('/api/saham/tahan', {tabel: p.t, id: p.id, on: !p.tahan});
+        if (j) alert(j.on ? k + ' ditahan. Hanya Anda yang bisa menjualnya.' : k + ' dilepas. Robot kembali mengelolanya.');
+      }
+    }
+    await load();
+  } finally { btn.disabled = false; }
+});
 function dpRender(){
   document.querySelectorAll('#dpSeg button').forEach((b) => b.classList.toggle('on', b.dataset.d === DP));
   const laris = DP === 'LARIS'; $('dpAlat').style.display = laris ? 'none' : '';
@@ -7016,10 +7119,11 @@ function dpRender(){
   const kode = c.replace(/[^A-Z0-9-]/g, ''), lain = kode && !L.some((t) => t.k === kode) ? '<div class="dpr gklik" data-gk="' + esc(kode) + '" data-gp="' + DP + '" style="grid-template-columns:1fr auto"><span><b>Buka ' + esc(kode) + '</b><small>tidak ada di daftar, coba buka grafiknya langsung</small></span><b>›</b></div>' : '';
   $('dpList').innerHTML = J ? L.slice(0, DP_N).map((t) => dpBaris(t, DP)).join('') + lain : tunggu(DP);
   $('dpLagi').style.display = L.length > DP_N ? '' : 'none'; $('dpLagi').textContent = 'Tampilkan lebih banyak (' + (L.length - DP_N) + ' lagi)';
-  $('dpInfo').textContent = J ? J.d.length + (DP === 'KRIPTO' ? ' koin teramai · volume & perubahan 24 jam · garis 6 jam terakhir, hanya koin yang dipantau bot' : (DP === 'US' ? ' saham & ETF' : ' saham') + ' · bursa ' + (J.buka ? 'BUKA' : 'tutup, harga penutupan') + ' · perubahan dari penutupan sebelumnya') + '. Kode lain bisa dicari di atas.' : '';
+  $('dpInfo').textContent = J ? J.d.length + (DP === 'KRIPTO' ? ' koin teramai · volume & perubahan 24 jam · garis 6 jam terakhir, hanya koin yang dipantau bot' : (DP === 'US' ? ' saham & ETF' : ' saham') + ' · bursa ' + (J.buka ? 'BUKA' : 'tutup, harga penutupan') + ' · perubahan dari penutupan sebelumnya') + (DP === 'ID' ? '. Tombol berwarna = saran robot dari candle harian, diperbarui sekitar tiap 30 menit saat bursa buka. Bukan saran investasi. Beli/jual memakai uang virtual' : '') + '. Kode lain bisa dicari di atas.' : '';
 }
 async function dpMuat(){
   if (document.hidden || !$('dpCard').offsetParent) return;
+  snMuat();
   await Promise.all((DP === 'LARIS' ? ['LARIS_ID', 'KRIPTO', 'US'] : [DP]).map(async (j) => {
     if (DP_D[j] && Date.now() - DP_D[j].ts < 55000) return;
     try { const x = await (await fetch('/api/daftar?jenis=' + j)).json(); if (x.ok) { DP_D[j] = x; delete DP_ERR[j]; } else DP_ERR[j] = x.error || 'gagal'; } catch (e) { DP_ERR[j] = 'periksa koneksi internet'; }
@@ -7744,6 +7848,7 @@ function render(s){
   renderGuards(s);
   renderHold(s);
   try { renderHSaham(s.hsaham); } catch (e) {}
+  try { if (DP === 'ID' || DP === 'LARIS') dpRender(); } catch (e) {}
   try { renderAntre(s); } catch (e) { console.error(e); }
   const pd = pnlToday(s);
   $('kDay').textContent = pct(pd); $('kDay').className = pd >= 0 ? 'up' : 'down';
