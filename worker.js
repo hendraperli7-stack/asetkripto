@@ -7430,7 +7430,8 @@ function txDipegang(s){
   for (const p of (s.ais && s.ais.open) || []) add('AI SCORE', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0), 'ais_pos');
   for (const p of (s.paus && s.paus.open) || []) add('ROBOT PAUS', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE), 'paus_pos');
   for (const p of (s.macd && s.macd.open) || []) add('MACD ' + NM[p.tf], p, p.entry, p.qty * p.bid * (1 - (p.tf === 'ID' ? 0.0025 : p.tf === 'US' ? 0.001 : s.cfg.FEE)), 'macd_pos');
-  return out.sort((a, b) => (b.opened_at || 0) - (a.opened_at || 0));
+  // urut dari modal pembelian terbesar (sama besar: yang terbaru dulu)
+  return out.sort((a, b) => (b.cost || 0) - (a.cost || 0) || (b.opened_at || 0) - (a.opened_at || 0));
 }
 function txRender(){
   if (!S) return;
