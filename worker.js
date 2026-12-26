@@ -4504,6 +4504,15 @@ async function evaluatorRun(env, db, now, cfg, force = false) {
         const baris = (k, nm) => { const x = sh.find((y) => y.pasar === k) || { n: 0, w: 0, pnl: 0 }, o = op.find((y) => y.pasar === k); return nm + ": " + x.n + " ditutup \xB7 " + x.w + " untung \xB7 PnL " + (x.pnl >= 0 ? "+" : "") + idr(x.pnl) + " \xB7 dipegang " + (o ? o.n : 0); };
         return ["", "<b>Saham (24 jam):</b>", baris("US", "🇺🇸 Amerika"), baris("ID", "🇮🇩 Indonesia")];
       } catch (e) { return []; }
+    })()),
+    ...(await (async () => {
+      try {
+        const jml = (b) => Object.values(b.total).reduce((a, x) => ({ n: a.n + x.n, w: a.w + x.w, u: a.u + x.u, r: a.r + x.r }), { n: 0, w: 0, u: 0, r: 0 });
+        const h = jml(await bukuManual(db, since)), t = jml(await bukuManual(db));
+        const rp = (x) => (x >= 0 ? "+" : "-") + idr(Math.abs(x));
+        const teks = (x) => x.n + " dijual \xB7 " + x.w + " untung \xB7 " + (x.n - x.w) + " rugi \xB7 bersih " + rp(x.u + x.r);
+        return ["", "<b>\u{1F4D2} Pencatat Manual (pembelian Anda):</b>", "24 jam: " + teks(h), "Total: " + teks(t)];
+      } catch (e) { return []; }
     })())
   ].filter((x) => x != null);
   const txt = lines.join("\n") + (env.PUBLIC_URL ? "\n\n" + env.PUBLIC_URL : "");
@@ -4715,6 +4724,29 @@ async function signalStats(db) {
   return { all, rug: rug.results, grp: grp.results, pending: pend.results, recent: recent.results, lbl: lbl.results, fak };
 }
 __name(signalStats, "signalStats");
+// ===================== AGEN PENCATAT MANUAL: buku untung/rugi semua pembelian manual Anda =====================
+// Dibaca langsung dari tabel posisi, jadi riwayat lama ikut tercatat dan angkanya selalu sama dengan "Semua Transaksi".
+// Posisi robot yang cuma Anda "tahan" (plan.tahan) bukan pembelian manual, jadi tidak ikut.
+const BUKU_BARIS = 300;
+const SQL_BUKU = [
+  ["KRIPTO", "HOLD", "hold_pos", "json_extract(plan, '$.manual') = 1 AND json_extract(plan, '$.tahan') IS NULL"],
+  [null, "HOLD SAHAM", "hsaham_pos", "json_extract(plan, '$.manual') = 1 AND json_extract(plan, '$.tahan') IS NULL"],
+  ["KRIPTO", "BOT UTAMA", "trades", "entry_reason LIKE 'manual oleh Anda%'"],
+  [null, "ROBOT SAHAM", "saham_pos", "alasan LIKE 'manual oleh Anda%'"]
+];
+async function bukuManual(db, sejak = 0) {
+  const r = await db.batch(SQL_BUKU.flatMap(([, , t, w]) => [
+    db.prepare("SELECT pair, cost, pnl, opened_at, closed_at, exit_reason FROM " + t + " WHERE status = 'CLOSED' AND closed_at > ? AND " + w + " ORDER BY closed_at DESC LIMIT " + BUKU_BARIS).bind(sejak),
+    db.prepare("SELECT substr(pair, 1, 3) AS p, COUNT(*) AS n, COALESCE(SUM(pnl > 0), 0) AS w, COALESCE(SUM(CASE WHEN pnl > 0 THEN pnl END), 0) AS u, COALESCE(SUM(CASE WHEN pnl <= 0 THEN pnl END), 0) AS r, COALESCE(SUM(cost), 0) AS m FROM " + t + " WHERE status = 'CLOSED' AND closed_at > ? AND " + w + " GROUP BY 1").bind(sejak)
+  ]));
+  const kosong = () => ({ n: 0, w: 0, u: 0, r: 0, m: 0 }), total = { KRIPTO: kosong(), US: kosong(), ID: kosong() }, baris = [];
+  SQL_BUKU.forEach(([pasar, sumber], i) => {
+    for (const p of r[i * 2].results || []) baris.push({ pair: p.pair, ps: pasar || String(p.pair).slice(0, 2), sumber, cost: p.cost || 0, pnl: p.pnl || 0, buka: p.opened_at, tutup: p.closed_at, why: p.exit_reason || "" });
+    for (const g of r[i * 2 + 1].results || []) { const t = total[pasar || String(g.p).slice(0, 2)]; if (t) for (const k of ["n", "w", "u", "r", "m"]) t[k] += +g[k] || 0; }
+  });
+  baris.sort((a, b) => (b.tutup || 0) - (a.tutup || 0));
+  return { total, baris: baris.slice(0, BUKU_BARIS) };
+}
 // ===== Semua transaksi selesai dari semua robot satu modal (untuk daftar "Semua Transaksi") =====
 async function semuaTransaksiSelesai(env) {
   const db = env.DB;
@@ -4794,6 +4826,8 @@ async function getState(env) {
   try { ais = await aisState(db, cfg); } catch (e) { ais = { error: e.message }; }
   let paus = null;
   try { paus = await pausState(db, cfg); } catch (e) { paus = { error: e.message }; }
+  let buku = null;
+  try { buku = await bukuManual(db); } catch (e) { buku = { error: e.message }; }
   let hold = null;
   try { hold = await holdState(env); hold.error = cfg.hold_error || ""; } catch (e) { hold = { error: e.message }; }
   const [stats, open, closed, logs, eq, logCount] = await Promise.all([
@@ -4839,6 +4873,7 @@ async function getState(env) {
     macd,
     ais,
     paus,
+    buku,
     seller: holdJ(cfg.seller_view || "null", null),
     btc_hati: holdJ(cfg.btc_hati || "null", null),
     brief: holdJ(cfg.brief || "null", null),
@@ -6055,7 +6090,18 @@ button{font-family:var(--font)}
       <div class="sbig" style="margin-top:12px"><div><b id="trEq" style="font-size:20px;line-height:31px">–</b><small>ekuitas bersama · <span id="trPnl"></span></small></div><div><b id="trPos">–</b><small id="trPosN">posisi dipegang semua robot</small></div></div>
       <div class="sh">🤖 Tim robot trader (ketuk robot untuk lihat kerjanya)</div>
       <div id="trBots"></div>
-      <div class="trseg" id="trSeg"><button data-s="all">Semua</button><button data-s="main">Bot Utama</button><button data-s="mtf">1H·2H·3H·1M</button><button data-s="bb">Bollinger</button><button data-s="saham">Saham</button><button data-s="macd">MACD</button><button data-s="ais">AI Score</button><button data-s="paus">Paus</button><button data-s="seller">Seller 🛡️</button></div>
+      <div class="trseg" id="trSeg"><button data-s="all">Semua</button><button data-s="main">Bot Utama</button><button data-s="mtf">1H·2H·3H·1M</button><button data-s="bb">Bollinger</button><button data-s="saham">Saham</button><button data-s="macd">MACD</button><button data-s="ais">AI Score</button><button data-s="paus">Paus</button><button data-s="seller">Seller 🛡️</button><button data-s="buku">Manual 📒</button></div>
+    </div>
+
+    <div class="card" data-tab="trade" data-sub="buku" style="border-color:#ffb300">
+      <div class="phead"><div><b>📒 PENCATAT MANUAL</b><small>BUKU UNTUNG RUGI PEMBELIAN ANDA SENDIRI</small></div><span class="pdon">MENCATAT</span></div>
+      <div class="trseg" id="bkWaktu"><button data-w="hari">Hari ini</button><button data-w="7">7 hari</button><button data-w="30">30 hari</button><button data-w="all">Semua</button></div>
+      <div class="sbig" style="margin-top:12px"><div><b id="bkBersih" style="font-size:20px;line-height:31px">–</b><small>bersih, sudah dijual</small></div><div><b id="bkWin">–</b><small id="bkWinN"></small></div></div>
+      <div id="bkIsi"></div>
+      <details class="kdaftar" style="margin-top:12px"><summary>📅 Rekap per hari</summary><div id="bkHari"></div></details>
+      <details class="kdaftar"><summary>📜 Catatan penjualan (<span id="bkN">0</span>)</summary><div id="bkList"></div></details>
+      <details class="kdaftar"><summary>🟢 Belum dijual (<span id="bkON">0</span>)</summary><div id="bkOpen"></div></details>
+      <div class="note">Mencatat semua yang Anda beli sendiri: HOLD kripto, HOLD saham, dan form Beli manual, termasuk yang dibeli dari daftar tunggu. Pembelian robot tidak ikut. Untung/rugi sudah dipotong fee.</div>
     </div>
 
     <div class="card" data-tab="trade" data-sub="mtf" style="border-color:var(--cyan)">
@@ -7152,18 +7198,67 @@ function renderTrans(s){
     ['paus', 'ROBOT PAUS', '#3d9bff', 'WHALE DETECTOR', '~100% beli agresif + paus beli · TP 3% · SL 1,5%', pao.length + ' posisi · ' + paLolos + ' koin ≥95% beli · ' + (paSt.n || 0) + ' selesai', +paSt.pnl || 0, pa.running === false ? 'DIJEDA' : pao.length ? 'PEGANG' : 'PANTAU'],
     ['ais', 'ROBOT AI SCORE', '#9dff3d', 'AI PREDICTION', '1H deteksi · 4H konfirmasi · 1D tren · beli skor ≥70', aio.length + ' posisi · ' + ((aiH.kuat || 0) + (aiH.siap || 0)) + ' koin skor ≥70 · ' + (aiSt.n || 0) + ' selesai', +aiSt.pnl || 0, ai.running === false ? 'DIJEDA' : aio.length ? 'PEGANG' : 'PANTAU'],
     ['macd', 'ROBOT MACD', '#19d3c5', 'AI PREDICTION', 'MACD 12/26/9 · kripto + saham · cross naik/turun', mco.length + ' posisi · ' + mcNaik + ' koin MACD positif · ' + mcN + ' selesai', mcSum, mc.running === false ? 'DIJEDA' : mco.length ? 'PEGANG' : 'PANTAU'],
-    ['bb', 'BOLLINGER', '#b07aff', 'VOLUME EXPLOSION', 'Squeeze · Accum · Reversal · Breakout', bo.length + ' posisi · ' + bbHit + ' detektor menyala · ' + cnt(b.stats) + ' selesai', sum(b.stats), b.running === false ? 'DIJEDA' : bo.length ? 'PEGANG' : 'PANTAU']
+    ['bb', 'BOLLINGER', '#b07aff', 'VOLUME EXPLOSION', 'Squeeze · Accum · Reversal · Breakout', bo.length + ' posisi · ' + bbHit + ' detektor menyala · ' + cnt(b.stats) + ' selesai', sum(b.stats), b.running === false ? 'DIJEDA' : bo.length ? 'PEGANG' : 'PANTAU'],
+    ['buku', 'PENCATAT MANUAL', '#ffb300', 'LOGGER', 'Untung & rugi pembelian Anda', bkRingkas(s), bkJumlah(s).bersih, 'MENCATAT']
   ];
-  const ucap = (st, pnl) => st === 'DIJEDA' ? 'Saya sedang dijeda.' : st === 'TUTUP' ? 'Bursa tutup, saya istirahat dulu.' : st === 'TAHAN' ? 'Pasar belum aman, saya menunggu.' : st === 'PEGANG' ? (pnl >= 0 ? 'Posisi saya jaga, target menunggu!' : 'Posisi saya jaga ketat.') : 'Saya terus memantau peluang.';
+  const ucap = (st, pnl) => st === 'MENCATAT' ? (pnl >= 0 ? 'Semua pembelian manual Anda saya catat.' : 'Saya catat, pembelian manual masih rugi.') : st === 'DIJEDA' ? 'Saya sedang dijeda.' : st === 'TUTUP' ? 'Bursa tutup, saya istirahat dulu.' : st === 'TAHAN' ? 'Pasar belum aman, saya menunggu.' : st === 'PEGANG' ? (pnl >= 0 ? 'Posisi saya jaga, target menunggu!' : 'Posisi saya jaga ketat.') : 'Saya terus memantau peluang.';
   $('trBots').innerHTML = R.map(([sub, nm, col, ico, rule, now, pnl, st], i) =>
     '<div class="agent pilih" data-s="' + sub + '" style="--a:' + col + '">' +
-      '<div class="rbot' + (st === 'PEGANG' || st === 'PANTAU' ? ' gerak' : '') + (st === 'TUTUP' || st === 'DIJEDA' ? ' tidur' : '') + '">' + robotSvg(col, st, pnl, i + 1) + '</div>' +
+      '<div class="rbot' + (st === 'PEGANG' || st === 'PANTAU' || st === 'MENCATAT' ? ' gerak' : '') + (st === 'TUTUP' || st === 'DIJEDA' ? ' tidur' : '') + '">' + robotSvg(col, st, pnl, i + 1) + '</div>' +
       '<div class="bd"><h3>' + esc(nm) + '<span class="badge">' + st + '</span></h3>' +
       '<p class="rule">' + esc(rule) + '</p>' +
       '<div class="bubble">💬 ' + esc(ucap(st, pnl)) + '<br><span style="color:#c5cbe6">' + esc(now) + '</span> · <span class="ang ' + warna(pnl) + '">' + sidr(pnl) + '</span></div></div>' +
       '<span class="chev">›</span></div>').join('');
   document.querySelectorAll('#trBots .agent').forEach((a) => a.onclick = () => { trPilih(TR_SUB === a.dataset.s ? 'all' : a.dataset.s); });
   trPilih(TR_SUB);
+  renderBuku(s);
+}
+
+// ===== PENCATAT MANUAL: buku untung/rugi pembelian Anda sendiri =====
+var BK_W = 'all';
+const BK_NM = {KRIPTO: '🪙 Kripto', US: '🇺🇸 Saham Amerika', ID: '🇮🇩 Saham Indonesia'};
+const bkNama = (p) => String(p).includes(':') ? String(p).slice(3) : String(p).replace(/_idr$/, '').toUpperCase();
+const bkTgl = (ts) => new Date(ts).toLocaleDateString('id-ID', {weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta'});
+function bkHitung(arr){ const o = {n: 0, w: 0, u: 0, r: 0, m: 0}; for (const x of arr) { o.n++; o.m += x.cost; if (x.pnl > 0) { o.w++; o.u += x.pnl; } else o.r += x.pnl; } return o; }
+function bkJumlah(s){
+  const o = {n: 0, w: 0, u: 0, r: 0, m: 0};
+  for (const t of Object.values((s.buku && s.buku.total) || {})) for (const k in o) o[k] += t[k];
+  o.bersih = o.u + o.r; return o;
+}
+function bkRingkas(s){ if (!s.buku || s.buku.error) return 'data belum terbaca'; const t = bkJumlah(s); return t.n + ' dijual · ' + t.w + ' untung · ' + (t.n - t.w) + ' rugi · ' + bkTerbuka(s).length + ' belum dijual'; }
+function bkTerbuka(s){
+  const punya = {};
+  for (const p of (s.hold && s.hold.open) || []) if (p.plan && p.plan.manual && !p.plan.tahan) punya['hold_pos' + p.id] = 1;
+  for (const p of (s.hsaham && s.hsaham.open) || []) if (p.plan && p.plan.manual && !p.plan.tahan) punya['hsaham_pos' + p.id] = 1;
+  for (const p of s.open || []) if (String(p.entry_reason).startsWith('manual oleh Anda')) punya['trades' + p.id] = 1;
+  for (const p of (s.saham && s.saham.open) || []) if (String(p.alasan).startsWith('manual oleh Anda')) punya['saham_pos' + p.id] = 1;
+  return txDipegang(s).filter((x) => punya[x.tabel + x.id]);
+}
+function renderBuku(s){
+  document.querySelectorAll('#bkWaktu button').forEach((b) => { b.classList.toggle('on', b.dataset.w === BK_W); b.onclick = () => { BK_W = b.dataset.w; renderBuku(S || s); }; });
+  const B = s.buku || {}, warna = (x) => x >= 0 ? 'up' : 'down';
+  if (!B.baris) { $('bkIsi').innerHTML = '<div class="empty">' + esc(B.error || 'Memuat…') + '</div>'; return; }
+  const hari = (ts) => new Date(ts + 7 * 36e5).toISOString().slice(0, 10), kini = Date.now();
+  const masuk = (x) => BK_W === 'all' || (BK_W === 'hari' ? hari(x.tutup) === hari(kini) : x.tutup > kini - BK_W * 864e5);
+  const baris = B.baris.filter(masuk), per = {};
+  for (const k of ['KRIPTO', 'US', 'ID']) per[k] = BK_W === 'all' ? B.total[k] : bkHitung(baris.filter((x) => x.ps === k));
+  const T = {n: 0, w: 0, u: 0, r: 0, m: 0}; for (const t of Object.values(per)) for (const k in T) T[k] += t[k];
+  const bersih = T.u + T.r, buka = bkTerbuka(s), apung = buka.reduce((a, x) => a + x.pnl, 0);
+  $('bkBersih').innerHTML = '<span class="' + warna(bersih) + '">' + sidr(bersih) + '</span>';
+  $('bkWin').textContent = T.n ? Math.round(T.w / T.n * 100) + '%' : '–';
+  $('bkWinN').textContent = 'menang · ' + T.w + ' untung, ' + (T.n - T.w) + ' rugi';
+  const kotak = (c, a, b, m) => '<div class="txrow" style="--c:' + c + ';margin:8px 0 0"><div class="a"><b>' + a + '</b><b class="' + warna(b) + '">' + sidr(b) + '</b></div>' + (m ? '<div class="m">' + m + '</div>' : '') + '</div>';
+  const urut = baris.slice().sort((a, b) => b.pnl - a.pnl), top = urut[0], low = urut[urut.length - 1];
+  $('bkIsi').innerHTML = kotak('#2fe36b', '📈 Total untung', T.u, T.w + ' penjualan untung' + (top && top.pnl > 0 ? ' · terbesar ' + esc(bkNama(top.pair)) + ' ' + sidr(top.pnl) : '')) +
+    kotak('#ff4d5e', '📉 Total rugi', T.r, (T.n - T.w) + ' penjualan rugi' + (low && low.pnl <= 0 ? ' · terbesar ' + esc(bkNama(low.pair)) + ' ' + sidr(low.pnl) : '')) +
+    kotak('#ffd23f', '⏳ Belum dijual', apung, buka.length + ' posisi · modal ' + idr(buka.reduce((a, x) => a + x.cost, 0)) + ' · perkiraan kalau dijual sekarang') +
+    '<div class="sh">Per pasar</div>' + Object.keys(per).map((k) => { const t = per[k]; return kotak('#38e1ff', BK_NM[k], t.u + t.r, t.n ? t.n + ' dijual · ' + t.w + ' untung · ' + (t.n - t.w) + ' rugi · ' + pct((t.u + t.r) / t.m) + ' dari modal' : 'belum ada penjualan'); }).join('');
+  const H = {}; for (const x of baris) (H[hari(x.tutup)] = H[hari(x.tutup)] || []).push(x);
+  $('bkHari').innerHTML = Object.keys(H).length ? Object.values(H).map((a) => { const t = bkHitung(a); return kotak(t.u + t.r >= 0 ? '#2fe36b' : '#ff4d5e', bkTgl(a[0].tutup), t.u + t.r, t.w + ' untung · ' + (t.n - t.w) + ' rugi'); }).join('') : '<div class="empty">Belum ada penjualan.</div>';
+  $('bkN').textContent = baris.length;
+  $('bkList').innerHTML = baris.length ? baris.map((x) => kotak(x.pnl > 0 ? '#2fe36b' : '#ff4d5e', esc(bkNama(x.pair)) + ' <span class="rb">' + esc(x.sumber) + '</span>', x.pnl, 'modal ' + idr(x.cost) + ' · ' + pct(x.pnl / x.cost) + '<br>' + tglS(x.buka) + ' → ' + tglS(x.tutup) + (x.why ? '<br>' + esc(x.why) : ''))).join('') : '<div class="empty">Belum ada penjualan.</div>';
+  $('bkON').textContent = buka.length;
+  $('bkOpen').innerHTML = buka.length ? buka.slice().sort((a, b) => b.pnl - a.pnl).map((x) => kotak(x.pnl >= 0 ? '#2fe36b' : '#ff4d5e', esc(bkNama(x.pair)) + ' <span class="rb">' + esc(x.robot) + '</span>', x.pnl, 'modal ' + idr(x.cost) + ' · ' + pct(x.pnl / x.cost) + ' · beli ' + tglS(x.opened_at) + '<br>' + hp(x.entry, x.pair) + ' → kini ' + hp(x.bid, x.pair))).join('') : '<div class="empty">Tidak ada posisi manual.</div>';
 }
 
 // ===== Daftar Pasar: Saham / Kripto / Saham AS / Terlaris =====
