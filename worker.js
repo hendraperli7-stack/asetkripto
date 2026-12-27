@@ -5065,7 +5065,8 @@ function grafikGabung(rows, n) {
 // Tiap indikator diberi nilai -2..+2, dijumlah jadi skor -8..+8:
 //   >= +5 KUAT BELI · +2..+4 BELI · -1..+1 TAHAN · -4..-2 JUAL · <= -5 KUAT JUAL
 // Jenuh beli / jenuh jual dicatat terpisah (RSI > 70 / < 30, J > 100 / < 0, harga di luar band).
-var KOMB_LABEL = [[5, "KUAT BELI"], [2, "BELI"], [-1, "TAHAN"], [-4, "JUAL"], [-99, "KUAT JUAL"]];
+// skor -11..+11 (KDJ, BOLL, RSI, MACD, EMA masing-masing ±2, Fibonacci ±1)
+var KOMB_LABEL = [[6, "KUAT BELI"], [3, "BELI"], [-2, "TAHAN"], [-5, "JUAL"], [-99, "KUAT JUAL"]];
 function kombEma(v, n) { const a = 2 / (n + 1), out = []; v.forEach((x, i) => out.push(i ? a * x + (1 - a) * out[i - 1] : x)); return out; }
 function kombinasi(rows) {
   const n = rows.length;
@@ -5118,15 +5119,44 @@ function kombinasi(rows) {
   else if (hist > 0) { const bsr = hist > HI[z - 1]; sM = bsr ? (DIF[z] > 0 ? 2 : 1) : 1; tM = bsr ? "histogram positif dan membesar" + (DIF[z] > 0 ? "" : " (masih di bawah garis nol)") : "histogram positif tapi mengecil"; }
   else { const bsr = hist < HI[z - 1]; sM = bsr ? (DIF[z] < 0 ? -2 : -1) : -1; tM = bsr ? "histogram negatif dan membesar" + (DIF[z] < 0 ? "" : " (masih di atas garis nol)") : "histogram negatif tapi mengecil"; }
   // Filter tren EMA50: sinyal KUAT tidak boleh melawan tren besar
-  const e50 = kombEma(C, 50), tren = C[z] > e50[z] && e50[z] > e50[z - 5] ? "NAIK" : C[z] < e50[z] && e50[z] < e50[z - 5] ? "TURUN" : "DATAR";
-  const skor = sK + sB + sR + sM;
+  const e50 = kombEma(C, 50);
+  // EMA 50/200: golden cross / death cross & struktur tren (EMA200 butuh >= 200 candle; kalau kurang pakai EMA20/50)
+  const ada200 = n >= 200, eL = ada200 ? kombEma(C, 200) : kombEma(C, 50), eS = ada200 ? e50 : kombEma(C, 20), nmS = ada200 ? "EMA50" : "EMA20", nmL = ada200 ? "EMA200" : "EMA50", mx = ada200 ? 2 : 1;
+  let gc = 0, gcLalu = null;
+  for (let b = 0; b < Math.min(10, n - 2); b++) { const a1 = eS[z - b] - eL[z - b], a0 = eS[z - b - 1] - eL[z - b - 1]; if (a1 > 0 && a0 <= 0) { gc = 1; gcLalu = b; break; } if (a1 < 0 && a0 >= 0) { gc = -1; gcLalu = b; break; } }
+  let sE, tE;
+  if (gc > 0) { sE = mx; tE = "GOLDEN CROSS " + nmS + "/" + nmL + (gcLalu ? " " + gcLalu + " candle lalu" : " baru terjadi"); }
+  else if (gc < 0) { sE = -mx; tE = "DEATH CROSS " + nmS + "/" + nmL + (gcLalu ? " " + gcLalu + " candle lalu" : " baru terjadi"); }
+  else if (eS[z] > eL[z]) { if (C[z] > eS[z]) { sE = mx; tE = "harga > " + nmS + " > " + nmL + " (tren naik)"; } else { sE = 0; tE = nmS + " > " + nmL + " tapi harga koreksi di bawah " + nmS; } }
+  else { if (C[z] < eS[z]) { sE = -mx; tE = "harga < " + nmS + " < " + nmL + " (tren turun)"; } else { sE = 0; tE = nmS + " < " + nmL + " tapi harga mencoba naik di atas " + nmS; } }
+  if (!ada200) tE += " · EMA200 belum cukup data";
+  const tren = ada200 ? (eS[z] > eL[z] && C[z] > eS[z] ? "NAIK" : eS[z] < eL[z] && C[z] < eS[z] ? "TURUN" : "DATAR")
+    : (C[z] > e50[z] && e50[z] > e50[z - 5] ? "NAIK" : C[z] < e50[z] && e50[z] < e50[z - 5] ? "TURUN" : "DATAR");
+  // Fibonacci retracement dari ayunan 100 candle terakhir
+  const w0 = Math.max(0, n - 100); let iH = w0, iL = w0;
+  for (let i = w0; i < n; i++) { if (Hh[i] > Hh[iH]) iH = i; if (Lw[i] < Lw[iL]) iL = i; }
+  const fH = Hh[iH], fL = Lw[iL], naikF = iL < iH, rng = fH - fL, RAS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+  const fibLv = RAS.map((q) => [q, naikF ? fH - rng * q : fL + rng * q]);
+  let sF = 0, tF = "harga tidak di zona Fibonacci penting";
+  if (rng > 0) {
+    const ret = naikF ? (fH - C[z]) / rng : (C[z] - fL) / rng;
+    if (ret >= 0.37 && ret <= 0.63) {
+      if (naikF && C[z] > C[z - 1]) { sF = 1; tF = "memantul di zona Fib 38,2–61,8% setelah naik"; }
+      else if (!naikF && C[z] < C[z - 1]) { sF = -1; tF = "tertahan di zona Fib 38,2–61,8% setelah turun"; }
+      else tF = "di zona Fib 38,2–61,8%, tunggu arah";
+    } else if (ret > 0.786 && ret <= 1.02) { sF = naikF ? -1 : 1; tF = naikF ? "turun melewati Fib 78,6%, pantulan gagal" : "naik melewati Fib 78,6%, penurunan tertahan"; }
+    else if (ret < 0.236) tF = naikF ? "dekat puncak ayunan (Fib 0–23,6%)" : "dekat dasar ayunan (Fib 0–23,6%)";
+  }
+  const skor = sK + sB + sR + sM + sE + sF;
   let label = KOMB_LABEL.find(([b]) => skor >= b)[1], catatan = "";
-  if (tren === "TURUN" && label === "KUAT BELI") { label = "BELI"; catatan = "Skor kuat beli, tapi tren besar masih TURUN (di bawah EMA50): diturunkan jadi BELI, rawan pantulan sesaat."; }
-  if (tren === "NAIK" && label === "KUAT JUAL") { label = "JUAL"; catatan = "Skor kuat jual, tapi tren besar masih NAIK (di atas EMA50): diturunkan jadi JUAL, bisa hanya koreksi."; }
+  if (tren === "TURUN" && label === "KUAT BELI") { label = "BELI"; catatan = "Skor kuat beli, tapi tren besar masih TURUN (" + nmS + " di bawah " + nmL + "): diturunkan jadi BELI, rawan pantulan sesaat."; }
+  if (tren === "NAIK" && label === "KUAT JUAL") { label = "JUAL"; catatan = "Skor kuat jual, tapi tren besar masih NAIK (" + nmS + " di atas " + nmL + "): diturunkan jadi JUAL, bisa hanya koreksi."; }
   const jb = [rsi > 70 && "RSI", (k > 80 || j > 100) && "KDJ", pb >= 0.95 && "BOLL"].filter(Boolean), jj = [rsi < 30 && "RSI", (k < 20 || j < 0) && "KDJ", pb <= 0.05 && "BOLL"].filter(Boolean);
   const jenuh = jb.length >= 2 ? "JENUH BELI" : jj.length >= 2 ? "JENUH JUAL" : jb.length ? "MULAI JENUH BELI" : jj.length ? "MULAI JENUH JUAL" : "";
   const r = (x) => +x.toFixed(2);
-  return { skor, label, tren, catatan, jenuh, jenuhOleh: jb.length ? jb : jj, harga: C[z], t: rows[z].t,
+  return { skor, label, tren, catatan, jenuh, jenuhOleh: jb.length ? jb : jj, harga: C[z], t: rows[z].t, maks: 11,
+    ema: { s: sE, t: tE, cross: gc, lalu: gcLalu, ada200, pendek: eS[z], panjang: eL[z], nmS, nmL },
+    fib: { s: sF, t: tF, naik: naikF, hi: fH, lo: fL, lv: fibLv, tH: rows[iH].t, tL: rows[iL].t },
     kdj: { k: r(k), d: r(d), j: r(j), s: sK, t: tK }, boll: { atas: up, tengah: m, bawah: lo, pb: r(pb * 100), lebar: r(lebar * 100), s: sB, t: tB },
     rsi: { v: r(rsi), s: sR, t: tR }, macd: { dif: DIF[z], dea: DEA[z], hist, s: sM, t: tM } };
 }
@@ -5156,7 +5186,7 @@ async function kombLaporan(env, url) {
         const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=" + encodeURIComponent(kode) + "&pasar=" + pasar + "&tf=" + tf), { kurs });
         if (!g.ok || !g.komb) { gagal.push(kode); return; }
         const kali = g.usd && pasar === "KRIPTO" ? g.kurs || 0 : 1;
-        hasil.push({ kode, skor: g.komb.skor, label: g.komb.label, tren: g.komb.tren, jenuh: g.komb.jenuh, rsi: g.komb.rsi.v, j: g.komb.kdj.j, pb: g.komb.boll.pb, macd: g.komb.macd.s, harga: g.komb.harga * kali, usd: pasar === "US" });
+        hasil.push({ kode, skor: g.komb.skor, label: g.komb.label, tren: g.komb.tren, cross: g.komb.ema ? g.komb.ema.cross : 0, jenuh: g.komb.jenuh, rsi: g.komb.rsi.v, j: g.komb.kdj.j, pb: g.komb.boll.pb, macd: g.komb.macd.s, harga: g.komb.harga * kali, usd: pasar === "US" });
       } catch (e) { gagal.push(kode); }
     }));
   }
@@ -5665,7 +5695,8 @@ button{font-family:var(--font)}
 .txov.on{display:flex}
 .swkh{border:1.5px solid #ffd23f;border-radius:14px;padding:4px 10px;margin:8px 0 10px;background:#ffd23f0d}.swkh .sh{margin:6px 0 2px;color:#ffd23f}.dpc{display:flex;gap:5px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}.dpc::-webkit-scrollbar{display:none}.dpc button{flex:1 0 auto;padding:10px 8px;border-radius:11px;border:1.5px solid #2c3d85;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.dpc button.on{border-color:var(--cyan);background:#0c2a3c;color:#fff}.dpf{display:grid;grid-template-columns:1fr auto;gap:7px;margin:8px 0 4px}.dpf input,.dpf select{min-width:0;font:600 14px var(--font);padding:9px 11px;border-radius:10px;border:1.5px solid #2c3d85;background:#0a1026;color:#fff}.dpr{display:grid;grid-template-columns:32px minmax(0,1fr) 62px auto;align-items:center;gap:9px;padding:10px 2px;border-bottom:1px solid #1d2856;cursor:pointer}.dpr:last-child{border:none}.dpr .ci{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-size:9.5px;font-weight:800;color:#fff;background:var(--c)}.dpr b{display:block;font-size:14.5px}.dpr small{display:block;color:var(--mute);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dpr .r{text-align:right;font-variant-numeric:tabular-nums}.dpr .r small{font-weight:700}.dpr .r small.up{color:var(--green)}.dpr .r small.down{color:var(--red)}.dpr svg{width:62px;height:28px;display:block}.belc{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}#blN{margin-top:0}.belc button{flex:1 1 auto;padding:8px 10px;border-radius:10px;border:1.5px solid #22306a;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
-.grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.kb{margin:4px 0 10px;padding:12px;border-radius:14px;border:1.5px solid #22306a;background:#0a1026}
+.grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grly{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}.grly button{background:#0a1026;border:1.5px solid #22306a;color:#7f8bb8;border-radius:999px;padding:5px 11px;font-size:12.5px;font-weight:700}.grly button.on{border-color:#38e1ff;color:#fff;background:#0c1d33}
+.kb{margin:4px 0 10px;padding:12px;border-radius:14px;border:1.5px solid #22306a;background:#0a1026}
 .kb .kbh{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.kb .kbl{font-size:20px;font-weight:900;letter-spacing:.3px}
 .kb .kbj{font-size:11.5px;font-weight:800;padding:3px 8px;border-radius:8px;background:#ffd23f;color:#1a1400}
 .kb .kbbar{position:relative;height:10px;border-radius:6px;margin:10px 0 4px;background:linear-gradient(90deg,#ff4d6d,#ff9a5a 30%,#ffd23f 50%,#8fe36b 70%,#2fe36b)}.kb .kbbar i{position:absolute;top:-4px;width:4px;height:18px;border-radius:2px;background:#fff;box-shadow:0 0 6px #fff}
@@ -6036,7 +6067,7 @@ button{font-family:var(--font)}
   <div class="col">
     <div class="card" data-tab="home" style="border-color:#38e1ff">
       <div class="sec"><span>🧭 Laporan Sinyal Kombinasi</span><button id="klRefresh" style="background:none;border:1px solid #22306a;color:#c5cbe6;border-radius:8px;padding:3px 9px;font-size:12px">↻ muat ulang</button></div>
-      <div class="note" style="margin:0 0 8px">KDJ + BOLL + RSI + MACD digabung jadi satu skor BUY / HOLD / SELL, plus deteksi jenuh beli dan jenuh jual.</div>
+      <div class="note" style="margin:0 0 8px">KDJ + BOLL + RSI + MACD + EMA 50/200 + Fibonacci digabung jadi satu skor BUY / HOLD / SELL, plus deteksi jenuh beli, jenuh jual, dan golden / death cross.</div>
       <div class="trseg" id="klSeg" style="grid-template-columns:repeat(3,1fr)"><button type="button" data-p="KRIPTO">Kripto</button><button type="button" data-p="US">Saham AS</button><button type="button" data-p="ID">Indonesia</button></div>
       <div class="kl" id="klIsi"><div class="empty">Memuat…</div></div>
     </div>
@@ -6349,7 +6380,7 @@ button{font-family:var(--font)}
 <div class="txov" id="grOv" style="background:#050816;z-index:90"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
 <div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
-<div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="kb" id="grKb" style="display:none"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
+<div class="grly" id="grLy"><button data-l="bb">BB</button><button data-l="ema">EMA 50/200</button><button data-l="fib">Fibonacci</button><button data-l="sr">S/R</button></div><div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="kb" id="grKb" style="display:none"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
 <div id="blTgtBox"><input id="blTgt" aria-label="Harga tunggu" inputmode="decimal" autocomplete="off"><div class="belc" id="blS"></div></div>
 <input id="blNom" aria-label="Nominal Rupiah" inputmode="numeric" autocomplete="off"><div class="belc" id="blN"><button type="button" data-v="500.000">500 rb</button><button type="button" data-v="1.000.000">1 jt</button><button type="button" data-v="2.000.000">2 jt</button><button type="button" data-v="5.000.000">5 jt</button></div>
 <button type="button" id="blGo" class="mgo" style="border-color:#2fe36b;background:#0c2418;color:#fff;font-size:15px;padding:13px"></button><div class="note" id="blNote"></div><div id="blAntre"></div></div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
@@ -7702,6 +7733,12 @@ async function grMuat(){
       const sd = Math.sqrt(g.reduce((a, b) => a + (b - m) * (b - m), 0) / 20);
       k.bm = m; k.bu = m + 2 * sd; k.bl = m - 2 * sd;
     });
+    // EMA50 & EMA200 untuk garis tren, golden cross (▲) / death cross (▼)
+    const ema = (n) => { const a = 2 / (n + 1); let e = null; return semua.map((k) => (e = e == null ? k.c : a * k.c + (1 - a) * e)); };
+    const E50 = ema(50), E200 = ema(200);
+    semua.forEach((k, i) => { if (i >= 49) k.e50 = E50[i]; if (i >= 199) k.e200 = E200[i];
+      if (i >= 200) { const a1 = E50[i] - E200[i], a0 = E50[i - 1] - E200[i - 1]; if (a1 > 0 && a0 <= 0) k.gc = 1; else if (a1 < 0 && a0 >= 0) k.gc = -1; } });
+    GR.fib = j.komb && j.komb.fib ? { ...j.komb.fib, lv: j.komb.fib.lv.map(([q, v]) => [q, v * (kali || 1)]) } : null;
     GR.d = semua.length > 60 ? semua.slice(19) : semua;
     const awal = GR.d.slice(-120); // tampilan awal, dasar S/R dan persen perubahan
     GR.sr = grSR(awal); GZ.len = GR.d.length; GZ.def = awal.length; zoomReset(GZ);
@@ -7729,9 +7766,9 @@ function grGambar(){
   const D = GR.d; if (!D || !D.length) return;
   const i0 = Math.max(0, Math.floor(GZ.a)), i1 = Math.min(D.length, Math.ceil(GZ.a + GZ.n)), d = D.slice(i0, i1), off = i0 - GZ.a;
   const kanan = 64, volH = 40, atas = 8, bawah = Hh - volH - 18, lebar = W - kanan;
-  let hi = Math.max(...d.map((k) => Math.max(k.h, k.bu || 0))), lo = Math.min(...d.map((k) => Math.min(k.l, k.bl || Infinity)));
+  let hi = Math.max(...d.map((k) => Math.max(k.h, GL.bb ? k.bu || 0 : 0))), lo = Math.min(...d.map((k) => Math.min(k.l, GL.bb ? k.bl || Infinity : Infinity)));
   // Saat diperbesar, hanya S/R yang dekat yang ikut menentukan skala supaya candle tidak gepeng
-  if (GR.sr) { const dekat = GZ.n >= GZ.def - 0.01 ? Infinity : (hi - lo) * 0.25, h0 = hi, l0 = lo; [...GR.sr.R, ...GR.sr.S].forEach((v) => { if (v <= h0 + dekat && v >= l0 - dekat) { hi = Math.max(hi, v); lo = Math.min(lo, v); } }); }
+  if (GR.sr && GL.sr) { const dekat = GZ.n >= GZ.def - 0.01 ? Infinity : (hi - lo) * 0.25, h0 = hi, l0 = lo; [...GR.sr.R, ...GR.sr.S].forEach((v) => { if (v <= h0 + dekat && v >= l0 - dekat) { hi = Math.max(hi, v); lo = Math.min(lo, v); } }); }
   const pad = (hi - lo) * 0.06 || hi * 0.01; hi += pad; lo -= pad;
   const Y = (p) => atas + (hi - p) / (hi - lo) * (bawah - atas), step = lebar / GZ.n, bw = Math.max(1, Math.min(22, step * 0.65)), CX = (i) => (i + off) * step + step / 2;
   const klip = () => { x.save(); x.beginPath(); x.rect(0, 0, lebar, Hh); x.clip(); };
@@ -7739,7 +7776,7 @@ function grGambar(){
   for (let i = 0; i <= 4; i++) { const p = lo + (hi - lo) * i / 4, y = Y(p); x.beginPath(); x.moveTo(0, y); x.lineTo(lebar, y); x.stroke(); x.fillText(grSk(p), lebar + 4, y + 4); }
   // Bollinger Band: area biru muda, garis atas/bawah biru, garis tengah oranye
   const bb = d.map((k, i) => ({ i, k })).filter((o) => o.k.bm != null), BX = CX;
-  if (bb.length > 1) {
+  if (bb.length > 1 && GL.bb) {
     klip();
     x.beginPath(); bb.forEach((o, n) => n ? x.lineTo(BX(o.i), Y(o.k.bu)) : x.moveTo(BX(o.i), Y(o.k.bu)));
     for (let n = bb.length - 1; n >= 0; n--) x.lineTo(BX(bb[n].i), Y(bb[n].k.bl));
@@ -7748,7 +7785,25 @@ function grGambar(){
     garis('bu', 'rgba(56,225,255,.85)'); garis('bl', 'rgba(56,225,255,.85)'); garis('bm', 'rgba(255,138,61,.9)'); x.restore(); x.lineWidth = 1;
     x.font = 'bold 11px system-ui,sans-serif'; x.fillStyle = '#38e1ff'; x.fillText('BB 20,2', 4, atas + 12); x.font = '11px system-ui,sans-serif';
   }
-  if (GR.sr) {
+  // EMA50 (ungu) & EMA200 (putih) + tanda golden/death cross
+  if (GL.ema) {
+    klip();
+    const garisE = (key, warna, tebal) => { x.beginPath(); let mulai = false; d.forEach((k, i) => { if (k[key] == null) return; const yy = Y(k[key]); if (!mulai) { x.moveTo(CX(i), yy); mulai = true; } else x.lineTo(CX(i), yy); }); x.strokeStyle = warna; x.lineWidth = tebal; x.stroke(); };
+    garisE('e50', 'rgba(195,139,255,.95)', 1.6); garisE('e200', 'rgba(255,255,255,.85)', 1.8); x.lineWidth = 1;
+    d.forEach((k, i) => { if (!k.gc) return; const cx = CX(i), up = k.gc > 0, yy = up ? Y(k.l) + 14 : Y(k.h) - 14;
+      x.fillStyle = up ? '#ffd23f' : '#ff4d6d'; x.beginPath(); if (up) { x.moveTo(cx, yy - 7); x.lineTo(cx - 6, yy + 4); x.lineTo(cx + 6, yy + 4); } else { x.moveTo(cx, yy + 7); x.lineTo(cx - 6, yy - 4); x.lineTo(cx + 6, yy - 4); } x.fill();
+      x.font = 'bold 10px system-ui,sans-serif'; x.fillText(up ? 'GC' : 'DC', cx + 7, yy + 4); });
+    x.restore(); x.font = 'bold 11px system-ui,sans-serif'; x.fillStyle = '#c38bff'; x.fillText('EMA50', 64, atas + 12); x.fillStyle = '#fff'; x.fillText('EMA200', 112, atas + 12); x.font = '11px system-ui,sans-serif';
+  }
+  // Fibonacci retracement (titik-titik emas, label di kiri)
+  if (GL.fib && GR.fib) {
+    x.setLineDash([2, 3]); x.font = '10px system-ui,sans-serif';
+    GR.fib.lv.forEach(([q, v]) => { const yy = Y(v); if (yy < atas || yy > bawah) return; const kunci = q === 0.382 || q === 0.5 || q === 0.618;
+      x.strokeStyle = kunci ? 'rgba(255,210,63,.85)' : 'rgba(255,210,63,.45)'; x.beginPath(); x.moveTo(0, yy); x.lineTo(lebar, yy); x.stroke();
+      const t = 'Fib ' + (q * 100).toFixed(1).replace('.0', '').replace('.', ',') + '%'; x.fillStyle = 'rgba(5,8,22,.75)'; x.fillRect(2, yy - 7, x.measureText(t).width + 6, 13); x.fillStyle = '#ffd23f'; x.fillText(t, 5, yy + 3); });
+    x.setLineDash([]); x.font = '11px system-ui,sans-serif';
+  }
+  if (GR.sr && GL.sr) {
     x.setLineDash([6, 4]); x.font = 'bold 10.5px system-ui,sans-serif';
     const lvl = (v, nama, warna) => { const y = Y(v); if (y < atas || y > bawah) return; x.strokeStyle = warna; x.globalAlpha = .9; x.beginPath(); x.moveTo(0, y); x.lineTo(lebar, y); x.stroke(); x.globalAlpha = 1;
       const tw = x.measureText(nama).width + 8; x.fillStyle = warna; x.fillRect(lebar - tw - 2, y - 8, tw, 15); x.fillStyle = '#000'; x.fillText(nama, lebar - tw + 2, y + 4); };
@@ -7774,7 +7829,8 @@ function grGambar(){
     if (cx >= 0 && cx <= lebar) { x.strokeStyle = 'rgba(255,255,255,.5)'; x.beginPath(); x.moveTo(cx, atas); x.lineTo(cx, Hh - 14); x.stroke(); }
     const g = k.c / k.o - 1;
     $('grInfo').innerHTML = '<b style="color:#fff">' + grJam(k.t) + '</b> · buka ' + grRp(k.o) + ' · tinggi ' + grRp(k.h) + ' · rendah ' + grRp(k.l) + ' · tutup <b class="' + (g >= 0 ? 'up' : 'down') + '">' + grRp(k.c) + ' (' + pct(g) + ')</b>' +
-      (k.bm != null ? '<br><span style="color:#38e1ff">BB atas ' + grRp(k.bu) + '</span> · <span style="color:#ff8a3d">tengah ' + grRp(k.bm) + '</span> · <span style="color:#38e1ff">bawah ' + grRp(k.bl) + '</span>' : '');
+      (k.bm != null ? '<br><span style="color:#38e1ff">BB atas ' + grRp(k.bu) + '</span> · <span style="color:#ff8a3d">tengah ' + grRp(k.bm) + '</span> · <span style="color:#38e1ff">bawah ' + grRp(k.bl) + '</span>' : '') +
+      (k.e50 != null ? '<br><span style="color:#c38bff">EMA50 ' + grRp(k.e50) + '</span>' + (k.e200 != null ? ' · <span style="color:#fff">EMA200 ' + grRp(k.e200) + '</span>' : '') + (k.gc ? ' · <b style="color:' + (k.gc > 0 ? '#ffd23f">GOLDEN CROSS' : '#ff4d6d">DEATH CROSS') + '</b>' : '') : '');
   }
 }
 function grPilih(px){ if (GR.d) GR.sel = Math.max(0, Math.min(GR.d.length - 1, Math.floor(GZ.a + px / ($('grCv').clientWidth - 64) * GZ.n))); }
@@ -7880,19 +7936,21 @@ function kbNilai(v){ return '<em class="' + (v > 0 ? 'kbp' : v < 0 ? 'kbn' : 'kb
 function kbGambar(k, kali){
   const el = $('grKb');
   if (!k) { el.style.display = 'none'; return; }
-  const w = KB_WARNA[k.label] || '#fff', posisi = (k.skor + 8) / 16 * 100, tf = {'15m': '15 menit', '1J': '1 jam', '4J': '4 jam', '1H': '1 hari'}[GR.tf] || GR.tf;
+  const MX = k.maks || 8, w = KB_WARNA[k.label] || '#fff', posisi = (k.skor + MX) / (2 * MX) * 100, tf = {'15m': '15 menit', '1J': '1 jam', '4J': '4 jam', '1H': '1 hari'}[GR.tf] || GR.tf;
   const hp2 = (v) => GR.usd ? '$' + (+v).toLocaleString('en-US', {maximumFractionDigits: 2}) : grRp(v * (kali || 1));
   el.style.display = ''; el.style.borderColor = w;
   el.innerHTML = '<div class="kbh"><div><small style="color:var(--mute)">🧭 Sinyal kombinasi · candle ' + tf + '</small><div class="kbl" style="color:' + w + '">' + k.label + ' <span style="font-size:14px;color:#fff">(' + (k.skor > 0 ? '+' : '') + k.skor + ')</span></div></div>' +
     (k.jenuh ? '<span class="kbj" style="' + (/JUAL/.test(k.jenuh) ? 'background:#38e1ff;color:#001a20' : '') + '">' + k.jenuh + ' · ' + k.jenuhOleh.join('+') + '</span>' : '') + '</div>' +
-    '<div class="kbbar"><i style="left:calc(' + posisi.toFixed(1) + '% - 2px)"></i></div><div class="kbsc"><span>-8 kuat jual</span><span>tahan</span><span>kuat beli +8</span></div>' +
-    '<div style="font-size:12.5px;margin:6px 0 2px">Tren besar (EMA50): <b style="color:' + (k.tren === 'NAIK' ? '#2fe36b' : k.tren === 'TURUN' ? '#ff6b8a' : '#ffd23f') + '">' + k.tren + '</b></div>' +
+    '<div class="kbbar"><i style="left:calc(' + posisi.toFixed(1) + '% - 2px)"></i></div><div class="kbsc"><span>-' + MX + ' kuat jual</span><span>tahan</span><span>kuat beli +' + MX + '</span></div>' +
+    '<div style="font-size:12.5px;margin:6px 0 2px">Tren besar (' + (k.ema ? k.ema.nmS + '/' + k.ema.nmL : 'EMA50') + '): <b style="color:' + (k.tren === 'NAIK' ? '#2fe36b' : k.tren === 'TURUN' ? '#ff6b8a' : '#ffd23f') + '">' + k.tren + '</b></div>' +
     (k.catatan ? '<div style="font-size:12px;color:#ffd23f;margin:2px 0 4px">⚠️ ' + esc(k.catatan) + '</div>' : '') +
     '<div class="kbr"><b>KDJ</b><span>K ' + k.kdj.k.toFixed(0) + ' · D ' + k.kdj.d.toFixed(0) + ' · J ' + k.kdj.j.toFixed(0) + '<br><small style="color:var(--mute)">' + esc(k.kdj.t) + '</small></span>' + kbNilai(k.kdj.s) + '</div>' +
     '<div class="kbr"><b>BOLL</b><span>posisi ' + k.boll.pb.toFixed(0) + '% band · lebar ' + k.boll.lebar.toFixed(1).replace('.', ',') + '%<br><small style="color:var(--mute)">' + esc(k.boll.t) + '</small></span>' + kbNilai(k.boll.s) + '</div>' +
     '<div class="kbr"><b>RSI</b><span>RSI 14: ' + k.rsi.v.toFixed(1).replace('.', ',') + '<br><small style="color:var(--mute)">' + esc(k.rsi.t) + '</small></span>' + kbNilai(k.rsi.s) + '</div>' +
     '<div class="kbr"><b>MACD</b><span>histogram ' + (k.macd.hist >= 0 ? 'positif' : 'negatif') + '<br><small style="color:var(--mute)">' + esc(k.macd.t) + '</small></span>' + kbNilai(k.macd.s) + '</div>' +
-    '<div class="note" style="margin-top:8px">Skor = jumlah 4 indikator (-2 s/d +2 masing-masing). KUAT BELI / KUAT JUAL tidak diberikan bila melawan tren besar EMA50. ≥ +5 KUAT BELI · +2..+4 BELI · -1..+1 TAHAN · -4..-2 JUAL · ≤ -5 KUAT JUAL. Jenuh dicek dari RSI (70/30), KDJ (K 80/20, J 100/0), dan band BOLL; area jenuh baru dihitung kuat kalau arahnya sudah berbalik. Hanya alat bantu, bukan kepastian.</div>';
+    (k.ema ? '<div class="kbr"><b>EMA</b><span>' + (k.ema.cross ? '<b style="color:' + (k.ema.cross > 0 ? '#ffd23f">⭐ GOLDEN CROSS' : '#ff4d6d">💀 DEATH CROSS') + '</b>' : k.ema.nmS + ' ' + hp2(k.ema.pendek) + ' · ' + k.ema.nmL + ' ' + hp2(k.ema.panjang)) + '<br><small style="color:var(--mute)">' + esc(k.ema.t) + '</small></span>' + kbNilai(k.ema.s) + '</div>' : '') +
+    (k.fib ? '<div class="kbr"><b>FIB</b><span>ayunan ' + (k.fib.naik ? 'naik' : 'turun') + ' · 38,2% ' + hp2(k.fib.lv[2][1]) + ' · 61,8% ' + hp2(k.fib.lv[4][1]) + '<br><small style="color:var(--mute)">' + esc(k.fib.t) + '</small></span>' + kbNilai(k.fib.s) + '</div>' : '') +
+    '<div class="note" style="margin-top:8px">Skor = KDJ, BOLL, RSI, MACD, EMA (masing-masing -2..+2) + Fibonacci (-1..+1), rentang -11..+11. ≥ +6 KUAT BELI · +3..+5 BELI · -2..+2 TAHAN · -5..-3 JUAL · ≤ -6 KUAT JUAL. KUAT BELI / KUAT JUAL tidak diberikan bila melawan tren besar EMA50/200. Golden cross = EMA50 memotong EMA200 ke atas, death cross = ke bawah. Jenuh dicek dari RSI (70/30), KDJ (K 80/20, J 100/0), dan band BOLL; area jenuh baru dihitung kuat kalau arahnya sudah berbalik. Hanya alat bantu, bukan kepastian.</div>';
 }
 var KL = { pasar: 'KRIPTO', data: {}, muat: false };
 async function klMuat(paksa){
@@ -7916,7 +7974,7 @@ function klGambar(){
   const j = KL.data[KL.pasar]; if (!j) return;
   const tf = {'4J': 'candle 4 jam', '1H': 'candle harian', '1J': 'candle 1 jam', '15m': 'candle 15 menit'}[j.tf] || j.tf;
   const hp2 = (x) => x.usd ? '$' + (+x.harga).toLocaleString('en-US', {maximumFractionDigits: 2}) : grRp(x.harga);
-  const row = (x) => '<div class="klr gklik" data-gk="' + esc(x.kode) + '" data-gp="' + KL.pasar + '"><span><b>' + esc(x.kode) + '</b> <small>' + hp2(x) + '</small>' + (x.jenuh ? '<br><small style="color:' + (/JUAL/.test(x.jenuh) ? '#38e1ff' : '#ffd23f') + '">' + x.jenuh + '</small>' : '') + '<br><small>tren ' + x.tren.toLowerCase() + '</small></span><span style="color:' + (KB_WARNA[x.label] || '#fff') + ';font-weight:800;font-size:12px">' + x.label + '</span><span><small>RSI</small> ' + Math.round(x.rsi) + '</span><b style="text-align:right;color:' + (KB_WARNA[x.label] || '#fff') + '">' + (x.skor > 0 ? '+' : '') + x.skor + '</b></div>';
+  const row = (x) => '<div class="klr gklik" data-gk="' + esc(x.kode) + '" data-gp="' + KL.pasar + '"><span><b>' + esc(x.kode) + '</b> <small>' + hp2(x) + '</small>' + (x.jenuh ? '<br><small style="color:' + (/JUAL/.test(x.jenuh) ? '#38e1ff' : '#ffd23f') + '">' + x.jenuh + '</small>' : '') + '<br><small>tren ' + x.tren.toLowerCase() + '</small>' + (x.cross ? ' <small style="color:' + (x.cross > 0 ? '#ffd23f">⭐ golden cross' : '#ff4d6d">💀 death cross') + '</small>' : '') + '</span><span style="color:' + (KB_WARNA[x.label] || '#fff') + ';font-weight:800;font-size:12px">' + x.label + '</span><span><small>RSI</small> ' + Math.round(x.rsi) + '</span><b style="text-align:right;color:' + (KB_WARNA[x.label] || '#fff') + '">' + (x.skor > 0 ? '+' : '') + x.skor + '</b></div>';
   const grup = [
     ['🟢 KUAT BELI', (x) => x.label === 'KUAT BELI', '#2fe36b'],
     ['🔴 KUAT JUAL', (x) => x.label === 'KUAT JUAL', '#ff4d6d'],
@@ -7961,6 +8019,13 @@ function txJumlah(x){
   if (rb.length > 1) h += '<div class="m" style="padding-left:10px;border-left:2px solid #22306a;margin-top:4px">' + rb.map((b, k) => (k + 1) + '. ' + txQ(b[1], x.pair) + ' @ ' + hp(b[0], x.pair) + (b[2] ? ' <small style="color:var(--mute)">' + tglS(b[2]) + '</small>' : '')).join('<br>') + '</div>';
   return h;
 }
+
+// lapisan grafik yang bisa dinyalakan/dimatikan (diingat di HP ini)
+var GL = { bb: true, ema: true, fib: true, sr: true };
+try { Object.assign(GL, JSON.parse(localStorage.getItem('gr_lapis') || '{}')); } catch (e) {}
+function glTombol(){ document.querySelectorAll('#grLy button').forEach((b) => b.classList.toggle('on', !!GL[b.dataset.l])); }
+document.querySelectorAll('#grLy button').forEach((b) => b.onclick = () => { GL[b.dataset.l] = !GL[b.dataset.l]; try { localStorage.setItem('gr_lapis', JSON.stringify(GL)); } catch (e) {} glTombol(); grGambar(); });
+glTombol();
 
 function renderSeller(v){
   const on = $('slOn');
