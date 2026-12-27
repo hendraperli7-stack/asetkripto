@@ -5193,6 +5193,58 @@ async function kombLaporan(env, url) {
   hasil.sort((a, b) => b.skor - a.skor);
   return { ok: true, pasar, tf, ts: Date.now(), b, jml, n: hasil.length, gagal, d: hasil };
 }
+// ===================== ANALISA 1 MINGGU · 2 MINGGU · 1 BULAN (otomatis, setiap grafik) =====================
+// Dasar: candle harian (tren besar, EMA50/200, Bollinger, Fibonacci, volatilitas) + candle 4 jam (momentum jangka pendek).
+async function analisaHarga(env, url) {
+  const pasar = ["US", "ID"].includes(url.searchParams.get("pasar")) ? url.searchParams.get("pasar") : "KRIPTO";
+  const kode = String(url.searchParams.get("kode") || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 15);
+  if (!kode) return { ok: false, error: "kode kosong" };
+  let kurs = 0;
+  if (pasar !== "ID") { try { kurs = await ambilKurs(env.DB); } catch (e) {} }
+  const ambil = (tf) => grafikHarga(env, new URL("https://x/api/grafik?kode=" + kode + "&pasar=" + pasar + "&tf=" + tf), { kurs });
+  const [gd, g4] = await Promise.all([ambil("1H"), ambil("4J")]);
+  if (!gd.ok || !gd.komb) return { ok: false, error: "data harian " + kode + " belum cukup untuk analisa" };
+  const C = gd.c.map((k) => k[4]), H = gd.c.map((k) => k[2]), L = gd.c.map((k) => k[3]), n = C.length, px = C[n - 1];
+  const d = gd.komb, h = g4.ok && g4.komb ? g4.komb : null;
+  // volatilitas harian 30 candle -> rentang wajar (±1 simpangan baku, ~68% kemungkinan)
+  const ret = []; for (let i = Math.max(1, n - 30); i < n; i++) ret.push(Math.log(C[i] / C[i - 1]));
+  const mu = ret.reduce((a, b) => a + b, 0) / ret.length, sd = Math.sqrt(ret.reduce((a, b) => a + (b - mu) * (b - mu), 0) / ret.length);
+  const hari = pasar === "KRIPTO" ? [7, 14, 30] : [5, 10, 21];
+  const rentang = hari.map((k) => [px * Math.exp(-sd * Math.sqrt(k)), px * Math.exp(sd * Math.sqrt(k))]);
+  // kumpulan level dari berbagai alat, lalu digabung bila berdekatan (< 1%)
+  const maxA = (a, k) => Math.max(...a.slice(-k)), minA = (a, k) => Math.min(...a.slice(-k));
+  const cal = [];
+  const tambah = (v, nm) => { if (v > 0 && isFinite(v)) cal.push({ v, nm }); };
+  tambah(d.boll.atas, "BB atas harian"); tambah(d.boll.tengah, "BB tengah harian"); tambah(d.boll.bawah, "BB bawah harian");
+  if (d.ema) { tambah(d.ema.pendek, d.ema.nmS + " harian"); tambah(d.ema.panjang, d.ema.nmL + " harian"); }
+  if (d.fib) d.fib.lv.forEach(([q, v]) => { if (q > 0 && q < 1) tambah(v, "Fib " + (q * 100).toFixed(1).replace(".0", "").replace(".", ",") + "% harian"); });
+  tambah(maxA(H, 30), "puncak 30 hari"); tambah(minA(L, 30), "dasar 30 hari"); tambah(maxA(H, 90), "puncak 90 hari"); tambah(minA(L, 90), "dasar 90 hari");
+  if (h) { tambah(h.ema && h.ema.pendek, (h.ema ? h.ema.nmS : "EMA") + " 4 jam"); if (h.fib) { tambah(h.fib.hi, "puncak ayunan 4 jam"); tambah(h.fib.lo, "dasar ayunan 4 jam"); tambah(h.fib.lv[2][1], "Fib 38,2% 4 jam"); tambah(h.fib.lv[4][1], "Fib 61,8% 4 jam"); } }
+  const gab = (arr, naik) => { const o = []; for (const x of arr.sort((a, b) => naik ? a.v - b.v : b.v - a.v)) { const t = o[o.length - 1]; if (t && Math.abs(x.v / t.v - 1) < 0.01) { if (!t.nm.includes(x.nm)) t.nm += " + " + x.nm; } else o.push({ ...x }); } return o; };
+  const R = gab(cal.filter((x) => x.v > px * 1.003), true).slice(0, 4), S = gab(cal.filter((x) => x.v < px * 0.997), false).slice(0, 4);
+  const trD = d.tren === "NAIK" ? 2 : d.tren === "TURUN" ? -2 : 0, cr = d.ema ? d.ema.cross : 0;
+  const condong = (w) => w >= 2.5 ? "NAIK" : w <= -2.5 ? "TURUN" : "DATAR";
+  const w1 = (h ? h.skor : 0) + d.skor * 0.5, w2 = d.skor + (h ? h.skor * 0.5 : 0) + trD * 0.5, w4 = d.skor * 0.5 + trD * 2 + cr * 2;
+  const r1 = R[0], r2 = R[1] || R[0], s1 = S[0], s2 = S[1] || S[0], s3 = S[2] || S[S.length - 1];
+  const em = d.ema || {};
+  const hz = [
+    { judul: "1 minggu", hari: hari[0], arah: condong(w1), bobot: +w1.toFixed(1), rentang: rentang[0],
+      dasar: "momentum candle 4 jam" + (h ? " (skor " + h.skor + ", " + h.label + ")" : "") + " + candle harian (skor " + d.skor + ")",
+      naik: r1 ? { syarat: "harga bertahan di atas " + (s1 ? "support terdekat" : "harga sekarang"), target: r1 } : null,
+      turun: s1 ? { syarat: "gagal menembus " + (r1 ? "resistance terdekat" : "puncak terdekat"), target: s1 } : null },
+    { judul: "2 minggu", hari: hari[1], arah: condong(w2), bobot: +w2.toFixed(1), rentang: rentang[1],
+      dasar: "candle harian (skor " + d.skor + ", " + d.label + ") + tren " + d.tren.toLowerCase(),
+      naik: r1 && r2 ? { syarat: "candle harian ditutup di atas " + r1.nm, pemicu: r1.v, target: r2 } : null,
+      turun: s1 && s2 ? { syarat: "candle harian ditutup di bawah " + s1.nm, pemicu: s1.v, target: s2 } : null },
+    { judul: "1 bulan", hari: hari[2], arah: condong(w4), bobot: +w4.toFixed(1), rentang: rentang[2],
+      dasar: "tren besar " + (em.nmS || "EMA") + "/" + (em.nmL || "") + " (" + d.tren.toLowerCase() + ")" + (cr ? (cr > 0 ? " · golden cross baru" : " · death cross baru") : ""),
+      naik: R.length ? { syarat: em.pendek && px < em.pendek ? "tren baru dianggap berbalik naik bila harga bertahan di atas " + (em.nmS || "EMA50") + " harian" : "tren naik berlanjut selama harga di atas " + (em.nmS || "EMA50") + " harian", pemicu: em.pendek, target: R[Math.min(2, R.length - 1)] } : null,
+      turun: S.length ? { syarat: "bila " + (s2 ? s2.nm : "support") + " jebol, penurunan bisa berlanjut", pemicu: s2 && s2.v, target: s3 } : null }
+  ];
+  return { ok: true, kode, pasar, kurs, usd: pasar !== "ID", ts: Date.now(), harga: px, volHarian: +(sd * 100).toFixed(2),
+    harian: { skor: d.skor, label: d.label, tren: d.tren, jenuh: d.jenuh, rsi: d.rsi.v }, empatJam: h ? { skor: h.skor, label: h.label, tren: h.tren, rsi: h.rsi.v } : null,
+    R, S, hz, ubah7: n > 7 ? px / C[n - 8] - 1 : null, ubah30: n > 30 ? px / C[n - 31] - 1 : null };
+}
 async function grafikHarga(env, url, o = {}) {
   const tfKey = GRAFIK_TF[url.searchParams.get("tf")] ? url.searchParams.get("tf") : "1J", tf = GRAFIK_TF[tfKey];
   const pasar = url.searchParams.get("pasar") || "KRIPTO";
@@ -5427,6 +5479,14 @@ var worker_default = {
       }));
       const res = new Response(JSON.stringify({ ok: true, ts: now, harga }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=20" } });
       if (Object.keys(harga).length && ctx && ctx.waitUntil) ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
+      return res;
+    }
+    if (url.pathname === "/api/analisa") {
+      const kunci = new Request(url.origin + "/api/analisa?" + url.searchParams.toString()), cache = caches.default;
+      const lama = await cache.match(kunci).catch(() => null);
+      if (lama) return lama;
+      const res = new Response(JSON.stringify(await analisaHarga(env, url)), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=900" } });
+      ctx && ctx.waitUntil && ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
       return res;
     }
     if (url.pathname === "/api/kombinasi") {
@@ -5697,6 +5757,9 @@ button{font-family:var(--font)}
 .swkh{border:1.5px solid #ffd23f;border-radius:14px;padding:4px 10px;margin:8px 0 10px;background:#ffd23f0d}.swkh .sh{margin:6px 0 2px;color:#ffd23f}.dpc{display:flex;gap:5px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}.dpc::-webkit-scrollbar{display:none}.dpc button{flex:1 0 auto;padding:10px 8px;border-radius:11px;border:1.5px solid #2c3d85;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.dpc button.on{border-color:var(--cyan);background:#0c2a3c;color:#fff}.dpf{display:grid;grid-template-columns:1fr auto;gap:7px;margin:8px 0 4px}.dpf input,.dpf select{min-width:0;font:600 14px var(--font);padding:9px 11px;border-radius:10px;border:1.5px solid #2c3d85;background:#0a1026;color:#fff}.dpr{display:grid;grid-template-columns:32px minmax(0,1fr) 62px auto;align-items:center;gap:9px;padding:10px 2px;border-bottom:1px solid #1d2856;cursor:pointer}.dpr:last-child{border:none}.dpr .ci{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-size:9.5px;font-weight:800;color:#fff;background:var(--c)}.dpr b{display:block;font-size:14.5px}.dpr small{display:block;color:var(--mute);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dpr .r{text-align:right;font-variant-numeric:tabular-nums}.dpr .r small{font-weight:700}.dpr .r small.up{color:var(--green)}.dpr .r small.down{color:var(--red)}.dpr svg{width:62px;height:28px;display:block}.belc{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}#blN{margin-top:0}.belc button{flex:1 1 auto;padding:8px 10px;border-radius:10px;border:1.5px solid #22306a;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
 .grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grly{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}.grly button{background:#0a1026;border:1.5px solid #22306a;color:#7f8bb8;border-radius:999px;padding:5px 11px;font-size:12.5px;font-weight:700}.grly button.on{border-color:#38e1ff;color:#fff;background:#0c1d33}
+.an .anh{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0}.an .anh button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:13.5px}.an .anh button.on{border-color:#38e1ff;color:#fff;background:#0c1d33}
+.an .anl{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;margin-top:8px}.an .anl div{background:#0a1026;border-radius:10px;padding:6px 8px}.an .anl b{display:block;font-size:13px}
+.an .ans{margin-top:8px;padding:8px 10px;border-radius:10px;font-size:12.5px;line-height:1.45}
 .kb{margin:4px 0 10px;padding:12px;border-radius:14px;border:1.5px solid #22306a;background:#0a1026}
 .kb .kbh{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.kb .kbl{font-size:20px;font-weight:900;letter-spacing:.3px}
 .kb .kbj{font-size:11.5px;font-weight:800;padding:3px 8px;border-radius:8px;background:#ffd23f;color:#1a1400}
@@ -6381,7 +6444,7 @@ button{font-family:var(--font)}
 <div class="txov" id="grOv" style="background:#050816;z-index:90"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
 <div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
-<div class="grly" id="grLy"><button data-l="bb">BB</button><button data-l="ema">EMA 50/200</button><button data-l="fib">Fibonacci</button><button data-l="sr">S/R</button></div><div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="kb" id="grKb" style="display:none"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
+<div class="grly" id="grLy"><button data-l="bb">BB</button><button data-l="ema">EMA 50/200</button><button data-l="fib">Fibonacci</button><button data-l="sr">S/R</button></div><div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="kb" id="grKb" style="display:none"></div><div class="kb an" id="grAn" style="display:none"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
 <div id="blTgtBox"><input id="blTgt" aria-label="Harga tunggu" inputmode="decimal" autocomplete="off"><div class="belc" id="blS"></div></div>
 <input id="blNom" aria-label="Nominal Rupiah" inputmode="numeric" autocomplete="off"><div class="belc" id="blN"><button type="button" data-v="500.000">500 rb</button><button type="button" data-v="1.000.000">1 jt</button><button type="button" data-v="2.000.000">2 jt</button><button type="button" data-v="5.000.000">5 jt</button></div>
 <button type="button" id="blGo" class="mgo" style="border-color:#2fe36b;background:#0c2418;color:#fff;font-size:15px;padding:13px"></button><div class="note" id="blNote"></div><div id="blAntre"></div></div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
@@ -7720,7 +7783,7 @@ function grSk(x){ return GR.usd ? grUang(x) : x >= 1e9 ? (x / 1e9).toFixed(2).re
 function grJam(t){ const d = new Date(t); return GR.tf === '1H' ? d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) : d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) + ' ' + d.toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}); }
 async function grMuat(){
   document.querySelectorAll('#grTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === GR.tf));
-  $('grInfo').textContent = 'Memuat grafik…'; $('grKb').style.display = 'none'; $('grSr').innerHTML = ''; GR.d = null; GR.sr = null; GR.sel = null; GZ.len = 0; grGambar();
+  $('grInfo').textContent = 'Memuat grafik…'; $('grKb').style.display = 'none'; if (!AN.d || AN.kode !== GR.kode) $('grAn').style.display = 'none'; $('grSr').innerHTML = ''; GR.d = null; GR.sr = null; GR.sel = null; GZ.len = 0; grGambar();
   try {
     const j = await (await fetch('/api/grafik?kode=' + encodeURIComponent(GR.kode) + '&pasar=' + GR.pasar + '&tf=' + GR.tf)).json();
     if (!j.ok) { $('grInfo').textContent = j.error || 'grafik belum tersedia'; return; }
@@ -7754,6 +7817,7 @@ async function grMuat(){
     const rs = sel(sr.R, 'R', 'r', sr.rp), ss = sel(sr.S, 'S', 's', sr.sp);
     belGambar();
     kbGambar(j.komb, j.usd && !GR.usd ? (j.kurs || 0) : 1);
+    anMuat(GR.kode, GR.pasar);
     $('grSr').innerHTML = [rs[2], ss[0], rs[1], ss[1], rs[0], ss[2]].join('');
     $('grInfo').innerHTML = posisi + (lebarBB != null ? 'Lebar band ' + (lebarBB * 100).toFixed(1).replace('.', ',') + '%' + (lebarBB < 0.04 ? ' (menyempit, siap bergerak besar)' : '') + '. ' : '') + 'S/R dari titik balik harga di grafik' + (sr.sp.size || sr.rp.size ? ', <sup>p</sup> = dari pivot point karena belum ada titik balik' : '') + '. Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.';
     grGambar();
@@ -8027,6 +8091,39 @@ try { Object.assign(GL, JSON.parse(localStorage.getItem('gr_lapis') || '{}')); }
 function glTombol(){ document.querySelectorAll('#grLy button').forEach((b) => b.classList.toggle('on', !!GL[b.dataset.l])); }
 document.querySelectorAll('#grLy button').forEach((b) => b.onclick = () => { GL[b.dataset.l] = !GL[b.dataset.l]; try { localStorage.setItem('gr_lapis', JSON.stringify(GL)); } catch (e) {} glTombol(); grGambar(); });
 glTombol();
+
+// ===== Analisa 1 minggu · 2 minggu · 1 bulan (panel di setiap grafik) =====
+var AN = { kode: '', d: null, h: 0 };
+async function anMuat(kode, pasar){
+  if (AN.d && AN.kode === kode && AN.pasar === pasar && Date.now() - AN.d.dimuat < 15 * 6e4) { anGambar(); return; }
+  AN.kode = kode; AN.pasar = pasar; AN.d = null;
+  const el = $('grAn'); el.style.display = ''; el.innerHTML = '<small style="color:var(--mute)">🔭 Menyusun analisa 1 minggu · 2 minggu · 1 bulan…</small>';
+  try {
+    const j = await (await fetch('/api/analisa?kode=' + encodeURIComponent(kode) + '&pasar=' + pasar)).json();
+    if (AN.kode !== kode) return;
+    if (!j.ok) { el.innerHTML = '<small style="color:var(--mute)">🔭 ' + esc(j.error || 'analisa belum tersedia') + '</small>'; return; }
+    j.dimuat = Date.now(); AN.d = j; anGambar();
+  } catch (e) { if (AN.kode === kode) el.innerHTML = '<small style="color:var(--mute)">🔭 Gagal memuat analisa: ' + esc(e.message) + '</small>'; }
+}
+function anH(v){ const j = AN.d; if (v == null || !isFinite(v)) return '–'; if (j.pasar === 'US') return '$' + (+v).toLocaleString('en-US', {maximumFractionDigits: v >= 100 ? 0 : 2}) + (j.kurs ? ' <small style="color:var(--mute)">≈' + grSk(v * j.kurs) + '</small>' : ''); return grRp(j.pasar === 'KRIPTO' ? v * (j.kurs || 1) : v); }
+function anPct(v){ const j = AN.d; return pct(v / j.harga - 1, 1); }
+function anGambar(){
+  const j = AN.d, el = $('grAn'); if (!j) return;
+  const z = j.hz[AN.h], W = {NAIK: '#2fe36b', TURUN: '#ff6b8a', DATAR: '#ffd23f'}, w = W[z.arah];
+  const tl = {NAIK: 'condong NAIK', TURUN: 'condong TURUN', DATAR: 'cenderung MENDATAR / menunggu arah'}[z.arah];
+  const lv = (x) => x ? '<b>' + anH(x.v) + ' <small style="color:var(--mute)">' + anPct(x.v) + '</small></b><small style="color:var(--mute)">' + esc(x.nm) + '</small>' : '<b>–</b>';
+  el.style.display = ''; el.style.borderColor = w;
+  el.innerHTML = '<div class="kbh"><div><small style="color:var(--mute)">🔭 Analisa ' + esc(j.kode) + ' · dari sekarang</small><div class="kbl" style="color:' + w + ';font-size:18px">' + z.judul + ': ' + tl + '</div></div></div>' +
+    '<div class="anh">' + j.hz.map((x, i) => '<button data-h="' + i + '" class="' + (i === AN.h ? 'on' : '') + '">' + x.judul + '</button>').join('') + '</div>' +
+    '<div style="font-size:12.5px">Rentang wajar ' + z.hari + ' hari ' + (j.pasar === 'KRIPTO' ? '' : 'bursa ') + '(±1 simpangan, ~68%): <b>' + anH(z.rentang[0]) + ' – ' + anH(z.rentang[1]) + '</b><br><small style="color:var(--mute)">Harga kini ' + anH(j.harga) + ' · gerak harian rata-rata ±' + String(j.volHarian).replace('.', ',') + '% · dasar: ' + esc(z.dasar) + '</small></div>' +
+    (z.naik ? '<div class="ans" style="background:rgba(47,227,107,.08);border:1px solid rgba(47,227,107,.35)">🟢 <b>Skenario naik</b>: ' + esc(z.naik.syarat) + (z.naik.pemicu ? ' (' + anH(z.naik.pemicu) + ')' : '') + ' → target <b>' + anH(z.naik.target.v) + '</b> <small style="color:var(--mute)">' + anPct(z.naik.target.v) + ' · ' + esc(z.naik.target.nm) + '</small></div>' : '') +
+    (z.turun ? '<div class="ans" style="background:rgba(255,77,109,.08);border:1px solid rgba(255,77,109,.35)">🔴 <b>Skenario turun</b>: ' + esc(z.turun.syarat) + (z.turun.pemicu ? ' (' + anH(z.turun.pemicu) + ')' : '') + ' → target <b>' + anH(z.turun.target.v) + '</b> <small style="color:var(--mute)">' + anPct(z.turun.target.v) + ' · ' + esc(z.turun.target.nm) + '</small></div>' : '') +
+    '<div class="anl"><div style="grid-column:1/-1;background:none;padding:0;color:var(--mute)">Level penting (gabungan EMA, Bollinger, Fibonacci, puncak/dasar)</div>' +
+    [0, 1, 2].map((i) => '<div style="border-left:3px solid #ff6b8a">R' + (i + 1) + ' ' + lv(j.R[i]) + '</div><div style="border-left:3px solid #2fe36b">S' + (i + 1) + ' ' + lv(j.S[i]) + '</div>').join('') + '</div>' +
+    '<div class="note" style="margin-top:8px">Harian: ' + j.harian.label + ' (skor ' + j.harian.skor + ', tren ' + j.harian.tren.toLowerCase() + (j.harian.jenuh ? ', ' + j.harian.jenuh.toLowerCase() : '') + ')' + (j.empatJam ? ' · 4 jam: ' + j.empatJam.label + ' (skor ' + j.empatJam.skor + ')' : '') +
+    (j.ubah7 != null ? ' · 7 hari ' + pct(j.ubah7, 1) : '') + (j.ubah30 != null ? ' · 30 hari ' + pct(j.ubah30, 1) : '') + '. Analisa teknikal otomatis dari pola harga, bukan kepastian; berita besar bisa membatalkannya. Bukan saran investasi.</div>';
+}
+document.addEventListener('click', (ev) => { const b = ev.target.closest ? ev.target.closest('#grAn .anh button') : null; if (!b) return; AN.h = +b.dataset.h; anGambar(); });
 
 function renderSeller(v){
   const on = $('slOn');
