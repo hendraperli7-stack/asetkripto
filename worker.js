@@ -5139,14 +5139,17 @@ async function kombLaporan(env, url) {
   let daftar = KOMB_DAFTAR[pasar].slice();
   if (pasar === "KRIPTO") {
     try { const h = (await env.DB.prepare("SELECT DISTINCT pair FROM hold_pos WHERE status = 'OPEN'").all()).results || []; for (const x of h) { const kd = String(x.pair).replace(/_idr$/, "").toUpperCase(); if (!daftar.includes(kd)) daftar.push(kd); } } catch (e) {}
-    daftar = daftar.slice(0, 30);
+    daftar = daftar.slice(0, 32);
   }
+  // dipecah per 8 kode (parameter b) supaya tiap permintaan jauh di bawah batas 50 sub-permintaan Cloudflare
+  const UK = 8, jml = Math.ceil(daftar.length / UK), b = Math.max(0, Math.min(jml - 1, +url.searchParams.get("b") || 0));
+  daftar = daftar.slice(b * UK, b * UK + UK);
   // kurs diambil SEKALI untuk semua koin (batas jumlah permintaan per proses Cloudflare)
   let kurs = 0;
   if (pasar !== "ID") { try { kurs = await ambilKurs(env.DB); } catch (e) {} }
   const hasil = [], gagal = [];
-  for (let i = 0; i < daftar.length; i += 6) {
-    await Promise.all(daftar.slice(i, i + 6).map(async (kode) => {
+  for (let i = 0; i < daftar.length; i += 4) {
+    await Promise.all(daftar.slice(i, i + 4).map(async (kode) => {
       try {
         const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=" + encodeURIComponent(kode) + "&pasar=" + pasar + "&tf=" + tf), { kurs });
         if (!g.ok || !g.komb) { gagal.push(kode); return; }
@@ -5156,7 +5159,7 @@ async function kombLaporan(env, url) {
     }));
   }
   hasil.sort((a, b) => b.skor - a.skor);
-  return { ok: true, pasar, tf, ts: Date.now(), n: hasil.length, gagal, d: hasil };
+  return { ok: true, pasar, tf, ts: Date.now(), b, jml, n: hasil.length, gagal, d: hasil };
 }
 async function grafikHarga(env, url, o = {}) {
   const tfKey = GRAFIK_TF[url.searchParams.get("tf")] ? url.searchParams.get("tf") : "1J", tf = GRAFIK_TF[tfKey];
@@ -7895,12 +7898,16 @@ async function klMuat(paksa){
   const ada = KL.data[ps];
   if (ada && !paksa && Date.now() - ada.dimuat < 10 * 6e4) { klGambar(); return; }
   el.innerHTML = '<div class="empty">Menghitung KDJ + BOLL + RSI + MACD ' + (ps === 'KRIPTO' ? 'koin' : 'saham') + '…</div>';
+  const gabung = { ok: true, pasar: ps, d: [], gagal: [], n: 0, ts: Date.now(), dimuat: Date.now(), proses: true };
   try {
-    const j = await (await fetch('/api/kombinasi?pasar=' + ps)).json();
-    if (!j.ok) throw new Error(j.error || 'gagal');
-    j.dimuat = Date.now(); KL.data[ps] = j;
-  } catch (e) { el.innerHTML = '<div class="empty">Gagal memuat laporan: ' + esc(e.message) + '</div>'; return; }
-  if (KL.pasar === ps) klGambar();
+    for (let b = 0, jml = 1; b < jml; b++) {
+      const j = await (await fetch('/api/kombinasi?pasar=' + ps + '&b=' + b + (paksa ? '&t=' + Math.floor(Date.now() / 6e4) : ''))).json();
+      if (!j.ok) throw new Error(j.error || 'gagal');
+      jml = j.jml || 1; gabung.tf = j.tf; gabung.d = gabung.d.concat(j.d).sort((a, c) => c.skor - a.skor); gabung.gagal = gabung.gagal.concat(j.gagal || []); gabung.n = gabung.d.length; gabung.ts = Math.min(gabung.ts, j.ts);
+      gabung.proses = b < jml - 1; KL.data[ps] = gabung; if (KL.pasar === ps) klGambar();
+    }
+  } catch (e) { if (!gabung.d.length) { el.innerHTML = '<div class="empty">Gagal memuat laporan: ' + esc(e.message) + '</div>'; return; } }
+  gabung.proses = false; if (KL.pasar === ps) klGambar();
 }
 function klGambar(){
   const j = KL.data[KL.pasar]; if (!j) return;
@@ -7921,7 +7928,7 @@ function klGambar(){
   for (const [judul, f, w] of grup) { const x = j.d.filter(f); if (x.length) html += '<div class="klg" style="color:' + w + '">' + judul + ' (' + x.length + ')</div>' + x.map(row).join(''); }
   const tahan = j.d.filter((x) => x.label === 'TAHAN' && !x.jenuh);
   if (tahan.length) html += '<div class="klg" style="color:#ffd23f">TAHAN (' + tahan.length + ')</div><div class="note">' + tahan.map((x) => esc(x.kode)).join(' · ') + '</div>';
-  $('klIsi').innerHTML = html + '<div class="note" style="margin-top:8px">' + j.n + ' ' + (KL.pasar === 'KRIPTO' ? 'koin (termasuk koin HOLD Anda)' : 'saham') + ' · ' + tf + ' · dihitung ' + new Date(j.ts).toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}) + '. Ketuk untuk melihat grafik dan rincian KDJ, BOLL, RSI, MACD.</div>';
+  $('klIsi').innerHTML = html + (j.proses ? '<div class="empty">Menghitung koin berikutnya…</div>' : '') + '<div class="note" style="margin-top:8px">' + (j.gagal && j.gagal.length && !j.proses ? 'Belum ada data: ' + j.gagal.map(esc).join(', ') + '. ' : '') + j.n + ' ' + (KL.pasar === 'KRIPTO' ? 'koin (termasuk koin HOLD Anda)' : 'saham') + ' · ' + tf + ' · dihitung ' + new Date(j.ts).toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}) + '. Ketuk untuk melihat grafik dan rincian KDJ, BOLL, RSI, MACD.</div>';
 }
 document.querySelectorAll('#klSeg button').forEach((b) => b.onclick = () => { KL.pasar = b.dataset.p; klMuat(); });
 $('klRefresh').onclick = () => klMuat(true);
