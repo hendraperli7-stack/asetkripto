@@ -5233,7 +5233,8 @@ async function grafikHarga(env, url, o = {}) {
   }
   if (!rows || rows.length < 3) return { ok: false, error: "grafik " + kode + " belum tersedia" };
   rows.sort((a, b) => a.t - b.t);
-  rows = grafikGabung(rows, tf.agg).slice(-300);
+  // penggabungan candle (agg) hanya untuk saham: Yahoo tidak punya candle 4 jam (60m x 4). Kripto sudah 4H asli dari bursa.
+  rows = grafikGabung(rows, pasar === "US" || pasar === "ID" ? tf.agg : 1).slice(-300);
   let kurs = 1;
   if (pasar !== "ID") { if (o.kurs) kurs = o.kurs; else { try { kurs = await ambilKurs(env.DB); } catch (e) { kurs = 0; } } }
   let komb = null;
