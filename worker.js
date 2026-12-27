@@ -5141,21 +5141,24 @@ async function kombLaporan(env, url) {
     try { const h = (await env.DB.prepare("SELECT DISTINCT pair FROM hold_pos WHERE status = 'OPEN'").all()).results || []; for (const x of h) { const kd = String(x.pair).replace(/_idr$/, "").toUpperCase(); if (!daftar.includes(kd)) daftar.push(kd); } } catch (e) {}
     daftar = daftar.slice(0, 30);
   }
-  const hasil = [];
+  // kurs diambil SEKALI untuk semua koin (batas jumlah permintaan per proses Cloudflare)
+  let kurs = 0;
+  if (pasar !== "ID") { try { kurs = await ambilKurs(env.DB); } catch (e) {} }
+  const hasil = [], gagal = [];
   for (let i = 0; i < daftar.length; i += 6) {
     await Promise.all(daftar.slice(i, i + 6).map(async (kode) => {
       try {
-        const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=" + encodeURIComponent(kode) + "&pasar=" + pasar + "&tf=" + tf));
-        if (!g.ok || !g.komb) return;
+        const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=" + encodeURIComponent(kode) + "&pasar=" + pasar + "&tf=" + tf), { kurs });
+        if (!g.ok || !g.komb) { gagal.push(kode); return; }
         const kali = g.usd && pasar === "KRIPTO" ? g.kurs || 0 : 1;
         hasil.push({ kode, skor: g.komb.skor, label: g.komb.label, tren: g.komb.tren, jenuh: g.komb.jenuh, rsi: g.komb.rsi.v, j: g.komb.kdj.j, pb: g.komb.boll.pb, macd: g.komb.macd.s, harga: g.komb.harga * kali, usd: pasar === "US" });
-      } catch (e) {}
+      } catch (e) { gagal.push(kode); }
     }));
   }
   hasil.sort((a, b) => b.skor - a.skor);
-  return { ok: true, pasar, tf, ts: Date.now(), n: hasil.length, d: hasil };
+  return { ok: true, pasar, tf, ts: Date.now(), n: hasil.length, gagal, d: hasil };
 }
-async function grafikHarga(env, url) {
+async function grafikHarga(env, url, o = {}) {
   const tfKey = GRAFIK_TF[url.searchParams.get("tf")] ? url.searchParams.get("tf") : "1J", tf = GRAFIK_TF[tfKey];
   const pasar = url.searchParams.get("pasar") || "KRIPTO";
   const kode = String(url.searchParams.get("kode") || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 15);
@@ -5197,7 +5200,7 @@ async function grafikHarga(env, url) {
   rows.sort((a, b) => a.t - b.t);
   rows = grafikGabung(rows, tf.agg).slice(-300);
   let kurs = 1;
-  if (pasar !== "ID") { try { kurs = await ambilKurs(env.DB); } catch (e) { kurs = 0; } }
+  if (pasar !== "ID") { if (o.kurs) kurs = o.kurs; else { try { kurs = await ambilKurs(env.DB); } catch (e) { kurs = 0; } } }
   let komb = null;
   try { komb = kombinasi(rows); } catch (e) {}
   return { ok: true, kode, pasar, tf: tfKey, sumber, kurs, usd: pasar !== "ID", komb, c: rows.map((k) => [k.t, k.o, k.h, k.l, k.c, k.v]) };
