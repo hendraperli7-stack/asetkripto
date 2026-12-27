@@ -6344,7 +6344,7 @@ button{font-family:var(--font)}
 
 <div class="foot" id="foot">Paper trading · uang virtual · bukan saran investasi</div>
 
-<div class="txov" id="grOv" style="background:#050816"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
+<div class="txov" id="grOv" style="background:#050816;z-index:90"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
 <div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
 <div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="kb" id="grKb" style="display:none"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
@@ -7577,7 +7577,7 @@ function txRender(){
   }
   $('txList').innerHTML = daftar.length ? daftar.map((x) => {
     const g = x.cost > 0 ? x.pnl / x.cost : (x.pnl_pct || 0); // persen setelah fee, sama dengan hasil Rp
-    return '<div class="txrow" style="--c:' + warnaR(x.robot) + '"><div class="a"><b>' + esc(nmP(x.pair)) + ' <span class="rb">' + esc(x.robot) + '</span></b><b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + pct(g) + '</b></div>' +
+    return '<div class="txrow txGr" data-pair="' + esc(x.pair) + '" style="--c:' + warnaR(x.robot) + ';cursor:pointer"><div class="a"><b>' + esc(nmP(x.pair)) + ' <span class="rb">' + esc(x.robot) + '</span></b><b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + pct(g) + '</b></div>' +
       '<div class="m">' + (x.open ? '🟢 DIPEGANG · beli ' + tglS(x.opened_at) + ' · ' + hp(x.entry, x.pair) + ' → kini ' + hp(x.bid, x.pair) : '✔ SELESAI · ' + tglS(x.opened_at) + ' → ' + tglS(x.closed_at) + ' · ' + hp(x.entry, x.pair) + ' → ' + hp(x.exit, x.pair)) + '</div>' +
       '<div class="m">modal ' + idr(x.cost) + ' · hasil <b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + sidr(x.pnl) + '</b>' + (x.open ? ' (belum dijual)' : '') + '</div>' +
       ((x.why || x.alasan) ? '<div class="m">' + esc(x.open ? x.alasan : (x.why || '')) + '</div>' : '') +
@@ -7653,7 +7653,7 @@ var GZ = { a: 0, n: 0, len: 0, def: 0, min: 12 };
 var GR = { kode: '', pasar: 'KRIPTO', tf: '1J', d: null, sel: null };
 function grBuka(kode, pasar, aksi){ const ab = $('grAksi'); GR.aksi = aksi || null; ab.style.display = 'none'; // digantikan panel beli
   GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; BEL = 'kini'; $('blNom').value = ''; $('blTgt').value = ''; GR.sr = null; belGambar(); grMuat(); }
-function grTutup(){ $('grOv').classList.remove('on'); document.body.style.overflow = ''; }
+function grTutup(){ $('grOv').classList.remove('on'); if (!$('txOv').classList.contains('on')) document.body.style.overflow = ''; }
 // Grafik saham AS tampil dalam dolar, kripto dan saham Indonesia dalam Rupiah
 function grUang(x){ return '$' + (x >= 1 ? x.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : x.toPrecision(4)); }
 function grRp(x){ return GR.usd ? grUang(x) : x >= 1000 ? 'Rp' + Math.round(x).toLocaleString('id-ID') : x >= 1 ? 'Rp' + x.toLocaleString('id-ID', {maximumFractionDigits: 2}) : 'Rp' + x.toPrecision(4).replace('.', ','); }
@@ -7933,6 +7933,14 @@ function klGambar(){
 document.querySelectorAll('#klSeg button').forEach((b) => b.onclick = () => { KL.pasar = b.dataset.p; klMuat(); });
 $('klRefresh').onclick = () => klMuat(true);
 setTimeout(() => klMuat(), 2500);
+
+// ketuk kartu di Semua Transaksi -> buka grafik (tombol di dalam kartu tetap berfungsi sendiri)
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest || ev.target.closest('button, a, input, select')) return;
+  const row = ev.target.closest('.txGr'); if (!row) return;
+  const pr = String(row.dataset.pair || ''), i = pr.indexOf(':');
+  if (i > 0) grBuka(pr.slice(i + 1), pr.slice(0, i)); else grBuka(pr.replace(/_idr$/, '').toUpperCase(), 'KRIPTO');
+});
 
 function renderSeller(v){
   const on = $('slOn');
