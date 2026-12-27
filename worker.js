@@ -5225,8 +5225,12 @@ async function analisaHarga(env, url) {
   const trD = d.tren === "NAIK" ? 2 : d.tren === "TURUN" ? -2 : 0, cr = d.ema ? d.ema.cross : 0;
   const condong = (w) => w >= 2.5 ? "NAIK" : w <= -2.5 ? "TURUN" : "DATAR";
   const w1 = (h ? h.skor : 0) + d.skor * 0.5, w2 = d.skor + (h ? h.skor * 0.5 : 0) + trD * 0.5, w4 = d.skor * 0.5 + trD * 2 + cr * 2;
-  const r1 = R[0], r2 = R[1] || R[0], s1 = S[0], s2 = S[1] || S[0], s3 = S[S.length - 1];
-  const lewat = (p) => R.find((x) => p && x.v > p * 1.01) || R[R.length - 1]; // target harus di atas level pemicu
+  // bila level di atas/bawah kurang, target berikutnya diproyeksikan dari volatilitas 2 minggu
+  const r1 = R[0], s1 = S[0];
+  const r2 = R[1] || (r1 && { v: r1.v * Math.exp(sd * Math.sqrt(hari[1])), nm: "proyeksi volatilitas (belum ada level di atasnya)" });
+  const s2 = S[1] || (s1 && { v: s1.v * Math.exp(-sd * Math.sqrt(hari[1])), nm: "proyeksi volatilitas (belum ada level di bawahnya)" });
+  const s3 = S.length > 2 ? S[S.length - 1] : s2;
+  const lewat = (p) => R.find((x) => p && x.v > p * 1.01) || (p ? { v: Math.max(p, px) * Math.exp(sd * Math.sqrt(hari[2])), nm: "proyeksi volatilitas 1 bulan" } : R[R.length - 1]); // target harus di atas level pemicu
   const em = d.ema || {};
   const hz = [
     { judul: "1 minggu", hari: hari[0], arah: condong(w1), bobot: +w1.toFixed(1), rentang: rentang[0],
@@ -5239,7 +5243,7 @@ async function analisaHarga(env, url) {
       turun: s1 && s2 ? { syarat: "candle harian ditutup di bawah " + s1.nm, pemicu: s1.v, target: s2 } : null },
     { judul: "1 bulan", hari: hari[2], arah: condong(w4), bobot: +w4.toFixed(1), rentang: rentang[2],
       dasar: "tren besar " + (em.nmS || "EMA") + "/" + (em.nmL || "") + " (" + d.tren.toLowerCase() + ")" + (cr ? (cr > 0 ? " · golden cross baru" : " · death cross baru") : ""),
-      naik: R.length ? (d.tren === "NAIK" ? { syarat: "tren naik berlanjut selama harga bertahan di atas " + (em.nmS || "EMA50") + " harian", pemicu: em.pendek, target: R[Math.min(2, R.length - 1)] }
+      naik: R.length ? (d.tren === "NAIK" ? { syarat: "tren naik berlanjut selama harga bertahan di atas " + (em.nmS || "EMA50") + " harian", pemicu: em.pendek, target: R.length > 2 ? R[2] : lewat(R[R.length - 1].v) }
         : px < (em.pendek || 0) ? { syarat: "tren baru dianggap berbalik naik bila harga bertahan di atas " + (em.nmS || "EMA50") + " harian", pemicu: em.pendek, target: lewat(em.pendek) }
         : { syarat: "harga sudah di atas " + (em.nmS || "EMA") + ", tren besar baru berbalik naik bila juga menembus " + (em.nmL || "EMA panjang") + " harian", pemicu: em.panjang, target: lewat(em.panjang) }) : null,
       turun: S.length ? { syarat: "bila " + (s2 ? s2.nm : "support") + " jebol, penurunan bisa berlanjut", pemicu: s2 && s2.v, target: s3 } : null }
