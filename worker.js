@@ -4752,6 +4752,8 @@ async function semuaTransaksiSelesai(env) {
   const db = env.DB;
   await ensureSchema(db);
   const L = 60, j = (x) => holdJ(x || "[]", []) || [];
+  // rincian beli: [harga, jumlah koin/lembar, waktu] per pembelian
+  const RB = (p, b) => Array.isArray(b) && b.length ? b.map((x) => [x.price, x.qty, x.ts]) : (p.qty > 0 && p.entry > 0 ? [[p.entry, p.qty, p.opened_at]] : []);
   const rata = (arr, k) => { const q = arr.reduce((a, b) => a + (b.qty || 0), 0); return q > 0 ? arr.reduce((a, b) => a + (b.price || 0) * (b.qty || 0), 0) / q : null; };
   const NM = { "1J": "1 Jam", "1H": "1 Hari", "2H": "2 Hari", "3H": "3 Hari", "1M": "1 Minggu", US: "Saham Amerika", ID: "Saham Indonesia" };
   const r = await db.batch([
@@ -4766,15 +4768,15 @@ async function semuaTransaksiSelesai(env) {
     db.prepare("SELECT * FROM hsaham_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT " + L)
   ]);
   const out = [];
-  for (const p of r[0].results) out.push({ robot: "BOT UTAMA", pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.entry_reason, why: p.exit_reason });
-  for (const p of r[1].results) out.push({ robot: "TRADER " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
-  for (const p of r[2].results) { const b = j(p.buys), se = j(p.sells); out.push({ robot: "BOLLINGER " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: rata(b), exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.det, why: p.exit_reason }); }
-  for (const p of r[3].results) { const b = j(p.buys), se = j(p.sells); out.push({ robot: "HOLD", pair: p.pair, entry: rata(b), exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: "beli bertahap support", why: p.exit_reason }); }
-  for (const p of r[4].results) out.push({ robot: (NM[p.pasar] || p.pasar).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
-  for (const p of r[5].results) out.push({ robot: "MACD " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
-  for (const p of r[6].results) { const se = j(p.sells); out.push({ robot: "AI SCORE", pair: p.pair, entry: p.entry, exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason }); }
-  for (const p of r[7].results) out.push({ robot: "ROBOT PAUS", pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
-  for (const p of (r[8] && r[8].results) || []) { const b = j(p.buys), se = j(p.sells); out.push({ robot: "HOLD " + (NM[p.pasar] || p.pasar).toUpperCase(), pair: p.pair, entry: rata(b), exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, why: p.exit_reason }); }
+  for (const p of r[0].results) out.push({ rb: RB(p, null), robot: "BOT UTAMA", pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.entry_reason, why: p.exit_reason });
+  for (const p of r[1].results) out.push({ rb: RB(p, null), robot: "TRADER " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
+  for (const p of r[2].results) { const b = j(p.buys), se = j(p.sells); out.push({ rb: RB(p, b), robot: "BOLLINGER " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: rata(b), exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.det, why: p.exit_reason }); }
+  for (const p of r[3].results) { const b = j(p.buys), se = j(p.sells); out.push({ rb: RB(p, b), robot: "HOLD", pair: p.pair, entry: rata(b), exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: "beli bertahap support", why: p.exit_reason }); }
+  for (const p of r[4].results) out.push({ rb: RB(p, null), robot: (NM[p.pasar] || p.pasar).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
+  for (const p of r[5].results) out.push({ rb: RB(p, null), robot: "MACD " + (NM[p.tf] || p.tf).toUpperCase(), pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
+  for (const p of r[6].results) { const se = j(p.sells); out.push({ rb: RB(p, null), robot: "AI SCORE", pair: p.pair, entry: p.entry, exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason }); }
+  for (const p of r[7].results) out.push({ rb: RB(p, null), robot: "ROBOT PAUS", pair: p.pair, entry: p.entry, exit: p.exit, cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, alasan: p.alasan, why: p.exit_reason });
+  for (const p of (r[8] && r[8].results) || []) { const b = j(p.buys), se = j(p.sells); out.push({ rb: RB(p, b), robot: "HOLD " + (NM[p.pasar] || p.pasar).toUpperCase(), pair: p.pair, entry: rata(b), exit: rata(se), cost: p.cost, pnl: p.pnl, pnl_pct: p.pnl_pct, opened_at: p.opened_at, closed_at: p.closed_at, why: p.exit_reason }); }
   out.sort((a, b) => (b.closed_at || 0) - (a.closed_at || 0));
   return { closed: out.slice(0, 200) };
 }
@@ -7547,7 +7549,8 @@ function txBuka(f){ if (typeof f === 'string') TX_F = f; $('txOv').classList.add
 function txTutup(){ $('txOv').classList.remove('on'); document.body.style.overflow = ''; }
 function txDipegang(s){
   const NM = {'1J': '1 JAM', '1H': '1 HARI', '2H': '2 HARI', '3H': '3 HARI', '1M': '1 MINGGU', US: 'SAHAM AMERIKA', ID: 'SAHAM INDONESIA'}, out = [];
-  const add = (robot, p, entry, nilai, tabel) => out.push({ robot, pair: p.pair, entry, bid: p.bid, cost: p.cost, pnl: nilai - p.cost, opened_at: p.opened_at, alasan: p.alasan || p.entry_reason || p.det || '', open: true, id: p.id, tabel });
+  const add = (robot, p, entry, nilai, tabel) => out.push({ robot, pair: p.pair, entry, bid: p.bid, cost: p.cost, pnl: nilai - p.cost, opened_at: p.opened_at, alasan: p.alasan || p.entry_reason || p.det || '', open: true, id: p.id, tabel,
+    qty: p.qty, rb: Array.isArray(p.buys) && p.buys.length ? p.buys.map((x) => [x.price, x.qty, x.ts]) : [[entry, p.qty, p.opened_at]] });
   for (const p of s.open || []) add('BOT UTAMA', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE) + (p.part_proceeds || 0), 'trades');
   for (const p of (s.mtf && s.mtf.open) || []) add('TRADER ' + NM[p.tf], p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE), 'mtf_pos');
   for (const p of (s.bb && s.bb.open) || []) add('BOLLINGER ' + NM[p.tf], p, p.avg, p.qty * p.bid * (1 - s.cfg.FEE) + (p.proceeds || 0), 'bb_pos');
@@ -7579,7 +7582,7 @@ function txRender(){
     const g = x.cost > 0 ? x.pnl / x.cost : (x.pnl_pct || 0); // persen setelah fee, sama dengan hasil Rp
     return '<div class="txrow txGr" data-pair="' + esc(x.pair) + '" style="--c:' + warnaR(x.robot) + ';cursor:pointer"><div class="a"><b>' + esc(nmP(x.pair)) + ' <span class="rb">' + esc(x.robot) + '</span></b><b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + pct(g) + '</b></div>' +
       '<div class="m">' + (x.open ? '🟢 DIPEGANG · beli ' + tglS(x.opened_at) + ' · ' + hp(x.entry, x.pair) + ' → kini ' + hp(x.bid, x.pair) : '✔ SELESAI · ' + tglS(x.opened_at) + ' → ' + tglS(x.closed_at) + ' · ' + hp(x.entry, x.pair) + ' → ' + hp(x.exit, x.pair)) + '</div>' +
-      '<div class="m">modal ' + idr(x.cost) + ' · hasil <b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + sidr(x.pnl) + '</b>' + (x.open ? ' (belum dijual)' : '') + '</div>' +
+      '<div class="m">modal ' + idr(x.cost) + ' · hasil <b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + sidr(x.pnl) + '</b>' + (x.open ? ' (belum dijual)' : '') + '</div>' + txJumlah(x) +
       ((x.why || x.alasan) ? '<div class="m">' + esc(x.open ? x.alasan : (x.why || '')) + '</div>' : '') +
       (x.open && x.id != null && x.tabel ? '<button class="txJual" data-t="' + x.tabel + '" data-id="' + x.id + '" data-nama="' + esc(nmP(x.pair)) + '" data-kini="' + (x.bid || 0) + '" data-hasil="' + x.pnl + '">\u{1F534} Jual manual</button>' + (x.tabel === 'hold_pos' || x.tabel === 'hsaham_pos' ? jtTombol(x.tabel, x.id) + jtInfo(x.tabel, x.id) : '') : '') + '</div>';
   }).join('') : '<div class="empty">' + (TX_SELESAI == null && TX_F !== 'open' ? 'Memuat…' : 'Belum ada transaksi.') + '</div>';
@@ -7941,6 +7944,23 @@ document.addEventListener('click', (ev) => {
   const pr = String(row.dataset.pair || ''), i = pr.indexOf(':');
   if (i > 0) grBuka(pr.slice(i + 1), pr.slice(0, i)); else grBuka(pr.replace(/_idr$/, '').toUpperCase(), 'KRIPTO');
 });
+
+// ===== Jumlah koin / lembar yang dibeli, per harga beli =====
+function txQ(q, pr){
+  const i = String(pr).indexOf(':'), ps = i > 0 ? String(pr).slice(0, i) : 'KRIPTO';
+  if (ps === 'ID') return (q / 100).toLocaleString('id-ID', {maximumFractionDigits: 2}) + ' lot (' + Math.round(q).toLocaleString('id-ID') + ' lembar)';
+  if (ps === 'US') return q.toLocaleString('id-ID', {maximumFractionDigits: 4}) + ' lembar';
+  const d = q >= 1000 ? 0 : q >= 1 ? 4 : 8;
+  return q.toLocaleString('id-ID', {maximumFractionDigits: d}) + ' ' + sym(pr);
+}
+function txJumlah(x){
+  const rb = (x.rb || []).filter((b) => b[1] > 0);
+  if (!rb.length) return '';
+  const tot = rb.reduce((a, b) => a + b[1], 0);
+  let h = '<div class="m">jumlah dibeli <b style="color:#fff">' + txQ(tot, x.pair) + '</b>' + (x.open && x.qty > 0 && Math.abs(x.qty - tot) / tot > 0.001 ? ' · dipegang kini <b style="color:#fff">' + txQ(x.qty, x.pair) + '</b>' : '') + '</div>';
+  if (rb.length > 1) h += '<div class="m" style="padding-left:10px;border-left:2px solid #22306a;margin-top:4px">' + rb.map((b, k) => (k + 1) + '. ' + txQ(b[1], x.pair) + ' @ ' + hp(b[0], x.pair) + (b[2] ? ' <small style="color:var(--mute)">' + tglS(b[2]) + '</small>' : '')).join('<br>') + '</div>';
+  return h;
+}
 
 function renderSeller(v){
   const on = $('slOn');
