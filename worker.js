@@ -5238,7 +5238,9 @@ async function analisaHarga(env, url) {
       turun: s1 && s2 ? { syarat: "candle harian ditutup di bawah " + s1.nm, pemicu: s1.v, target: s2 } : null },
     { judul: "1 bulan", hari: hari[2], arah: condong(w4), bobot: +w4.toFixed(1), rentang: rentang[2],
       dasar: "tren besar " + (em.nmS || "EMA") + "/" + (em.nmL || "") + " (" + d.tren.toLowerCase() + ")" + (cr ? (cr > 0 ? " · golden cross baru" : " · death cross baru") : ""),
-      naik: R.length ? { syarat: em.pendek && px < em.pendek ? "tren baru dianggap berbalik naik bila harga bertahan di atas " + (em.nmS || "EMA50") + " harian" : "tren naik berlanjut selama harga di atas " + (em.nmS || "EMA50") + " harian", pemicu: em.pendek, target: R[Math.min(2, R.length - 1)] } : null,
+      naik: R.length ? (d.tren === "NAIK" ? { syarat: "tren naik berlanjut selama harga bertahan di atas " + (em.nmS || "EMA50") + " harian", pemicu: em.pendek, target: R[Math.min(2, R.length - 1)] }
+        : px < (em.pendek || 0) ? { syarat: "tren baru dianggap berbalik naik bila harga bertahan di atas " + (em.nmS || "EMA50") + " harian", pemicu: em.pendek, target: R[Math.min(2, R.length - 1)] }
+        : { syarat: "harga sudah di atas " + (em.nmS || "EMA") + ", tren besar baru berbalik naik bila juga menembus " + (em.nmL || "EMA panjang") + " harian", pemicu: em.panjang, target: R[Math.min(2, R.length - 1)] }) : null,
       turun: S.length ? { syarat: "bila " + (s2 ? s2.nm : "support") + " jebol, penurunan bisa berlanjut", pemicu: s2 && s2.v, target: s3 } : null }
   ];
   return { ok: true, kode, pasar, kurs, usd: pasar !== "ID", ts: Date.now(), harga: px, volHarian: +(sd * 100).toFixed(2),
@@ -5285,14 +5287,15 @@ async function grafikHarga(env, url, o = {}) {
     // cadangan ke-3: KuCoin, lalu coba OKX sekali lagi (bursa kadang membatasi permintaan sesaat)
     if (!rows && tf.kc) {
       try {
-        const r = await fetch("https://api.kucoin.com/api/v1/market/candles?type=" + tf.kc + "&symbol=" + kode + "-USDT", H);
+        const det = { "15min": 900, "1hour": 3600, "4hour": 14400, "1day": 86400 }[tf.kc], kini = Math.floor(Date.now() / 1e3);
+        const r = await fetch("https://api.kucoin.com/api/v1/market/candles?type=" + tf.kc + "&symbol=" + kode + "-USDT&startAt=" + (kini - det * 305) + "&endAt=" + kini, H);
         if (r.ok) { const d = ((await r.json()) || {}).data || []; if (d.length > 5) { rows = d.slice(0, 300).map((k) => ({ t: +k[0] * 1e3, o: +k[1], c: +k[2], h: +k[3], l: +k[4], v: +k[5] })); sumber = "KuCoin"; } }
       } catch (e) {}
     }
     if (!rows) {
       try {
         await new Promise((ok) => setTimeout(ok, 400));
-        const r = await fetch("https://www.okx.com/api/v5/market/history-candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=100", H);
+        const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=300", H);
         if (r.ok) { const d = (await r.json()).data || []; if (d.length > 5) { rows = d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })); sumber = "OKX"; } }
       } catch (e) {}
     }
