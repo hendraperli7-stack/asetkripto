@@ -5059,6 +5059,102 @@ function grafikGabung(rows, n) {
   }
   return out;
 }
+// ===================== SINYAL KOMBINASI: KDJ + BOLL + RSI + MACD =====================
+// Tiap indikator diberi nilai -2..+2, dijumlah jadi skor -8..+8:
+//   >= +5 KUAT BELI · +2..+4 BELI · -1..+1 TAHAN · -4..-2 JUAL · <= -5 KUAT JUAL
+// Jenuh beli / jenuh jual dicatat terpisah (RSI > 70 / < 30, J > 100 / < 0, harga di luar band).
+var KOMB_LABEL = [[5, "KUAT BELI"], [2, "BELI"], [-1, "TAHAN"], [-4, "JUAL"], [-99, "KUAT JUAL"]];
+function kombEma(v, n) { const a = 2 / (n + 1), out = []; v.forEach((x, i) => out.push(i ? a * x + (1 - a) * out[i - 1] : x)); return out; }
+function kombinasi(rows) {
+  const n = rows.length;
+  if (n < 35) return null;
+  const C = rows.map((k) => k.c), Hh = rows.map((k) => k.h), Lw = rows.map((k) => k.l), z = n - 1;
+  // KDJ (9,3,3)
+  let K = 50, D = 50; const KK = [], DD = [];
+  for (let i = 0; i < n; i++) {
+    const lo = Math.min(...Lw.slice(Math.max(0, i - 8), i + 1)), hi = Math.max(...Hh.slice(Math.max(0, i - 8), i + 1));
+    const rsv = hi > lo ? (C[i] - lo) / (hi - lo) * 100 : 50;
+    K = K * 2 / 3 + rsv / 3; D = D * 2 / 3 + K / 3; KK.push(K); DD.push(D);
+  }
+  const k = KK[z], d = DD[z], j = 3 * k - 2 * d, naikKD = KK[z - 1] <= DD[z - 1] && k > d, turunKD = KK[z - 1] >= DD[z - 1] && k < d;
+  // Konfirmasi: area jenuh baru dihitung kuat kalau arah sudah berbalik (hindari "menangkap pisau jatuh")
+  let sK, tK;
+  if (k < 20 || j < 0) { if (k > d + 1) { sK = 2; tK = naikKD ? "golden cross di area jenuh jual" : "jenuh jual dan K mulai naik"; } else { sK = 0; tK = "jenuh jual tapi masih turun, tunggu K memotong D"; } }
+  else if (k > 80 || j > 100) { if (k < d - 1) { sK = -2; tK = turunKD ? "death cross di area jenuh beli" : "jenuh beli dan K mulai turun"; } else { sK = 0; tK = "jenuh beli tapi tren masih kuat"; } }
+  else if (k > d) { sK = 1; tK = naikKD ? "K memotong D ke atas" : "K di atas D (naik)"; }
+  else { sK = -1; tK = turunKD ? "K memotong D ke bawah" : "K di bawah D (turun)"; }
+  // BOLL (20,2)
+  const g = C.slice(-20), m = g.reduce((a, b) => a + b, 0) / 20, sd = Math.sqrt(g.reduce((a, b) => a + (b - m) * (b - m), 0) / 20);
+  const up = m + 2 * sd, lo = m - 2 * sd, pb = up > lo ? (C[z] - lo) / (up - lo) : 0.5, lebar = m ? (up - lo) / m : 0;
+  let sB, tB;
+  const naikC = C[z] > C[z - 1], turunC = C[z] < C[z - 1];
+  if (pb <= 0.05) { if (naikC && k > d + 1) { sB = 2; tB = "memantul dari band bawah"; } else { sB = 0; tB = "di band bawah tapi belum memantul"; } }
+  else if (pb >= 0.95) { if (turunC && k < d - 1) { sB = -2; tB = "berbalik turun dari band atas"; } else { sB = 0; tB = "menempel band atas, tren masih kuat"; } }
+  else if (pb < 0.4) { sB = 1; tB = "di bawah garis tengah, dekat band bawah"; }
+  else if (pb > 0.6) { sB = -1; tB = "di atas garis tengah, dekat band atas"; }
+  else { sB = 0; tB = "di sekitar garis tengah"; }
+  if (lebar < 0.04) tB += " · band menyempit (siap bergerak besar)";
+  // RSI (14) Wilder
+  let ag = 0, al = 0; const RR = [];
+  for (let i = 1; i < n; i++) {
+    const ch = C[i] - C[i - 1], gn = Math.max(ch, 0), ls = Math.max(-ch, 0);
+    if (i <= 14) { ag += gn / 14; al += ls / 14; } else { ag = (ag * 13 + gn) / 14; al = (al * 13 + ls) / 14; }
+    RR.push(al === 0 ? 100 : 100 - 100 / (1 + ag / al));
+  }
+  const rsi = RR[RR.length - 1], rsiNaik = rsi > RR[RR.length - 4];
+  let sR, tR;
+  if (rsi < 30) { if (rsiNaik) { sR = 2; tR = "di bawah 30 dan mulai naik"; } else { sR = 0; tR = "di bawah 30 (jenuh jual) tapi masih turun"; } }
+  else if (rsi > 70) { if (!rsiNaik) { sR = -2; tR = "di atas 70 dan mulai turun"; } else { sR = 0; tR = "di atas 70 (jenuh beli) tapi masih naik"; } }
+  else if (rsiNaik) { sR = 1; tR = rsi >= 50 ? "di atas 50 dan naik (kuat)" : "naik dari area lemah"; }
+  else { sR = -1; tR = rsi < 50 ? "di bawah 50 dan turun (lemah)" : "turun dari area kuat"; }
+  // MACD (12,26,9)
+  const e12 = kombEma(C, 12), e26 = kombEma(C, 26), DIF = C.map((_, i) => e12[i] - e26[i]), DEA = kombEma(DIF, 9), HI = DIF.map((x, i) => x - DEA[i]);
+  const hist = HI[z], cross = [1, 2, 3].map((b) => Math.sign(HI[z - b + 1]) !== Math.sign(HI[z - b]) ? Math.sign(HI[z - b + 1]) : 0).find((x) => x) || 0;
+  let sM, tM;
+  if (cross > 0) { sM = 2; tM = "golden cross baru (DIF memotong DEA ke atas)"; }
+  else if (cross < 0) { sM = -2; tM = "death cross baru (DIF memotong DEA ke bawah)"; }
+  else if (hist > 0) { const bsr = hist > HI[z - 1]; sM = bsr ? (DIF[z] > 0 ? 2 : 1) : 1; tM = bsr ? "histogram positif dan membesar" + (DIF[z] > 0 ? "" : " (masih di bawah garis nol)") : "histogram positif tapi mengecil"; }
+  else { const bsr = hist < HI[z - 1]; sM = bsr ? (DIF[z] < 0 ? -2 : -1) : -1; tM = bsr ? "histogram negatif dan membesar" + (DIF[z] < 0 ? "" : " (masih di atas garis nol)") : "histogram negatif tapi mengecil"; }
+  // Filter tren EMA50: sinyal KUAT tidak boleh melawan tren besar
+  const e50 = kombEma(C, 50), tren = C[z] > e50[z] && e50[z] > e50[z - 5] ? "NAIK" : C[z] < e50[z] && e50[z] < e50[z - 5] ? "TURUN" : "DATAR";
+  const skor = sK + sB + sR + sM;
+  let label = KOMB_LABEL.find(([b]) => skor >= b)[1], catatan = "";
+  if (tren === "TURUN" && label === "KUAT BELI") { label = "BELI"; catatan = "Skor kuat beli, tapi tren besar masih TURUN (di bawah EMA50): diturunkan jadi BELI, rawan pantulan sesaat."; }
+  if (tren === "NAIK" && label === "KUAT JUAL") { label = "JUAL"; catatan = "Skor kuat jual, tapi tren besar masih NAIK (di atas EMA50): diturunkan jadi JUAL, bisa hanya koreksi."; }
+  const jb = [rsi > 70 && "RSI", (k > 80 || j > 100) && "KDJ", pb >= 0.95 && "BOLL"].filter(Boolean), jj = [rsi < 30 && "RSI", (k < 20 || j < 0) && "KDJ", pb <= 0.05 && "BOLL"].filter(Boolean);
+  const jenuh = jb.length >= 2 ? "JENUH BELI" : jj.length >= 2 ? "JENUH JUAL" : jb.length ? "MULAI JENUH BELI" : jj.length ? "MULAI JENUH JUAL" : "";
+  const r = (x) => +x.toFixed(2);
+  return { skor, label, tren, catatan, jenuh, jenuhOleh: jb.length ? jb : jj, harga: C[z], t: rows[z].t,
+    kdj: { k: r(k), d: r(d), j: r(j), s: sK, t: tK }, boll: { atas: up, tengah: m, bawah: lo, pb: r(pb * 100), lebar: r(lebar * 100), s: sB, t: tB },
+    rsi: { v: r(rsi), s: sR, t: tR }, macd: { dif: DIF[z], dea: DEA[z], hist, s: sM, t: tM } };
+}
+// Laporan: daftar koin / saham dengan sinyal kombinasi (dipakai kartu Laporan Sinyal Kombinasi)
+var KOMB_DAFTAR = {
+  KRIPTO: ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "TRX", "LTC", "PEPE", "POL", "VET", "SUI", "LINK", "AVAX", "DOT", "NEAR", "UNI", "TON", "HYPE"],
+  US: SAHAM.US.slice(0, 20), ID: SAHAM.ID.slice(0, 20)
+};
+async function kombLaporan(env, url) {
+  const pasar = ["KRIPTO", "US", "ID"].includes(url.searchParams.get("pasar")) ? url.searchParams.get("pasar") : "KRIPTO";
+  const tf = GRAFIK_TF[url.searchParams.get("tf")] ? url.searchParams.get("tf") : pasar === "KRIPTO" ? "4J" : "1H";
+  let daftar = KOMB_DAFTAR[pasar].slice();
+  if (pasar === "KRIPTO") {
+    try { const h = (await env.DB.prepare("SELECT DISTINCT pair FROM hold_pos WHERE status = 'OPEN'").all()).results || []; for (const x of h) { const kd = String(x.pair).replace(/_idr$/, "").toUpperCase(); if (!daftar.includes(kd)) daftar.push(kd); } } catch (e) {}
+    daftar = daftar.slice(0, 30);
+  }
+  const hasil = [];
+  for (let i = 0; i < daftar.length; i += 6) {
+    await Promise.all(daftar.slice(i, i + 6).map(async (kode) => {
+      try {
+        const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=" + encodeURIComponent(kode) + "&pasar=" + pasar + "&tf=" + tf));
+        if (!g.ok || !g.komb) return;
+        const kali = g.usd && pasar === "KRIPTO" ? g.kurs || 0 : 1;
+        hasil.push({ kode, skor: g.komb.skor, label: g.komb.label, tren: g.komb.tren, jenuh: g.komb.jenuh, rsi: g.komb.rsi.v, j: g.komb.kdj.j, pb: g.komb.boll.pb, macd: g.komb.macd.s, harga: g.komb.harga * kali, usd: pasar === "US" });
+      } catch (e) {}
+    }));
+  }
+  hasil.sort((a, b) => b.skor - a.skor);
+  return { ok: true, pasar, tf, ts: Date.now(), n: hasil.length, d: hasil };
+}
 async function grafikHarga(env, url) {
   const tfKey = GRAFIK_TF[url.searchParams.get("tf")] ? url.searchParams.get("tf") : "1J", tf = GRAFIK_TF[tfKey];
   const pasar = url.searchParams.get("pasar") || "KRIPTO";
@@ -5102,7 +5198,9 @@ async function grafikHarga(env, url) {
   rows = grafikGabung(rows, tf.agg).slice(-300);
   let kurs = 1;
   if (pasar !== "ID") { try { kurs = await ambilKurs(env.DB); } catch (e) { kurs = 0; } }
-  return { ok: true, kode, pasar, tf: tfKey, sumber, kurs, usd: pasar !== "ID", c: rows.map((k) => [k.t, k.o, k.h, k.l, k.c, k.v]) };
+  let komb = null;
+  try { komb = kombinasi(rows); } catch (e) {}
+  return { ok: true, kode, pasar, tf: tfKey, sumber, kurs, usd: pasar !== "ID", komb, c: rows.map((k) => [k.t, k.o, k.h, k.l, k.c, k.v]) };
 }
 // ===================== DAFTAR PASAR: saham Indonesia, kripto, saham AS, dan terlaris =====================
 // Nama ditulis "KODE:Nama". Kode yang tidak ada datanya di Yahoo otomatis tidak ditampilkan.
@@ -5290,6 +5388,14 @@ var worker_default = {
       }));
       const res = new Response(JSON.stringify({ ok: true, ts: now, harga }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=20" } });
       if (Object.keys(harga).length && ctx && ctx.waitUntil) ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
+      return res;
+    }
+    if (url.pathname === "/api/kombinasi") {
+      const kunci = new Request(url.origin + "/api/kombinasi?" + url.searchParams.toString()), cache = caches.default;
+      const lama = await cache.match(kunci).catch(() => null);
+      if (lama) return lama;
+      const res = new Response(JSON.stringify(await kombLaporan(env, url)), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=600" } });
+      ctx && ctx.waitUntil && ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
       return res;
     }
     if (url.pathname === "/api/grafik") {
@@ -5551,7 +5657,16 @@ button{font-family:var(--font)}
 .txov.on{display:flex}
 .swkh{border:1.5px solid #ffd23f;border-radius:14px;padding:4px 10px;margin:8px 0 10px;background:#ffd23f0d}.swkh .sh{margin:6px 0 2px;color:#ffd23f}.dpc{display:flex;gap:5px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}.dpc::-webkit-scrollbar{display:none}.dpc button{flex:1 0 auto;padding:10px 8px;border-radius:11px;border:1.5px solid #2c3d85;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.dpc button.on{border-color:var(--cyan);background:#0c2a3c;color:#fff}.dpf{display:grid;grid-template-columns:1fr auto;gap:7px;margin:8px 0 4px}.dpf input,.dpf select{min-width:0;font:600 14px var(--font);padding:9px 11px;border-radius:10px;border:1.5px solid #2c3d85;background:#0a1026;color:#fff}.dpr{display:grid;grid-template-columns:32px minmax(0,1fr) 62px auto;align-items:center;gap:9px;padding:10px 2px;border-bottom:1px solid #1d2856;cursor:pointer}.dpr:last-child{border:none}.dpr .ci{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-size:9.5px;font-weight:800;color:#fff;background:var(--c)}.dpr b{display:block;font-size:14.5px}.dpr small{display:block;color:var(--mute);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dpr .r{text-align:right;font-variant-numeric:tabular-nums}.dpr .r small{font-weight:700}.dpr .r small.up{color:var(--green)}.dpr .r small.down{color:var(--red)}.dpr svg{width:62px;height:28px;display:block}.belc{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}#blN{margin-top:0}.belc button{flex:1 1 auto;padding:8px 10px;border-radius:10px;border:1.5px solid #22306a;background:#0a1026;color:#c5cbe6;font:700 12.5px var(--font)}.zmbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}.zmbar span{margin-right:auto;font-size:12px;color:var(--mute)}.zmbar button{min-width:44px;height:38px;padding:0 12px;background:#0a1026;border:1.5px solid #22306a;color:#fff;border-radius:10px;font-weight:800;font-size:17px;touch-action:manipulation}.zmbar button:disabled{opacity:.35}.zmbar button[data-z="0"]{font-size:13px}#curve{touch-action:pan-y}.grbox{position:relative;margin:4px 0 8px}.grbox canvas{width:100%;height:300px;display:block;touch-action:none}
 .grtf{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 10px}.grtf button{background:#0a1026;border:1.5px solid #22306a;color:#c5cbe6;border-radius:10px;padding:8px 0;font-weight:800;font-size:14px}.grtf button.on{border-color:#2fe36b;color:#fff;background:#0c2418}
-.grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
+.grtop{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:2px 0 8px}.grtop b{font-size:24px}.kb{margin:4px 0 10px;padding:12px;border-radius:14px;border:1.5px solid #22306a;background:#0a1026}
+.kb .kbh{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.kb .kbl{font-size:20px;font-weight:900;letter-spacing:.3px}
+.kb .kbj{font-size:11.5px;font-weight:800;padding:3px 8px;border-radius:8px;background:#ffd23f;color:#1a1400}
+.kb .kbbar{position:relative;height:10px;border-radius:6px;margin:10px 0 4px;background:linear-gradient(90deg,#ff4d6d,#ff9a5a 30%,#ffd23f 50%,#8fe36b 70%,#2fe36b)}.kb .kbbar i{position:absolute;top:-4px;width:4px;height:18px;border-radius:2px;background:#fff;box-shadow:0 0 6px #fff}
+.kb .kbsc{display:flex;justify-content:space-between;font-size:10.5px;color:var(--mute)}
+.kb .kbr{display:grid;grid-template-columns:52px 1fr auto;gap:8px;align-items:center;padding:7px 0;border-top:1px solid #1d2856;font-size:12.5px}.kb .kbr b{font-size:13px}.kb .kbr em{font-style:normal;font-weight:800;font-size:12px;padding:2px 7px;border-radius:7px}
+.kbp{background:rgba(47,227,107,.16);color:#2fe36b}.kbn{background:rgba(255,77,109,.16);color:#ff6b8a}.kb0{background:#1d2856;color:#c5cbe6}
+.kl .klg{margin:10px 0 2px;font-size:12.5px;font-weight:800;letter-spacing:.3px}.kl .klr{display:grid;grid-template-columns:minmax(0,1fr) 70px 54px 46px;gap:6px;align-items:center;padding:8px 2px;border-bottom:1px solid #1d2856;font-size:13px;cursor:pointer}
+.kl .klr:active{background:#16204a}.kl .klr small{color:var(--mute);font-size:11px}
+.grsr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px;margin:0 0 8px}.grsr span{display:flex;justify-content:space-between;padding:4px 8px;border-radius:8px;background:#0a1026}.grsr .s b{color:#2fe36b}.grsr .r b{color:#ff6b8a}
 .grinfo{font-size:12.5px;color:var(--mute);min-height:34px;line-height:1.4}
 .dpo{padding:0 2px 11px;border-bottom:1px solid #1d2856}.dpo:last-child{border:none}.dpr.id{border:none;padding-bottom:5px}.dpo small{display:block;font-size:11.5px;line-height:1.4;color:#a9b2d8;margin-bottom:6px}.dpo div{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}.dpa{min-height:40px;border-radius:10px;border:1.5px solid #2c3d85;background:#0a1026;color:#c5cbe6;font:800 13px var(--font);touch-action:manipulation}.dpa.BELI.on{background:#2fe36b;border-color:#2fe36b;color:#04150a}.dpa.JUAL.on{background:#ff4d5e;border-color:#ff4d5e;color:#1a0205}.dpa.TAHAN.on{background:#ffd23f;border-color:#ffd23f;color:#1a1400}.dpa:disabled{opacity:.5}
 .gklik:active{background:#16204a}.wl .wrow.klik{cursor:pointer}.wl .wrow.klik:active{background:#16204a}
@@ -5911,6 +6026,12 @@ button{font-family:var(--font)}
 
 <div class="grid">
   <div class="col">
+    <div class="card" data-tab="home" style="border-color:#38e1ff">
+      <div class="sec"><span>🧭 Laporan Sinyal Kombinasi</span><button id="klRefresh" style="background:none;border:1px solid #22306a;color:#c5cbe6;border-radius:8px;padding:3px 9px;font-size:12px">↻ muat ulang</button></div>
+      <div class="note" style="margin:0 0 8px">KDJ + BOLL + RSI + MACD digabung jadi satu skor BUY / HOLD / SELL, plus deteksi jenuh beli dan jenuh jual.</div>
+      <div class="trseg" id="klSeg" style="grid-template-columns:repeat(3,1fr)"><button type="button" data-p="KRIPTO">Kripto</button><button type="button" data-p="US">Saham AS</button><button type="button" data-p="ID">Indonesia</button></div>
+      <div class="kl" id="klIsi"><div class="empty">Memuat…</div></div>
+    </div>
     <div class="card" data-tab="home" style="border-color:#ff7a1a">
       <div class="sec"><span>🔥 Naik 1–3% · Pembeli Ramai</span><span id="rmAge"></span></div>
       <div id="rmNow"></div>
@@ -6220,7 +6341,7 @@ button{font-family:var(--font)}
 <div class="txov" id="grOv" style="background:#050816"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
 <div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
-<div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
+<div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="kb" id="grKb" style="display:none"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
 <div id="blTgtBox"><input id="blTgt" aria-label="Harga tunggu" inputmode="decimal" autocomplete="off"><div class="belc" id="blS"></div></div>
 <input id="blNom" aria-label="Nominal Rupiah" inputmode="numeric" autocomplete="off"><div class="belc" id="blN"><button type="button" data-v="500.000">500 rb</button><button type="button" data-v="1.000.000">1 jt</button><button type="button" data-v="2.000.000">2 jt</button><button type="button" data-v="5.000.000">5 jt</button></div>
 <button type="button" id="blGo" class="mgo" style="border-color:#2fe36b;background:#0c2418;color:#fff;font-size:15px;padding:13px"></button><div class="note" id="blNote"></div><div id="blAntre"></div></div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
@@ -7558,7 +7679,7 @@ function grSk(x){ return GR.usd ? grUang(x) : x >= 1e9 ? (x / 1e9).toFixed(2).re
 function grJam(t){ const d = new Date(t); return GR.tf === '1H' ? d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) : d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short'}) + ' ' + d.toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}); }
 async function grMuat(){
   document.querySelectorAll('#grTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === GR.tf));
-  $('grInfo').textContent = 'Memuat grafik…'; $('grSr').innerHTML = ''; GR.d = null; GR.sr = null; GR.sel = null; GZ.len = 0; grGambar();
+  $('grInfo').textContent = 'Memuat grafik…'; $('grKb').style.display = 'none'; $('grSr').innerHTML = ''; GR.d = null; GR.sr = null; GR.sel = null; GZ.len = 0; grGambar();
   try {
     const j = await (await fetch('/api/grafik?kode=' + encodeURIComponent(GR.kode) + '&pasar=' + GR.pasar + '&tf=' + GR.tf)).json();
     if (!j.ok) { $('grInfo').textContent = j.error || 'grafik belum tersedia'; return; }
@@ -7585,6 +7706,7 @@ async function grMuat(){
     const sr = GR.sr, sel = (arr, h, cls, piv) => [0, 1, 2].map((i) => '<span class="' + cls + '"><b>' + h + (i + 1) + (piv.has(i) ? '<sup style="color:var(--mute);font-weight:600">p</sup>' : '') + '</b>' + (arr[i] ? grRp(arr[i]) + ' <small style="color:var(--mute)">' + pct(arr[i] / zb.c - 1, 1) + '</small>' : '–') + '</span>');
     const rs = sel(sr.R, 'R', 'r', sr.rp), ss = sel(sr.S, 'S', 's', sr.sp);
     belGambar();
+    kbGambar(j.komb, j.usd && !GR.usd ? (j.kurs || 0) : 1);
     $('grSr').innerHTML = [rs[2], ss[0], rs[1], ss[1], rs[0], ss[2]].join('');
     $('grInfo').innerHTML = posisi + (lebarBB != null ? 'Lebar band ' + (lebarBB * 100).toFixed(1).replace('.', ',') + '%' + (lebarBB < 0.04 ? ' (menyempit, siap bergerak besar)' : '') + '. ' : '') + 'S/R dari titik balik harga di grafik' + (sr.sp.size || sr.rp.size ? ', <sup>p</sup> = dari pivot point karena belum ada titik balik' : '') + '. Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.';
     grGambar();
@@ -7742,6 +7864,65 @@ document.addEventListener('click', async (ev) => {
     load();
   } catch (e) { alert('gagal: ' + e.message); btn.disabled = false; btn.textContent = teks; }
 });
+
+// ===== Sinyal kombinasi KDJ + BOLL + RSI + MACD =====
+var KB_WARNA = {'KUAT BELI': '#2fe36b', BELI: '#8fe36b', TAHAN: '#ffd23f', JUAL: '#ff9a5a', 'KUAT JUAL': '#ff4d6d'};
+function kbNilai(v){ return '<em class="' + (v > 0 ? 'kbp' : v < 0 ? 'kbn' : 'kb0') + '">' + (v > 0 ? '+' : '') + v + '</em>'; }
+function kbGambar(k, kali){
+  const el = $('grKb');
+  if (!k) { el.style.display = 'none'; return; }
+  const w = KB_WARNA[k.label] || '#fff', posisi = (k.skor + 8) / 16 * 100, tf = {'15m': '15 menit', '1J': '1 jam', '4J': '4 jam', '1H': '1 hari'}[GR.tf] || GR.tf;
+  const hp2 = (v) => GR.usd ? '$' + (+v).toLocaleString('en-US', {maximumFractionDigits: 2}) : grRp(v * (kali || 1));
+  el.style.display = ''; el.style.borderColor = w;
+  el.innerHTML = '<div class="kbh"><div><small style="color:var(--mute)">🧭 Sinyal kombinasi · candle ' + tf + '</small><div class="kbl" style="color:' + w + '">' + k.label + ' <span style="font-size:14px;color:#fff">(' + (k.skor > 0 ? '+' : '') + k.skor + ')</span></div></div>' +
+    (k.jenuh ? '<span class="kbj" style="' + (/JUAL/.test(k.jenuh) ? 'background:#38e1ff;color:#001a20' : '') + '">' + k.jenuh + ' · ' + k.jenuhOleh.join('+') + '</span>' : '') + '</div>' +
+    '<div class="kbbar"><i style="left:calc(' + posisi.toFixed(1) + '% - 2px)"></i></div><div class="kbsc"><span>-8 kuat jual</span><span>tahan</span><span>kuat beli +8</span></div>' +
+    '<div style="font-size:12.5px;margin:6px 0 2px">Tren besar (EMA50): <b style="color:' + (k.tren === 'NAIK' ? '#2fe36b' : k.tren === 'TURUN' ? '#ff6b8a' : '#ffd23f') + '">' + k.tren + '</b></div>' +
+    (k.catatan ? '<div style="font-size:12px;color:#ffd23f;margin:2px 0 4px">⚠️ ' + esc(k.catatan) + '</div>' : '') +
+    '<div class="kbr"><b>KDJ</b><span>K ' + k.kdj.k.toFixed(0) + ' · D ' + k.kdj.d.toFixed(0) + ' · J ' + k.kdj.j.toFixed(0) + '<br><small style="color:var(--mute)">' + esc(k.kdj.t) + '</small></span>' + kbNilai(k.kdj.s) + '</div>' +
+    '<div class="kbr"><b>BOLL</b><span>posisi ' + k.boll.pb.toFixed(0) + '% band · lebar ' + k.boll.lebar.toFixed(1).replace('.', ',') + '%<br><small style="color:var(--mute)">' + esc(k.boll.t) + '</small></span>' + kbNilai(k.boll.s) + '</div>' +
+    '<div class="kbr"><b>RSI</b><span>RSI 14: ' + k.rsi.v.toFixed(1).replace('.', ',') + '<br><small style="color:var(--mute)">' + esc(k.rsi.t) + '</small></span>' + kbNilai(k.rsi.s) + '</div>' +
+    '<div class="kbr"><b>MACD</b><span>histogram ' + (k.macd.hist >= 0 ? 'positif' : 'negatif') + '<br><small style="color:var(--mute)">' + esc(k.macd.t) + '</small></span>' + kbNilai(k.macd.s) + '</div>' +
+    '<div class="note" style="margin-top:8px">Skor = jumlah 4 indikator (-2 s/d +2 masing-masing). KUAT BELI / KUAT JUAL tidak diberikan bila melawan tren besar EMA50. ≥ +5 KUAT BELI · +2..+4 BELI · -1..+1 TAHAN · -4..-2 JUAL · ≤ -5 KUAT JUAL. Jenuh dicek dari RSI (70/30), KDJ (K 80/20, J 100/0), dan band BOLL; area jenuh baru dihitung kuat kalau arahnya sudah berbalik. Hanya alat bantu, bukan kepastian.</div>';
+}
+var KL = { pasar: 'KRIPTO', data: {}, muat: false };
+async function klMuat(paksa){
+  const ps = KL.pasar, el = $('klIsi');
+  document.querySelectorAll('#klSeg button').forEach((b) => b.classList.toggle('on', b.dataset.p === ps));
+  const ada = KL.data[ps];
+  if (ada && !paksa && Date.now() - ada.dimuat < 10 * 6e4) { klGambar(); return; }
+  el.innerHTML = '<div class="empty">Menghitung KDJ + BOLL + RSI + MACD ' + (ps === 'KRIPTO' ? 'koin' : 'saham') + '…</div>';
+  try {
+    const j = await (await fetch('/api/kombinasi?pasar=' + ps)).json();
+    if (!j.ok) throw new Error(j.error || 'gagal');
+    j.dimuat = Date.now(); KL.data[ps] = j;
+  } catch (e) { el.innerHTML = '<div class="empty">Gagal memuat laporan: ' + esc(e.message) + '</div>'; return; }
+  if (KL.pasar === ps) klGambar();
+}
+function klGambar(){
+  const j = KL.data[KL.pasar]; if (!j) return;
+  const tf = {'4J': 'candle 4 jam', '1H': 'candle harian', '1J': 'candle 1 jam', '15m': 'candle 15 menit'}[j.tf] || j.tf;
+  const hp2 = (x) => x.usd ? '$' + (+x.harga).toLocaleString('en-US', {maximumFractionDigits: 2}) : grRp(x.harga);
+  const row = (x) => '<div class="klr gklik" data-gk="' + esc(x.kode) + '" data-gp="' + KL.pasar + '"><span><b>' + esc(x.kode) + '</b> <small>' + hp2(x) + '</small>' + (x.jenuh ? '<br><small style="color:' + (/JUAL/.test(x.jenuh) ? '#38e1ff' : '#ffd23f') + '">' + x.jenuh + '</small>' : '') + '<br><small>tren ' + x.tren.toLowerCase() + '</small></span><span style="color:' + (KB_WARNA[x.label] || '#fff') + ';font-weight:800;font-size:12px">' + x.label + '</span><span><small>RSI</small> ' + Math.round(x.rsi) + '</span><b style="text-align:right;color:' + (KB_WARNA[x.label] || '#fff') + '">' + (x.skor > 0 ? '+' : '') + x.skor + '</b></div>';
+  const grup = [
+    ['🟢 KUAT BELI', (x) => x.label === 'KUAT BELI', '#2fe36b'],
+    ['🔴 KUAT JUAL', (x) => x.label === 'KUAT JUAL', '#ff4d6d'],
+    ['🟡 JENUH BELI (rawan turun)', (x) => /JENUH BELI/.test(x.jenuh), '#ffd23f'],
+    ['🔵 JENUH JUAL (rawan pantul naik)', (x) => /JENUH JUAL/.test(x.jenuh), '#38e1ff'],
+    ['BELI', (x) => x.label === 'BELI' && !x.jenuh, '#8fe36b'],
+    ['JUAL', (x) => x.label === 'JUAL' && !x.jenuh, '#ff9a5a']
+  ];
+  const hit = (f) => j.d.filter(f).length;
+  let html = '<div class="kpis" style="grid-template-columns:repeat(4,1fr);margin:6px 0 4px">' +
+    [['Kuat beli', hit(grup[0][1]), '#2fe36b'], ['Kuat jual', hit(grup[1][1]), '#ff4d6d'], ['Jenuh beli', hit(grup[2][1]), '#ffd23f'], ['Jenuh jual', hit(grup[3][1]), '#38e1ff']].map(([t, v, w]) => '<div style="text-align:center;padding:8px 4px;border:1.5px solid ' + w + '55;border-radius:12px"><b style="font-size:20px;color:' + w + '">' + v + '</b><br><small style="color:var(--mute);font-size:11px">' + t + '</small></div>').join('') + '</div>';
+  for (const [judul, f, w] of grup) { const x = j.d.filter(f); if (x.length) html += '<div class="klg" style="color:' + w + '">' + judul + ' (' + x.length + ')</div>' + x.map(row).join(''); }
+  const tahan = j.d.filter((x) => x.label === 'TAHAN' && !x.jenuh);
+  if (tahan.length) html += '<div class="klg" style="color:#ffd23f">TAHAN (' + tahan.length + ')</div><div class="note">' + tahan.map((x) => esc(x.kode)).join(' · ') + '</div>';
+  $('klIsi').innerHTML = html + '<div class="note" style="margin-top:8px">' + j.n + ' ' + (KL.pasar === 'KRIPTO' ? 'koin (termasuk koin HOLD Anda)' : 'saham') + ' · ' + tf + ' · dihitung ' + new Date(j.ts).toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}) + '. Ketuk untuk melihat grafik dan rincian KDJ, BOLL, RSI, MACD.</div>';
+}
+document.querySelectorAll('#klSeg button').forEach((b) => b.onclick = () => { KL.pasar = b.dataset.p; klMuat(); });
+$('klRefresh').onclick = () => klMuat(true);
+setTimeout(() => klMuat(), 2500);
 
 function renderSeller(v){
   const on = $('slOn');
