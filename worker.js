@@ -5047,10 +5047,10 @@ __name(authed, "authed");
 // ===================== GRAFIK HARGA (diketuk dari watchlist) =====================
 // Kripto: candle OKX (cadangan Gate) dalam USDT, dikonversi ke Rupiah. Saham: candle Yahoo.
 var GRAFIK_TF = {
-  "15m": { okx: "15m", gate: "15m", yRange: "1mo", yInt: "15m", agg: 1 },
-  "1J": { okx: "1H", gate: "1h", yRange: "3mo", yInt: "60m", agg: 1 },
-  "4J": { okx: "4H", gate: "4h", yRange: "1y", yInt: "60m", agg: 4 },
-  "1H": { okx: "1Dutc", gate: "1d", yRange: "2y", yInt: "1d", agg: 1 }
+  "15m": { okx: "15m", gate: "15m", kc: "15min", yRange: "1mo", yInt: "15m", agg: 1 },
+  "1J": { okx: "1H", gate: "1h", kc: "1hour", yRange: "3mo", yInt: "60m", agg: 1 },
+  "4J": { okx: "4H", gate: "4h", kc: "4hour", yRange: "1y", yInt: "60m", agg: 4 },
+  "1H": { okx: "1Dutc", gate: "1d", kc: "1day", yRange: "2y", yInt: "1d", agg: 1 }
 };
 function grafikGabung(rows, n) {
   if (n <= 1) return rows;
@@ -5280,6 +5280,20 @@ async function grafikHarga(env, url, o = {}) {
           const d = await r.json();
           if (Array.isArray(d) && d.length > 5) { rows = d.map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2], v: +k[6] })); sumber = "Gate"; }
         }
+      } catch (e) {}
+    }
+    // cadangan ke-3: KuCoin, lalu coba OKX sekali lagi (bursa kadang membatasi permintaan sesaat)
+    if (!rows && tf.kc) {
+      try {
+        const r = await fetch("https://api.kucoin.com/api/v1/market/candles?type=" + tf.kc + "&symbol=" + kode + "-USDT", H);
+        if (r.ok) { const d = ((await r.json()) || {}).data || []; if (d.length > 5) { rows = d.slice(0, 300).map((k) => ({ t: +k[0] * 1e3, o: +k[1], c: +k[2], h: +k[3], l: +k[4], v: +k[5] })); sumber = "KuCoin"; } }
+      } catch (e) {}
+    }
+    if (!rows) {
+      try {
+        await new Promise((ok) => setTimeout(ok, 400));
+        const r = await fetch("https://www.okx.com/api/v5/market/history-candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=100", H);
+        if (r.ok) { const d = (await r.json()).data || []; if (d.length > 5) { rows = d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })); sumber = "OKX"; } }
       } catch (e) {}
     }
   }
