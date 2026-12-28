@@ -8555,7 +8555,7 @@ function omGambar(){
   const j = OM.d; if (!j) return;
   document.querySelectorAll('#omSeg button').forEach((b) => b.classList.toggle('on', b.dataset.p === OM.tab));
   const d = j.d.filter((x) => x.pasar === OM.tab);
-  const hp3 = (x) => x.pasar === 'US' ? '$' + (+x.harga).toLocaleString('en-US', {maximumFractionDigits: 2}) : grRp(x.pasar === 'KRIPTO' ? x.harga * (x.kurs || 1) : x.harga);
+  const hp3 = (x) => x.pasar === 'US' ? '$' + (+x.harga).toLocaleString('en-US', {maximumFractionDigits: 2}) : wprice(x.pasar === 'KRIPTO' ? x.harga * (x.kurs || 1) : x.harga);
   const row = (x) => '<div class="klr gklik" data-gk="' + esc(x.kode) + '" data-gp="' + x.pasar + '" style="grid-template-columns:minmax(0,1fr) 84px 56px"><span><b>' + esc(x.kode) + '</b> <small>' + hp3(x) + '</small><br><small>4j ' + x.sH + ' · harian ' + x.sD + ' · ' + x.yakin.toLowerCase() + (x.cross ? (x.cross > 0 ? ' · ⭐ golden cross' : ' · 💀 death cross') : '') + '</small></span><span style="font-weight:800;font-size:12px;color:' + (OM_W[x.label] || '#fff') + '">' + x.label + '</span><b style="text-align:right;color:' + (OM_W[x.label] || '#fff') + '">' + (x.skor > 0 ? '+' : '') + String(x.skor).replace('.', ',') + '</b></div>';
   let h = '';
   for (const lb of ['KUAT BELI', 'BELI', 'JUAL', 'KUAT JUAL']) { const x = d.filter((y) => y.label === lb); if (x.length) h += '<div class="klg" style="color:' + OM_W[lb] + '">' + lb + ' (' + x.length + ')</div>' + x.map(row).join(''); }
