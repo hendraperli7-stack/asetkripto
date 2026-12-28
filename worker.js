@@ -5239,8 +5239,9 @@ async function saldoAlamat(a) {
   }
   throw new Error("alamat tidak dikenali");
 }
-async function chainData(env) {
-  const db = env.DB, out = { ok: true, ts: Date.now(), btc: {}, eth: {}, paus: [], dompet: [] };
+async function chainData(env, url) {
+  const db = env.DB, out = { ok: true, ts: Date.now(), btc: {}, eth: {}, paus: [], dompet: [], catatan: [] };
+  const tanpaPaus = url && url.searchParams.get("tanpaPaus");
   let kurs = 0, pxBtc = 0, pxEth = 0;
   try { kurs = await ambilKurs(db); } catch (e) {}
   const kerja = [
@@ -5252,7 +5253,7 @@ async function chainData(env) {
     (async () => { try { const r = await fetch("https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT", CHAIN_H); if (r.ok) pxBtc = +((await r.json()).data || [{}])[0].last || 0; } catch (e) {} })(),
     (async () => { try { const r = await fetch("https://www.okx.com/api/v5/market/ticker?instId=ETH-USDT", CHAIN_H); if (r.ok) pxEth = +((await r.json()).data || [{}])[0].last || 0; } catch (e) {} })(),
     // paus: transaksi BTC belum terkonfirmasi yang nilainya >= 50 BTC
-    (async () => { try { const r = await fetch("https://blockchain.info/unconfirmed-transactions?format=json", CHAIN_H); if (r.ok) { const j = await r.json();
+    (async () => { if (tanpaPaus) return; try { const r = await fetch("https://blockchain.info/unconfirmed-transactions?format=json", CHAIN_H); if (!r.ok) out.catatan.push("paus: blockchain.info " + r.status); if (r.ok) { const j = await r.json();
       out.paus = (j.txs || []).map((t) => ({ hash: t.hash, ts: (t.time || 0) * 1e3, btc: (t.out || []).reduce((a, o) => a + (o.value || 0), 0) / 1e8, keluar: (t.out || []).length, masuk: (t.inputs || []).length }))
         .filter((t) => t.btc >= 50).sort((a, b) => b.btc - a.btc).slice(0, 10); out.pausDicek = (j.txs || []).length; } } catch (e) {} })()
   ];
@@ -5595,7 +5596,8 @@ var worker_default = {
       const kunci = new Request(url.origin + "/api/chain?" + url.searchParams.toString()), cache = caches.default;
       const lama = url.searchParams.get("segar") ? null : await cache.match(kunci).catch(() => null);
       if (lama) return lama;
-      const res = new Response(JSON.stringify(await chainData(env)), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=120" } });
+      let isi; try { isi = await chainData(env, url); } catch (e) { isi = { ok: false, error: "blockchain: " + (e && e.message || e) }; }
+      const res = new Response(JSON.stringify(isi), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": isi.ok ? "public, max-age=120" : "no-store" } });
       ctx && ctx.waitUntil && ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
       return res;
     }
