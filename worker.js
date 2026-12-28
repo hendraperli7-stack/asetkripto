@@ -5770,8 +5770,21 @@ var worker_default = {
     }));
   }
 };
+// ===================== VERSI APLIKASI =====================
+var APP_VERSI = "v10";
+var APP_TGL = "28 Des 2026";
+var APP_BARU = [
+  ["⛓️", "Terhubung ke blockchain Bitcoin & Ethereum (baca saja): jaringan, transaksi paus ≥ 50 BTC, saldo dompet dari alamat publik"],
+  ["🔭", "Analisa otomatis 1 minggu · 2 minggu · 1 bulan di setiap grafik: rentang wajar, skenario naik/turun, level R/S"],
+  ["🧭", "Sinyal kombinasi KDJ + BOLL + RSI + MACD + EMA 50/200 + Fibonacci, filter tren, jenuh beli/jual, laporan kuat beli/jual"],
+  ["📈", "Grafik harga di semua tempat (watchlist, HOLD, transaksi, pembeli ramai): Bollinger, S1–S3/R1–R3, EMA 50/200 + golden/death cross, Fibonacci, tombol lapisan"],
+  ["➕", "Cicil beli manual dengan jumlah pilihan sendiri (kripto, saham AS & Indonesia)"],
+  ["✋", "HOLD manual saham AS & Indonesia: hanya Anda yang menjual; tombol Jual manual di setiap posisi"],
+  ["📋", "Semua Transaksi: urut modal terbesar, jumlah koin per harga beli, ketuk untuk buka grafik"],
+  ["🛠️", "Perbaikan: harga koin memakai bursa paling ramai (XANT dll. tidak lagi rugi palsu), grafik kripto 4 jam asli, PRE-PUMP BUYER dihapus, filter spread bot utama 0,3%"]
+];
 var MANIFEST = {
-  name: "Robot AI Hendra Perli \xB7 Kripto & Saham",
+  name: "Robot AI Hendra Perli \xB7 Kripto & Saham " + APP_VERSI,
   short_name: "Robot AI",
   description: "Pusat komando robot AI: kripto, saham Amerika & Indonesia (uang virtual)",
   start_url: "/?src=app",
@@ -6213,7 +6226,7 @@ button{font-family:var(--font)}
   </svg>
   <div class="brand">
     <h1>Bot Kripto <b>Brain</b></h1>
-    <div class="s1"><i><u style="height:5px"></u><u style="height:8px"></u><u style="height:12px"></u></i>Trading AI Otomatis</div>
+    <div class="s1"><i><u style="height:5px"></u><u style="height:8px"></u><u style="height:12px"></u></i>Trading AI Otomatis <button id="verBtn" type="button" style="margin-left:6px;padding:1px 8px;border-radius:999px;border:1.5px solid #ffd23f;background:#1a1400;color:#ffd23f;font-weight:900;font-size:12px;vertical-align:middle">${APP_VERSI}</button></div>
     <div class="s2">Analisis · Sinyal · Eksekusi · 15 Agen AI</div>
   </div>
   <div class="tright">
@@ -8330,6 +8343,20 @@ document.addEventListener('click', async (ev) => { const b = ev.target.closest ?
 $('chRef').onclick = () => chMuat(true);
 setTimeout(() => chMuat(), 3500);
 setInterval(() => { if (!document.hidden) chMuat(); }, 3 * 6e4);
+
+// ===== Versi aplikasi & apa yang baru =====
+var APP_V = { v: '${APP_VERSI}', tgl: '${APP_TGL}', baru: ${JSON.stringify(APP_BARU)} };
+(function(){
+  const ov = document.createElement('div'); ov.className = 'txov'; ov.id = 'verOv'; ov.style.zIndex = 95; ov.style.background = '#050816';
+  ov.innerHTML = '<div class="txhd"><b>🚀 Apa yang baru di ' + APP_V.v + '</b><button id="verX">✕ tutup</button></div><div class="txbody"><div class="note" style="margin:0 0 10px">Bot Kripto Brain ' + APP_V.v + ' · ' + APP_V.tgl + ' · CEO Hendra Perli · ROBOT AI</div>' +
+    APP_V.baru.map(([ik, t]) => '<div style="display:grid;grid-template-columns:30px 1fr;gap:8px;padding:10px 0;border-bottom:1px solid #1d2856;font-size:14px;line-height:1.45"><span style="font-size:20px">' + ik + '</span><span>' + esc(t) + '</span></div>').join('') +
+    '<div class="note" style="margin-top:10px">Semua masih uang virtual. Analisa & sinyal adalah alat bantu, bukan saran investasi.</div></div>';
+  document.body.appendChild(ov);
+  const buka = () => { ov.classList.add('on'); document.body.style.overflow = 'hidden'; }, tutup = () => { ov.classList.remove('on'); document.body.style.overflow = ''; };
+  $('verBtn').onclick = buka; $('verX').onclick = tutup;
+  // tampil sekali otomatis setelah pembaruan ke versi baru
+  try { if (localStorage.getItem('app_versi_lihat') !== APP_V.v) { localStorage.setItem('app_versi_lihat', APP_V.v); setTimeout(buka, 1500); } } catch (e) {}
+})();
 
 function renderSeller(v){
   const on = $('slOn');
