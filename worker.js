@@ -5202,6 +5202,87 @@ async function kombLaporan(env, url) {
 }
 // ===================== ANALISA 1 MINGGU · 2 MINGGU · 1 BULAN (otomatis, setiap grafik) =====================
 // Dasar: candle harian (tren besar, EMA50/200, Bollinger, Fibonacci, volatilitas) + candle 4 jam (momentum jangka pendek).
+// ===================== BLOCKCHAIN (hanya membaca, tanpa private key) =====================
+// BTC: mempool.space (jaringan, biaya, alamat) + blockchain.info (transaksi besar yang sedang lewat / paus)
+// ETH: node publik (gas, blok, saldo alamat). Tidak ada kunci dompet yang disimpan; tidak bisa memindahkan dana.
+var CHAIN_H = { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } };
+var ETH_RPC = ["https://ethereum-rpc.publicnode.com", "https://eth.llamarpc.com"];
+async function ethRpc(method, params) {
+  for (const u of ETH_RPC) {
+    try {
+      const r = await fetch(u, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (j && j.result != null) return j.result;
+    } catch (e) {}
+  }
+  return null;
+}
+function jenisAlamat(a) {
+  a = String(a || "").trim();
+  if (/^0x[0-9a-fA-F]{40}$/.test(a)) return "ETH";
+  if (/^(bc1[02-9ac-hj-np-z]{11,87}|[13][1-9A-HJ-NP-Za-km-z]{25,34})$/.test(a)) return "BTC";
+  return null;
+}
+async function saldoAlamat(a) {
+  const j = jenisAlamat(a);
+  if (j === "BTC") {
+    const r = await fetch("https://mempool.space/api/address/" + a, CHAIN_H);
+    if (!r.ok) throw new Error("mempool.space " + r.status);
+    const x = await r.json(), c = x.chain_stats || {}, m = x.mempool_stats || {};
+    return { jenis: "BTC", saldo: ((c.funded_txo_sum || 0) - (c.spent_txo_sum || 0)) / 1e8, pending: ((m.funded_txo_sum || 0) - (m.spent_txo_sum || 0)) / 1e8, tx: (c.tx_count || 0) + (m.tx_count || 0) };
+  }
+  if (j === "ETH") {
+    const [b, n] = await Promise.all([ethRpc("eth_getBalance", [a, "latest"]), ethRpc("eth_getTransactionCount", [a, "latest"])]);
+    if (b == null) throw new Error("node ETH tidak menjawab");
+    return { jenis: "ETH", saldo: Number(BigInt(b)) / 1e18, pending: 0, tx: n != null ? parseInt(n, 16) : null };
+  }
+  throw new Error("alamat tidak dikenali");
+}
+async function chainData(env) {
+  const db = env.DB, out = { ok: true, ts: Date.now(), btc: {}, eth: {}, paus: [], dompet: [] };
+  let kurs = 0, pxBtc = 0, pxEth = 0;
+  try { kurs = await ambilKurs(db); } catch (e) {}
+  const kerja = [
+    (async () => { try { const r = await fetch("https://mempool.space/api/v1/fees/recommended", CHAIN_H); if (r.ok) out.btc.fee = await r.json(); } catch (e) {} })(),
+    (async () => { try { const r = await fetch("https://mempool.space/api/mempool", CHAIN_H); if (r.ok) { const m = await r.json(); out.btc.mempool = { n: m.count, vMB: +(m.vsize / 1e6).toFixed(1) }; } } catch (e) {} })(),
+    (async () => { try { const r = await fetch("https://mempool.space/api/blocks/tip/height", CHAIN_H); if (r.ok) out.btc.blok = +(await r.text()); } catch (e) {} })(),
+    (async () => { try { const r = await fetch("https://mempool.space/api/v1/difficulty-adjustment", CHAIN_H); if (r.ok) { const d = await r.json(); out.btc.diff = { ubah: +(+d.difficultyChange).toFixed(2), sisa: d.remainingBlocks, tgl: d.estimatedRetargetDate, progres: +(+d.progressPercent).toFixed(1) }; } } catch (e) {} })(),
+    (async () => { try { const [g, b] = await Promise.all([ethRpc("eth_gasPrice", []), ethRpc("eth_blockNumber", [])]); if (g) out.eth.gasGwei = +(parseInt(g, 16) / 1e9).toFixed(2); if (b) out.eth.blok = parseInt(b, 16); } catch (e) {} })(),
+    (async () => { try { const r = await fetch("https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT", CHAIN_H); if (r.ok) pxBtc = +((await r.json()).data || [{}])[0].last || 0; } catch (e) {} })(),
+    (async () => { try { const r = await fetch("https://www.okx.com/api/v5/market/ticker?instId=ETH-USDT", CHAIN_H); if (r.ok) pxEth = +((await r.json()).data || [{}])[0].last || 0; } catch (e) {} })(),
+    // paus: transaksi BTC belum terkonfirmasi yang nilainya >= 50 BTC
+    (async () => { try { const r = await fetch("https://blockchain.info/unconfirmed-transactions?format=json", CHAIN_H); if (r.ok) { const j = await r.json();
+      out.paus = (j.txs || []).map((t) => ({ hash: t.hash, ts: (t.time || 0) * 1e3, btc: (t.out || []).reduce((a, o) => a + (o.value || 0), 0) / 1e8, keluar: (t.out || []).length, masuk: (t.inputs || []).length }))
+        .filter((t) => t.btc >= 50).sort((a, b) => b.btc - a.btc).slice(0, 10); out.pausDicek = (j.txs || []).length; } } catch (e) {} })()
+  ];
+  await Promise.all(kerja);
+  out.kurs = kurs; out.btc.harga = pxBtc; out.eth.harga = pxEth;
+  // dompet milik Anda (alamat publik, disimpan di config)
+  let daftar = [];
+  try { const x = await db.prepare("SELECT v FROM config WHERE k = 'dompet_pantau'").first(); daftar = x ? JSON.parse(x.v) || [] : []; } catch (e) {}
+  out.dompet = await Promise.all(daftar.slice(0, 8).map(async (d) => {
+    try { const s = await saldoAlamat(d.alamat); const px = s.jenis === "BTC" ? pxBtc : pxEth; return { ...d, ...s, nilai: px && kurs ? s.saldo * px * kurs : null }; }
+    catch (e) { return { ...d, jenis: jenisAlamat(d.alamat), error: e.message }; }
+  }));
+  return out;
+}
+async function dompetUbah(env, b) {
+  const db = env.DB;
+  let daftar = [];
+  try { const x = await db.prepare("SELECT v FROM config WHERE k = 'dompet_pantau'").first(); daftar = x ? JSON.parse(x.v) || [] : []; } catch (e) {}
+  const alamat = String(b.alamat || "").trim();
+  if (b.hapus) { daftar = daftar.filter((d) => d.alamat !== alamat); }
+  else {
+    if (!jenisAlamat(alamat)) return { ok: false, error: "alamat tidak dikenali. Masukkan alamat PUBLIK BTC (bc1…, 1…, 3…) atau ETH (0x…, 42 karakter). JANGAN masukkan seed phrase / private key." };
+    if (daftar.some((d) => d.alamat === alamat)) return { ok: false, error: "alamat sudah dipantau" };
+    if (daftar.length >= 8) return { ok: false, error: "maksimal 8 alamat" };
+    try { await saldoAlamat(alamat); } catch (e) { return { ok: false, error: "alamat belum bisa dibaca: " + e.message }; }
+    daftar.push({ alamat, nama: String(b.nama || "").slice(0, 30) || jenisAlamat(alamat) + " " + alamat.slice(0, 6) + "…" + alamat.slice(-4), ts: Date.now() });
+  }
+  await cfgStmt(db, "dompet_pantau", JSON.stringify(daftar)).run();
+  return { ok: true, n: daftar.length };
+}
 async function analisaHarga(env, url) {
   const pasar = ["US", "ID"].includes(url.searchParams.get("pasar")) ? url.searchParams.get("pasar") : "KRIPTO";
   const kode = String(url.searchParams.get("kode") || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 15);
@@ -5510,6 +5591,14 @@ var worker_default = {
       if (Object.keys(harga).length && ctx && ctx.waitUntil) ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
       return res;
     }
+    if (url.pathname === "/api/chain") {
+      const kunci = new Request(url.origin + "/api/chain?" + url.searchParams.toString()), cache = caches.default;
+      const lama = url.searchParams.get("segar") ? null : await cache.match(kunci).catch(() => null);
+      if (lama) return lama;
+      const res = new Response(JSON.stringify(await chainData(env)), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=120" } });
+      ctx && ctx.waitUntil && ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
+      return res;
+    }
     if (url.pathname === "/api/analisa") {
       const kunci = new Request(url.origin + "/api/analisa?" + url.searchParams.toString()), cache = caches.default;
       const lama = await cache.match(kunci).catch(() => null);
@@ -5542,6 +5631,7 @@ var worker_default = {
     }
     if (request.method === "POST" && url.pathname.startsWith("/api/")) {
       if (!authed(request, env)) return json({ error: "kunci salah atau ADMIN_KEY belum dipasang" }, 401);
+      if (url.pathname === "/api/dompet") return json(await dompetUbah(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/toggle") {
         const cfg = await getCfg(env.DB);
         const next = cfg.running === "1" ? "0" : "1";
@@ -6158,6 +6248,19 @@ button{font-family:var(--font)}
 
 <div class="grid">
   <div class="col">
+    <div class="card" data-tab="home" style="border-color:#f7931a">
+      <div class="sec"><span>⛓️ Blockchain</span><button id="chRef" style="background:none;border:1px solid #22306a;color:#c5cbe6;border-radius:8px;padding:3px 9px;font-size:12px">↻ muat ulang</button></div>
+      <div class="note" style="margin:0 0 8px">Data langsung dari jaringan Bitcoin & Ethereum. Hanya membaca: tidak ada private key, tidak bisa memindahkan dana.</div>
+      <div id="chIsi"><div class="empty">Memuat data blockchain…</div></div>
+      <div class="sh" style="margin-top:12px">👛 Dompet saya (alamat publik)</div>
+      <div id="chDompet"></div>
+      <div class="mform" style="margin-top:8px">
+        <input id="chAlamat" aria-label="Alamat dompet" placeholder="Alamat publik BTC (bc1…) atau ETH (0x…)" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <input id="chNama" aria-label="Nama dompet" placeholder="Nama (opsional), mis. Dompet Trust">
+        <button id="chTambah" class="mgo">Pantau dompet ini</button>
+        <div class="note">⚠️ Masukkan <b>alamat publik</b> saja. JANGAN PERNAH memasukkan seed phrase (12/24 kata) atau private key di aplikasi mana pun.</div>
+      </div>
+    </div>
     <div class="card" data-tab="home" style="border-color:#38e1ff">
       <div class="sec"><span>🧭 Laporan Sinyal Kombinasi</span><button id="klRefresh" style="background:none;border:1px solid #22306a;color:#c5cbe6;border-radius:8px;padding:3px 9px;font-size:12px">↻ muat ulang</button></div>
       <div class="note" style="margin:0 0 8px">KDJ + BOLL + RSI + MACD + EMA 50/200 + Fibonacci digabung jadi satu skor BUY / HOLD / SELL, plus deteksi jenuh beli, jenuh jual, dan golden / death cross.</div>
@@ -8153,6 +8256,60 @@ function anGambar(){
     (j.ubah7 != null ? ' · 7 hari ' + pct(j.ubah7, 1) : '') + (j.ubah30 != null ? ' · 30 hari ' + pct(j.ubah30, 1) : '') + '. Analisa teknikal otomatis dari pola harga, bukan kepastian; berita besar bisa membatalkannya. Bukan saran investasi.</div>';
 }
 document.addEventListener('click', (ev) => { const b = ev.target.closest ? ev.target.closest('#grAn .anh button') : null; if (!b) return; AN.h = +b.dataset.h; anGambar(); });
+
+// ===== Blockchain (baca saja) =====
+var CH = { d: null };
+async function chMuat(segar){
+  try {
+    const j = await (await fetch('/api/chain' + (segar ? '?segar=' + Date.now() : ''))).json();
+    if (!j.ok) throw new Error(j.error || 'gagal');
+    CH.d = j; chGambar();
+  } catch (e) { $('chIsi').innerHTML = '<div class="empty">Gagal memuat blockchain: ' + esc(e.message) + '</div>'; }
+}
+function chGambar(){
+  const j = CH.d; if (!j) return;
+  const b = j.btc || {}, e = j.eth || {}, f = b.fee || {}, rp = (usd) => j.kurs && usd ? grSk(usd * j.kurs) : '–';
+  const kotak = (t, v, k) => '<div style="padding:8px;border:1.5px solid #22306a;border-radius:12px;background:#0a1026"><small style="color:var(--mute)">' + t + '</small><br><b style="font-size:15px">' + v + '</b>' + (k ? '<br><small style="color:var(--mute)">' + k + '</small>' : '') + '</div>';
+  const sibuk = f.fastestFee == null ? '' : f.fastestFee >= 50 ? 'sangat ramai' : f.fastestFee >= 15 ? 'ramai' : f.fastestFee >= 5 ? 'normal' : 'sepi';
+  let h = '<div class="sh">₿ Jaringan Bitcoin</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">' +
+    kotak('Blok terakhir', b.blok ? '#' + b.blok.toLocaleString('id-ID') : '–', 'harga BTC ' + (b.harga ? '$' + b.harga.toLocaleString('en-US', {maximumFractionDigits: 0}) : '–')) +
+    kotak('Biaya kirim (cepat)', f.fastestFee != null ? f.fastestFee + ' sat/vB' : '–', f.hourFee != null ? '1 jam: ' + f.hourFee + ' · hemat: ' + f.economyFee + ' · ' + sibuk : '') +
+    kotak('Antrean (mempool)', b.mempool ? b.mempool.n.toLocaleString('id-ID') + ' tx' : '–', b.mempool ? b.mempool.vMB + ' vMB menunggu' : '') +
+    kotak('Penyesuaian difficulty', b.diff ? (b.diff.ubah > 0 ? '+' : '') + String(b.diff.ubah).replace('.', ',') + '%' : '–', b.diff ? b.diff.sisa + ' blok lagi (' + String(b.diff.progres).replace('.', ',') + '%)' : '') + '</div>';
+  h += '<div class="sh" style="margin-top:10px">Ξ Jaringan Ethereum</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">' +
+    kotak('Blok terakhir', e.blok ? '#' + e.blok.toLocaleString('id-ID') : '–', 'harga ETH ' + (e.harga ? '$' + e.harga.toLocaleString('en-US', {maximumFractionDigits: 0}) : '–')) +
+    kotak('Gas', e.gasGwei != null ? String(e.gasGwei).replace('.', ',') + ' gwei' : '–', e.gasGwei != null && e.harga ? 'kirim ETH ≈ Rp' + rp(21000 * e.gasGwei * 1e-9 * e.harga) : '') + '</div>';
+  h += '<div class="sh" style="margin-top:10px">🐋 Transaksi paus BTC yang sedang lewat (≥ 50 BTC)</div>';
+  h += j.paus && j.paus.length ? j.paus.map((t) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto"><span><b>' + t.btc.toLocaleString('id-ID', {maximumFractionDigits: 2}) + ' BTC</b> <small style="color:var(--mute)">≈ ' + (b.harga ? 'Rp' + rp(t.btc * b.harga) : '') + ' · ' + t.masuk + ' input → ' + t.keluar + ' output</small><br><a href="https://mempool.space/tx/' + t.hash + '" target="_blank" rel="noopener" style="color:#38e1ff;font-size:11.5px">' + t.hash.slice(0, 10) + '…' + t.hash.slice(-6) + ' ↗</a></span><small style="color:var(--mute)">' + (t.ts ? new Date(t.ts).toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}) : '') + '</small></div>').join('')
+    : '<div class="empty">Belum ada transaksi ≥ 50 BTC di ' + (j.pausDicek || 0) + ' transaksi terbaru.</div>';
+  h += '<div class="note" style="margin-top:6px">Transaksi besar bisa berarti paus memindahkan BTC ke bursa (sering tanda mau jual) atau sekadar dompet internal bursa. Dilihat bersama sinyal lain, bukan sendirian.</div>';
+  $('chIsi').innerHTML = h;
+  const dp = j.dompet || [];
+  $('chDompet').innerHTML = dp.length ? dp.map((d) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto auto;align-items:center"><span><b>' + esc(d.nama) + '</b> <small style="color:var(--mute)">' + (d.jenis || '') + '</small><br><small style="color:var(--mute)">' + esc(d.alamat.slice(0, 10) + '…' + d.alamat.slice(-6)) + (d.tx != null ? ' · ' + d.tx + ' tx' : '') + '</small></span>' +
+    (d.error ? '<small class="down">' + esc(d.error) + '</small>' : '<span style="text-align:right"><b>' + d.saldo.toLocaleString('id-ID', {maximumFractionDigits: 8}) + ' ' + d.jenis + '</b>' + (d.nilai != null ? '<br><small style="color:var(--mute)">≈ Rp' + grSk(d.nilai) + '</small>' : '') + (d.pending ? '<br><small style="color:#ffd23f">pending ' + d.pending + '</small>' : '') + '</span>') +
+    '<button class="chHapus" data-a="' + esc(d.alamat) + '" style="background:none;border:1px solid #22306a;color:#c5cbe6;border-radius:8px;padding:4px 8px;margin-left:6px">✕</button></div>').join('')
+    : '<div class="empty">Belum ada dompet dipantau.</div>';
+}
+async function chKirim(body){
+  const k = getKey(); if (!k) return null;
+  const r = await fetch('/api/dompet?key=' + encodeURIComponent(k), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { try { localStorage.removeItem('ak_key'); } catch(e) {} }
+  if (!r.ok || !j.ok) { alert(j.error || 'gagal'); return null; }
+  return j;
+}
+$('chTambah').onclick = async () => {
+  const a = $('chAlamat').value.trim(); if (!a) { alert('Isi alamat publik dompet BTC atau ETH.'); return; }
+  if (a.split(/\s+/).length >= 6) { alert('Itu terlihat seperti seed phrase. JANGAN dimasukkan ke mana pun! Yang dibutuhkan hanya alamat publik (bc1… atau 0x…).'); $('chAlamat').value = ''; return; }
+  const btn = $('chTambah'); btn.disabled = true; btn.textContent = 'Memeriksa alamat…';
+  const j = await chKirim({alamat: a, nama: $('chNama').value.trim()});
+  btn.disabled = false; btn.textContent = 'Pantau dompet ini';
+  if (j) { $('chAlamat').value = ''; $('chNama').value = ''; chMuat(true); }
+};
+document.addEventListener('click', async (ev) => { const b = ev.target.closest ? ev.target.closest('.chHapus') : null; if (!b) return; if (!confirm('Berhenti memantau dompet ini?')) return; if (await chKirim({alamat: b.dataset.a, hapus: true})) chMuat(true); });
+$('chRef').onclick = () => chMuat(true);
+setTimeout(() => chMuat(), 3500);
+setInterval(() => { if (!document.hidden) chMuat(); }, 3 * 6e4);
 
 function renderSeller(v){
   const on = $('slOn');
