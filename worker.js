@@ -5302,7 +5302,8 @@ async function dompetUbah(env, b) {
 // Keyakinan TINGGI bila 4 jam & harian searah dan masing-masing |skor| >= 3.
 var OMEGA_TABLE = "CREATE TABLE IF NOT EXISTS omega_cache (pasar TEXT, kode TEXT, data TEXT, ts INTEGER, PRIMARY KEY (pasar, kode))";
 var OMEGA_SIG_TABLE = "CREATE TABLE IF NOT EXISTS omega_sinyal (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, pasar TEXT, kode TEXT, label TEXT, skor REAL, harga REAL, r1 REAL, r7 REAL, r30 REAL, selesai INTEGER DEFAULT 0)";
-var OMEGA_LABEL = [[6, "KUAT BELI"], [3, "BELI"], [-2, "TAHAN"], [-5, "JUAL"], [-99, "KUAT JUAL"]];
+// skor desimal: TAHAN -2,9..+2,9 · JUAL -3..-5,9 · KUAT JUAL <= -6 (simetris dengan BELI / KUAT BELI)
+var OMEGA_LABEL = [[6, "KUAT BELI"], [3, "BELI"], [-2.95, "TAHAN"], [-5.95, "JUAL"], [-99, "KUAT JUAL"]];
 async function omegaSchema(db) { await db.batch([db.prepare(OMEGA_TABLE), db.prepare(OMEGA_SIG_TABLE)]); }
 // REZIM PASAR (Market Regime) dari candle harian: BULL / BEAR / SIDEWAYS / KRISIS
 // KRISIS: jatuh >= 15% dalam 7 hari, atau turun >= 35% dari puncak 90 hari sambil -15% sebulan, atau volatilitas 2x normal sambil -8% seminggu
