@@ -1161,7 +1161,7 @@ async function runCycle(env, source = "cron") {
   }
   if (notif.length) {
     const em = { ENTER: "\u{1F7E2} BELI", EXIT: "\u{1F534} JUAL", TAKE: "\u{1F7E1} JUAL SEPARUH", HOT: "\u{1F433} DIBORONG", EARLY: "\u{1F680} POTENSI PUMP", WHALE: "\u{1F40B} PAUS", BOOM: "\u{1F4A5} VOLUME MELEDAK", NAIK: "\u{1F4C8} NAIK", ERROR: "\u26A0\uFE0F", INFO: "\u{1F514} KABAR", "HATI-HATI": "\u26A0\uFE0F HATI-HATI", NORMAL: "\u2705 NORMAL" };
-    const txt = "\u{1F6A8} <b>Bot Kripto Brain</b>\n\n" + notif.map((n) => em[n.action] + (n.pair && n.pair !== "-" ? " <b>" + sym(n.pair) + "</b>" : " <b>Gangguan sumber harga</b>") + "\n" + String(n.reason).replace(/[<>&]/g, "")).join("\n\n") +
+    const txt = "\u{1F6A8} <b>" + APP_NAMA + " " + APP_VERSI + "</b>\n\n" + notif.map((n) => em[n.action] + (n.pair && n.pair !== "-" ? " <b>" + sym(n.pair) + "</b>" : " <b>Gangguan sumber harga</b>") + "\n" + String(n.reason).replace(/[<>&]/g, "")).join("\n\n") +
       "\n\nEkuitas " + idr(equityNow) + (env.PUBLIC_URL ? "\n" + env.PUBLIC_URL : "");
     await kirimTelegram(env, txt);
   }
@@ -4494,7 +4494,7 @@ async function evaluatorRun(env, db, now, cfg, force = false) {
   if (tot.n < CFG.SIG_MIN_N) tips.push(`\u2139\uFE0F Data v${CFG.SIG_VER} baru ${tot.n}/${CFG.SIG_MIN_N} sinyal, belum cukup untuk kesimpulan.`);
   const best = trades.slice().sort((a, b) => b.pnl - a.pnl)[0], worst = trades.slice().sort((a, b) => a.pnl - b.pnl)[0];
   const lines = [
-    "\u{1F4CB} <b>Rapor Harian \u2014 Bot Kripto Brain</b> (" + day + ")",
+    "\u{1F4CB} <b>Rapor Harian \u2014 " + APP_NAMA + "</b> (" + day + ")",
     "",
     "<b>Sinyal 24 jam:</b> " + today.n + " selesai \xB7 " + today.w + " menang" + (today.n ? " (" + Math.round(today.acc * 100) + "%) \xB7 rata-rata " + P(today.avg) : ""),
     "<b>Trade 24 jam:</b> " + trades.length + " ditutup \xB7 " + tWin + " untung \xB7 PnL " + (tPnl >= 0 ? "+" : "") + idr(tPnl),
@@ -5673,7 +5673,7 @@ var worker_default = {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ chat_id: String(env.TELEGRAM_CHAT_ID).trim(), parse_mode: "HTML",
-              text: "\u{1F6A8} <b>TES ALARM \u2014 Bot Kripto Brain</b>\n\nKalau HP Anda berbunyi, notifikasi sudah siap.\nPesan seperti ini akan masuk setiap bot BELI / JUAL." })
+              text: "\u{1F6A8} <b>TES ALARM \u2014 " + APP_NAMA + "</b>\n\nKalau HP Anda berbunyi, notifikasi sudah siap.\nPesan seperti ini akan masuk setiap bot BELI / JUAL." })
           });
           const j = await r.json().catch(() => ({}));
           if (r.ok && j.ok) return json({ ok: true });
@@ -5771,9 +5771,11 @@ var worker_default = {
   }
 };
 // ===================== VERSI APLIKASI =====================
-var APP_VERSI = "v10";
+var APP_VERSI = "v100";
+var APP_NAMA = "OMEGA MASTER BRAIN";
 var APP_TGL = "28 Des 2026";
 var APP_BARU = [
+  ["Ω", "Nama baru: OMEGA MASTER BRAIN v100 (sebelumnya Bot Kripto Brain v10). Fitur di bawah ini adalah isi v10 yang tetap berlaku."],
   ["⛓️", "Terhubung ke blockchain Bitcoin & Ethereum (baca saja): jaringan, transaksi paus ≥ 50 BTC, saldo dompet dari alamat publik"],
   ["🔭", "Analisa otomatis 1 minggu · 2 minggu · 1 bulan di setiap grafik: rentang wajar, skenario naik/turun, level R/S"],
   ["🧭", "Sinyal kombinasi KDJ + BOLL + RSI + MACD + EMA 50/200 + Fibonacci, filter tren, jenuh beli/jual, laporan kuat beli/jual"],
@@ -5784,7 +5786,7 @@ var APP_BARU = [
   ["🛠️", "Perbaikan: harga koin memakai bursa paling ramai (XANT dll. tidak lagi rugi palsu), grafik kripto 4 jam asli, PRE-PUMP BUYER dihapus, filter spread bot utama 0,3%"]
 ];
 var MANIFEST = {
-  name: "Robot AI Hendra Perli \xB7 Kripto & Saham " + APP_VERSI,
+  name: APP_NAMA + " " + APP_VERSI + " \xB7 Hendra Perli",
   short_name: "Robot AI",
   description: "Pusat komando robot AI: kripto, saham Amerika & Indonesia (uang virtual)",
   start_url: "/?src=app",
@@ -5819,7 +5821,7 @@ var DASHBOARD_HTML = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Robot AI · Kripto &amp; Saham</title>
+<title>OMEGA MASTER BRAIN ${APP_VERSI}</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
@@ -6225,7 +6227,7 @@ button{font-family:var(--font)}
     <path d="M24 52h16l3 8H21z" fill="#7f93bd"/>
   </svg>
   <div class="brand">
-    <h1>Bot Kripto <b>Brain</b></h1>
+    <h1 style="font-size:clamp(17px,5.2vw,24px);line-height:1.02">Ω OMEGA<br><b>MASTER BRAIN</b></h1>
     <div class="s1"><i><u style="height:5px"></u><u style="height:8px"></u><u style="height:12px"></u></i>Trading AI Otomatis <button id="verBtn" type="button" style="margin-left:6px;padding:1px 8px;border-radius:999px;border:1.5px solid #ffd23f;background:#1a1400;color:#ffd23f;font-weight:900;font-size:12px;vertical-align:middle">${APP_VERSI}</button></div>
     <div class="s2">Analisis · Sinyal · Eksekusi · 15 Agen AI</div>
   </div>
@@ -8345,10 +8347,10 @@ setTimeout(() => chMuat(), 3500);
 setInterval(() => { if (!document.hidden) chMuat(); }, 3 * 6e4);
 
 // ===== Versi aplikasi & apa yang baru =====
-var APP_V = { v: '${APP_VERSI}', tgl: '${APP_TGL}', baru: ${JSON.stringify(APP_BARU)} };
+var APP_V = { v: '${APP_VERSI}', nama: '${APP_NAMA}', tgl: '${APP_TGL}', baru: ${JSON.stringify(APP_BARU)} };
 (function(){
   const ov = document.createElement('div'); ov.className = 'txov'; ov.id = 'verOv'; ov.style.zIndex = 95; ov.style.background = '#050816';
-  ov.innerHTML = '<div class="txhd"><b>🚀 Apa yang baru di ' + APP_V.v + '</b><button id="verX">✕ tutup</button></div><div class="txbody"><div class="note" style="margin:0 0 10px">Bot Kripto Brain ' + APP_V.v + ' · ' + APP_V.tgl + ' · CEO Hendra Perli · ROBOT AI</div>' +
+  ov.innerHTML = '<div class="txhd"><b>🚀 Apa yang baru di ' + APP_V.v + '</b><button id="verX">✕ tutup</button></div><div class="txbody"><div class="note" style="margin:0 0 10px">' + APP_V.nama + ' ' + APP_V.v + ' · ' + APP_V.tgl + ' · CEO Hendra Perli · ROBOT AI</div>' +
     APP_V.baru.map(([ik, t]) => '<div style="display:grid;grid-template-columns:30px 1fr;gap:8px;padding:10px 0;border-bottom:1px solid #1d2856;font-size:14px;line-height:1.45"><span style="font-size:20px">' + ik + '</span><span>' + esc(t) + '</span></div>').join('') +
     '<div class="note" style="margin-top:10px">Semua masih uang virtual. Analisa & sinyal adalah alat bantu, bukan saran investasi.</div></div>';
   document.body.appendChild(ov);
