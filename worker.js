@@ -237,10 +237,17 @@ async function fetchGlobalTickers(db, sabar) {
   const errs = Object.entries(gagal).map(([n, x]) => n + " " + x);
   const ex = ["OKX", "KuCoin", "Gate"].find((n) => byEx[n]);
   if (!ex) throw new Error((Object.values(gagal).every((x) => x === "429") ? "bursa sedang membatasi permintaan harga" : "harga dari semua bursa gagal diambil") + " (" + errs.join(", ") + ")");
-  // gabungkan: koin yang tidak ada di bursa utama tetap terbaca dari bursa lain (mis. EDEN hanya di Gate)
+  // gabungkan: koin yang ada di beberapa bursa memakai harga dari bursa yang PALING RAMAI (volume 24 jam terbesar).
+  // Sebelumnya bursa utama selalu menang: saat OKX dibatasi, harga KuCoin yang sepi & tertinggal ikut dipakai
+  // (mis. XANT/ANTX di KuCoin $153 padahal OKX & Gate $157,6) -> nilai posisi & hasil tampak rugi palsu.
+  // Koin yang dikunci ke satu bursa (pisahkanKoinKembar) sudah dihapus dari bursa lain, jadi tidak tertukar.
   const merged = {};
   for (const name of [ex, ...["OKX", "Gate", "KuCoin"].filter((n) => n !== ex)]) {
-    for (const [pair, t] of Object.entries(byEx[name] || {})) if (!merged[pair]) merged[pair] = { ...t, ex: name };
+    for (const [pair, t] of Object.entries(byEx[name] || {})) {
+      const lama = merged[pair];
+      // bursa lain baru menggantikan bila volumenya jauh lebih besar (2x), supaya sumber tidak bolak-balik tiap siklus
+      if (!lama || (t.vol > 0 && t.vol > 2 * (lama.vol || 0))) merged[pair] = { ...t, ex: name };
+    }
   }
   return { tickers: merged, primary: byEx[ex], ex, byEx, errs };
 }
