@@ -5252,13 +5252,31 @@ async function chainData(env, url) {
     (async () => { try { const [g, b] = await Promise.all([ethRpc("eth_gasPrice", []), ethRpc("eth_blockNumber", [])]); if (g) out.eth.gasGwei = +(parseInt(g, 16) / 1e9).toFixed(2); if (b) out.eth.blok = parseInt(b, 16); } catch (e) {} })(),
     (async () => { try { const r = await fetch("https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT", CHAIN_H); if (r.ok) pxBtc = +((await r.json()).data || [{}])[0].last || 0; } catch (e) {} })(),
     (async () => { try { const r = await fetch("https://www.okx.com/api/v5/market/ticker?instId=ETH-USDT", CHAIN_H); if (r.ok) pxEth = +((await r.json()).data || [{}])[0].last || 0; } catch (e) {} })(),
-    // paus: transaksi BTC belum terkonfirmasi yang nilainya >= 50 BTC
-    (async () => { if (tanpaPaus) return; try { const r = await fetch("https://blockchain.info/unconfirmed-transactions?format=json", CHAIN_H); if (!r.ok) out.catatan.push("paus: blockchain.info " + r.status); if (r.ok) { const j = await r.json();
-      out.paus = (j.txs || []).map((t) => ({ hash: t.hash, ts: (t.time || 0) * 1e3, btc: (t.out || []).reduce((a, o) => a + (o.value || 0), 0) / 1e8, keluar: (t.out || []).length, masuk: (t.inputs || []).length }))
-        .filter((t) => t.btc >= 50).sort((a, b) => b.btc - a.btc).slice(0, 10); out.pausDicek = (j.txs || []).length; } } catch (e) {} })()
+    (async () => { try { const r = await fetch("https://mempool.space/api/blocks/tip/hash", CHAIN_H); if (r.ok) out.btc.hash = (await r.text()).trim(); } catch (e) {} })()
   ];
   await Promise.all(kerja);
+  // harga cadangan dari Gate bila OKX sedang membatasi
+  for (const [k, set] of [["BTC", (v) => (pxBtc = v)], ["ETH", (v) => (pxEth = v)]]) {
+    if ((k === "BTC" ? pxBtc : pxEth) > 0) continue;
+    try { const r = await fetch("https://api.gateio.ws/api/v4/spot/tickers?currency_pair=" + k + "_USDT", CHAIN_H); if (r.ok) set(+((await r.json())[0] || {}).last || 0); } catch (e) {}
+  }
   out.kurs = kurs; out.btc.harga = pxBtc; out.eth.harga = pxEth;
+  // PAUS: transaksi >= 50 BTC di blok terbaru (ringkasan blok mempool.space, sekali per blok baru), disimpan 24 jam
+  let ps = { hash: "", d: [] };
+  try { const x = await db.prepare("SELECT v FROM config WHERE k = 'paus_btc'").first(); ps = x ? JSON.parse(x.v) || ps : ps; } catch (e) {}
+  if (!tanpaPaus && out.btc.hash && out.btc.hash !== ps.hash) {
+    try {
+      const r = await fetch("https://mempool.space/api/v1/block/" + out.btc.hash + "/summary", CHAIN_H);
+      if (r.ok) {
+        const tx = await r.json(), now = Date.now();
+        const besar = (Array.isArray(tx) ? tx : []).filter((t) => t.fee > 0 && t.value >= 50e8).sort((a, b) => b.value - a.value).slice(0, 8)
+          .map((t) => ({ hash: t.txid, btc: +(t.value / 1e8).toFixed(4), ts: t.time ? t.time * 1e3 : now, blok: out.btc.blok }));
+        ps = { hash: out.btc.hash, cek: (Array.isArray(tx) ? tx.length : 0), d: besar.concat(ps.d || []).filter((t) => now - t.ts < 864e5).slice(0, 30) };
+        await cfgStmt(db, "paus_btc", JSON.stringify(ps)).run().catch(() => null);
+      } else out.catatan.push("paus: mempool.space " + r.status);
+    } catch (e) { out.catatan.push("paus: " + e.message); }
+  }
+  out.paus = (ps.d || []).slice(0, 12); out.pausDicek = ps.cek || 0;
   // dompet milik Anda (alamat publik, disimpan di config)
   let daftar = [];
   try { const x = await db.prepare("SELECT v FROM config WHERE k = 'dompet_pantau'").first(); daftar = x ? JSON.parse(x.v) || [] : []; } catch (e) {}
@@ -8281,9 +8299,9 @@ function chGambar(){
   h += '<div class="sh" style="margin-top:10px">Ξ Jaringan Ethereum</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">' +
     kotak('Blok terakhir', e.blok ? '#' + e.blok.toLocaleString('id-ID') : '–', 'harga ETH ' + (e.harga ? '$' + e.harga.toLocaleString('en-US', {maximumFractionDigits: 0}) : '–')) +
     kotak('Gas', e.gasGwei != null ? String(e.gasGwei).replace('.', ',') + ' gwei' : '–', e.gasGwei != null && e.harga ? 'kirim ETH ≈ Rp' + rp(21000 * e.gasGwei * 1e-9 * e.harga) : '') + '</div>';
-  h += '<div class="sh" style="margin-top:10px">🐋 Transaksi paus BTC yang sedang lewat (≥ 50 BTC)</div>';
-  h += j.paus && j.paus.length ? j.paus.map((t) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto"><span><b>' + t.btc.toLocaleString('id-ID', {maximumFractionDigits: 2}) + ' BTC</b> <small style="color:var(--mute)">≈ ' + (b.harga ? 'Rp' + rp(t.btc * b.harga) : '') + ' · ' + t.masuk + ' input → ' + t.keluar + ' output</small><br><a href="https://mempool.space/tx/' + t.hash + '" target="_blank" rel="noopener" style="color:#38e1ff;font-size:11.5px">' + t.hash.slice(0, 10) + '…' + t.hash.slice(-6) + ' ↗</a></span><small style="color:var(--mute)">' + (t.ts ? new Date(t.ts).toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'}) : '') + '</small></div>').join('')
-    : '<div class="empty">Belum ada transaksi ≥ 50 BTC di ' + (j.pausDicek || 0) + ' transaksi terbaru.</div>';
+  h += '<div class="sh" style="margin-top:10px">🐋 Transaksi paus BTC 24 jam terakhir (≥ 50 BTC per transaksi)</div>';
+  h += j.paus && j.paus.length ? j.paus.map((t) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto"><span><b>' + t.btc.toLocaleString('id-ID', {maximumFractionDigits: 2}) + ' BTC</b> <small style="color:var(--mute)">≈ ' + (b.harga ? 'Rp' + rp(t.btc * b.harga) : '') + (t.blok ? ' · blok #' + t.blok.toLocaleString('id-ID') : '') + '</small><br><a href="https://mempool.space/tx/' + t.hash + '" target="_blank" rel="noopener" style="color:#38e1ff;font-size:11.5px">' + t.hash.slice(0, 10) + '…' + t.hash.slice(-6) + ' ↗</a></span><small style="color:var(--mute)">' + (t.ts ? tglS(t.ts) : '') + '</small></div>').join('')
+    : '<div class="empty">Belum tercatat transaksi ≥ 50 BTC' + (j.pausDicek ? ' (blok terakhir berisi ' + j.pausDicek.toLocaleString('id-ID') + ' transaksi)' : '') + '. Dicatat setiap ada blok baru (±10 menit).</div>';
   h += '<div class="note" style="margin-top:6px">Transaksi besar bisa berarti paus memindahkan BTC ke bursa (sering tanda mau jual) atau sekadar dompet internal bursa. Dilihat bersama sinyal lain, bukan sendirian.</div>';
   $('chIsi').innerHTML = h;
   const dp = j.dompet || [];
