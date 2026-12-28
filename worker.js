@@ -1000,6 +1000,8 @@ async function runCycle(env, source = "cron") {
     }
     if (mtfOpen.some((p) => p.pair === c.pair)) fails.push("sudah dipegang robot lain");
     { const k7 = konfirmasi7(c.pair); if (!k7.ok) fails.push(k7.note); }
+    // Ω OMEGA: dicek terakhir, hanya untuk koin yang sudah lolos semua syarat lain (hemat permintaan)
+    if (!fails.length) { const og = await omegaGate(env, c.pair, "4J"); c.omega = og.note; if (!og.ok) fails.push(og.note); }
     if (fails.length) {
       filtered++;
       L("RUG CHECK", "BLOCK", c.pair, fails.join(" \xB7 "));
@@ -1023,7 +1025,7 @@ async function runCycle(env, source = "cron") {
       continue;
     }
     const qty = size * (1 - CFG.FEE) / c.ask;
-    const reason = `skor ${c.score} ${c.lbl} \xB7 vol ${c.mult.toFixed(1)}\xD7 \xB7 ${pct(c.chg15)} 15m \xB7 spread ${pct(c.spread)}` + (dw ? ` \xB7 Dewan AI ${dw.total} suara` : "") + (btcDayOk === false ? ` \xB7 BTC turun, peluang 2%+ ${Math.round(peluang2[c.pair] * 100)}%` : "");
+    const reason = (c.omega ? c.omega + " \xB7 " : "") + `skor ${c.score} ${c.lbl} \xB7 vol ${c.mult.toFixed(1)}\xD7 \xB7 ${pct(c.chg15)} 15m \xB7 spread ${pct(c.spread)}` + (dw ? ` \xB7 Dewan AI ${dw.total} suara` : "") + (btcDayOk === false ? ` \xB7 BTC turun, peluang 2%+ ${Math.round(peluang2[c.pair] * 100)}%` : "");
     cash -= size;
     stmts.push(db.prepare(
       "INSERT INTO trades (pair, status, entry, qty, cost, slip_pct, peak, entry_reason, opened_at, sl_pct) VALUES (?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -2032,6 +2034,7 @@ async function holdCycle(env, tickers, notify, semua) {
     if (recent.has(c.pair)) { c.note = "jeda 24 jam setelah keluar"; continue; }
     if (jatahRobot() >= HOLD.MAX_OPEN) { c.note = `maks ${HOLD.MAX_OPEN} koin robot`; continue; }
     { const k7 = konfirmasi7(c.pair); if (!k7.ok) { c.note = k7.note; continue; } }
+    { const og = await omegaGate(env, c.pair, "1H"); if (!og.ok) { c.note = og.note; continue; } c.omega = og.note; }
     const budget = Math.min((cash + posVal() + lainVal) * HOLD.BUDGET_PCT * hatiX(), batasRisikoHold(cash + posVal() + lainVal, c.S, c.sl));
     const size = Math.min(budget * HOLD.SPLIT[0], cash);
     if (size < CFG.MIN_ORDER) { c.note = "kas bersama tidak cukup"; continue; }
@@ -5261,21 +5264,9 @@ async function chainData(env, url) {
     try { const r = await fetch("https://api.gateio.ws/api/v4/spot/tickers?currency_pair=" + k + "_USDT", CHAIN_H); if (r.ok) set(+((await r.json())[0] || {}).last || 0); } catch (e) {}
   }
   out.kurs = kurs; out.btc.harga = pxBtc; out.eth.harga = pxEth;
-  // PAUS: transaksi >= 50 BTC di blok terbaru (ringkasan blok mempool.space, sekali per blok baru), disimpan 24 jam
-  let ps = { hash: "", d: [] };
-  try { const x = await db.prepare("SELECT v FROM config WHERE k = 'paus_btc'").first(); ps = x ? JSON.parse(x.v) || ps : ps; } catch (e) {}
-  if (!tanpaPaus && out.btc.hash && out.btc.hash !== ps.hash) {
-    try {
-      const r = await fetch("https://mempool.space/api/v1/block/" + out.btc.hash + "/summary", CHAIN_H);
-      if (r.ok) {
-        const tx = await r.json(), now = Date.now();
-        const besar = (Array.isArray(tx) ? tx : []).filter((t) => t.fee > 0 && t.value >= 50e8).sort((a, b) => b.value - a.value).slice(0, 8)
-          .map((t) => ({ hash: t.txid, btc: +(t.value / 1e8).toFixed(4), ts: t.time ? t.time * 1e3 : now, blok: out.btc.blok }));
-        ps = { hash: out.btc.hash, cek: (Array.isArray(tx) ? tx.length : 0), d: besar.concat(ps.d || []).filter((t) => now - t.ts < 864e5).slice(0, 30) };
-        await cfgStmt(db, "paus_btc", JSON.stringify(ps)).run().catch(() => null);
-      } else out.catatan.push("paus: mempool.space " + r.status);
-    } catch (e) { out.catatan.push("paus: " + e.message); }
-  }
+  // PAUS: transaksi >= 50 BTC di blok terbaru (sekali per blok baru), disimpan 24 jam
+  let ps = { d: [] };
+  try { ps = tanpaPaus ? ps : (await pausPerbarui(env, out.btc.hash, out.btc.blok)).ps; } catch (e) { out.catatan.push("paus: " + e.message); }
   out.paus = (ps.d || []).slice(0, 12); out.pausDicek = ps.cek || 0;
   // dompet milik Anda (alamat publik, disimpan di config)
   let daftar = [];
@@ -5301,6 +5292,171 @@ async function dompetUbah(env, b) {
   }
   await cfgStmt(db, "dompet_pantau", JSON.stringify(daftar)).run();
   return { ok: true, n: daftar.length };
+}
+// ===================== Ω OMEGA MASTER BRAIN: keputusan gabungan, rapor akurasi, notifikasi =====================
+// Ω = 0,6 × skor kombinasi 4 jam + 0,6 × skor kombinasi harian (masing-masing -11..+11) + konteks pasar:
+//   kripto selain BTC: tren BTC harian NAIK +1 / TURUN -1 · Fear & Greed <= 20 (takut ekstrem) +1 bila harian tidak negatif · >= 80 (euforia) -1
+//   >= +6 KUAT BELI · +3..+5 BELI · -2..+2 TAHAN · -5..-3 JUAL · <= -6 KUAT JUAL
+// Keyakinan TINGGI bila 4 jam & harian searah dan masing-masing |skor| >= 3.
+var OMEGA_TABLE = "CREATE TABLE IF NOT EXISTS omega_cache (pasar TEXT, kode TEXT, data TEXT, ts INTEGER, PRIMARY KEY (pasar, kode))";
+var OMEGA_SIG_TABLE = "CREATE TABLE IF NOT EXISTS omega_sinyal (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, pasar TEXT, kode TEXT, label TEXT, skor REAL, harga REAL, r1 REAL, r7 REAL, r30 REAL, selesai INTEGER DEFAULT 0)";
+var OMEGA_LABEL = [[6, "KUAT BELI"], [3, "BELI"], [-2, "TAHAN"], [-5, "JUAL"], [-99, "KUAT JUAL"]];
+async function omegaSchema(db) { await db.batch([db.prepare(OMEGA_TABLE), db.prepare(OMEGA_SIG_TABLE)]); }
+function omegaHitung(kD, kH, ctx, pasar, kode) {
+  if (!kD && !kH) return null;
+  const sD = kD ? kD.skor : 0, sH = kH ? kH.skor : 0, bagian = [];
+  let adj = 0;
+  if (pasar === "KRIPTO" && kode !== "BTC" && ctx && ctx.btcTren) {
+    const a = ctx.btcTren === "NAIK" ? 1 : ctx.btcTren === "TURUN" ? -1 : 0;
+    if (a) { adj += a; bagian.push(["BTC harian " + ctx.btcTren.toLowerCase(), a]); }
+  }
+  if (pasar === "KRIPTO" && ctx && ctx.fng != null) {
+    if (ctx.fng <= 20 && sD >= 0) { adj += 1; bagian.push(["Fear & Greed " + ctx.fng + " (takut ekstrem, peluang)", 1]); }
+    else if (ctx.fng >= 80) { adj -= 1; bagian.push(["Fear & Greed " + ctx.fng + " (euforia, rawan)", -1]); }
+  }
+  const skor = Math.round((0.6 * sH + 0.6 * sD + adj) * 10) / 10;
+  let label = OMEGA_LABEL.find(([b]) => skor >= b)[1];
+  // pengaman: KUAT tidak diberikan kalau tren harian berlawanan
+  if (label === "KUAT BELI" && kD && kD.tren === "TURUN") label = "BELI";
+  if (label === "KUAT JUAL" && kD && kD.tren === "NAIK") label = "JUAL";
+  const searah = kD && kH && Math.sign(sD) === Math.sign(sH) && Math.abs(sD) >= 3 && Math.abs(sH) >= 3;
+  const lawan = kD && kH && Math.sign(sD) * Math.sign(sH) < 0;
+  const yakin = searah ? "TINGGI" : lawan ? "RENDAH" : "SEDANG";
+  return { skor, label, yakin, sH, sD, lH: kH && kH.label, lD: kD && kD.label, tren: kD && kD.tren, jenuh: (kH && kH.jenuh) || (kD && kD.jenuh) || "",
+    cross: kD && kD.ema ? kD.ema.cross : 0, crossLalu: kD && kD.ema ? kD.ema.lalu : null, harga: kD ? kD.harga : kH.harga, bagian, ts: Date.now() };
+}
+async function omegaKonteks(env) {
+  const db = env.DB, cfg = await getCfg(db), now = Date.now();
+  let ctx = holdJ(cfg.omega_ctx || "null", null);
+  if (ctx && now - ctx.ts < 30 * 6e4) return ctx;
+  ctx = { ts: now, btcTren: null, fng: null };
+  try { const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=BTC&pasar=KRIPTO&tf=1H"), {}); if (g.ok && g.komb) ctx.btcTren = g.komb.tren; } catch (e) {}
+  const fng = holdJ(cfg.fng || "null", null); if (fng && fng.v >= 0) ctx.fng = fng.v;
+  await cfgStmt(db, "omega_ctx", JSON.stringify(ctx)).run().catch(() => null);
+  return ctx;
+}
+async function omegaKode(env, pasar, kode, ctx, kurs) {
+  const ambil = (tf) => grafikHarga(env, new URL("https://x/api/grafik?kode=" + encodeURIComponent(kode) + "&pasar=" + pasar + "&tf=" + tf), { kurs });
+  const [gD, gH] = await Promise.all([ambil("1H"), ambil("4J")]);
+  const o = omegaHitung(gD.ok ? gD.komb : null, gH.ok ? gH.komb : null, ctx, pasar, kode);
+  if (!o) return null;
+  o.pasar = pasar; o.kode = kode; o.kurs = pasar === "ID" ? 1 : kurs;
+  return o;
+}
+function omegaDaftar() {
+  return [...KOMB_DAFTAR.KRIPTO.map((k) => ["KRIPTO", k]), ...KOMB_DAFTAR.US.map((k) => ["US", k]), ...KOMB_DAFTAR.ID.map((k) => ["ID", k])];
+}
+// paus BTC: diperbarui sekali per blok baru, dipakai kartu Blockchain & notifikasi
+async function pausPerbarui(env, tipHash, blok) {
+  const db = env.DB;
+  let ps = { hash: "", d: [] };
+  try { const x = await db.prepare("SELECT v FROM config WHERE k = 'paus_btc'").first(); ps = x ? JSON.parse(x.v) || ps : ps; } catch (e) {}
+  if (!tipHash) { try { const r = await fetch("https://mempool.space/api/blocks/tip/hash", CHAIN_H); if (r.ok) tipHash = (await r.text()).trim(); } catch (e) {} }
+  if (!blok) { try { const r = await fetch("https://mempool.space/api/blocks/tip/height", CHAIN_H); if (r.ok) blok = +(await r.text()); } catch (e) {} }
+  const baru = [];
+  if (tipHash && tipHash !== ps.hash) {
+    const r = await fetch("https://mempool.space/api/v1/block/" + tipHash + "/summary", CHAIN_H);
+    if (r.ok) {
+      const tx = await r.json(), now = Date.now();
+      const besar = (Array.isArray(tx) ? tx : []).filter((t) => t.fee > 0 && t.value >= 50e8).sort((a, b) => b.value - a.value).slice(0, 8)
+        .map((t) => ({ hash: t.txid, btc: +(t.value / 1e8).toFixed(4), ts: t.time ? t.time * 1e3 : now, blok }));
+      const lama = new Set((ps.d || []).map((x) => x.hash));
+      for (const t of besar) if (!lama.has(t.hash)) baru.push(t);
+      ps = { hash: tipHash, cek: Array.isArray(tx) ? tx.length : 0, d: besar.concat(ps.d || []).filter((t) => now - t.ts < 864e5).slice(0, 30) };
+      await cfgStmt(db, "paus_btc", JSON.stringify(ps)).run().catch(() => null);
+    }
+  }
+  return { ps, baru };
+}
+// Siklus OMEGA (cron terpisah tiap 15 menit, supaya tidak membebani siklus bot):
+// 1) hitung OMEGA 6 kode bergiliran -> omega_cache  2) catat sinyal BELI/JUAL (sekali per 24 jam per kode & label)
+// 3) nilai hasil sinyal di +1 / +7 / +30 hari dari candle harian  4) Telegram: KUAT BELI/JUAL baru, golden/death cross harian, paus >= 1000 BTC
+async function omegaCycle(env) {
+  const db = env.DB, now = Date.now(), cfg = await getCfg(db);
+  await omegaSchema(db);
+  let kurs = 0; try { kurs = await ambilKurs(db); } catch (e) {}
+  const ctx = await omegaKonteks(env);
+  const daftar = omegaDaftar();
+  try { const h = (await db.prepare("SELECT DISTINCT pair FROM hold_pos WHERE status = 'OPEN'").all()).results || []; for (const x of h) { const kd = String(x.pair).replace(/_idr$/, "").toUpperCase(); if (!daftar.some(([p, k]) => p === "KRIPTO" && k === kd)) daftar.push(["KRIPTO", kd]); } } catch (e) {}
+  const mulai = (+cfg.omega_giliran || 0) % daftar.length, batch = [];
+  for (let i = 0; i < 6; i++) batch.push(daftar[(mulai + i) % daftar.length]);
+  const hasil = (await Promise.all(batch.map(([p, k]) => omegaKode(env, p, k, ctx, kurs).catch(() => null)))).filter(Boolean);
+  const st = [cfgStmt(db, "omega_giliran", (mulai + 6) % daftar.length), cfgStmt(db, "omega_run", now)];
+  for (const o of hasil) st.push(db.prepare("INSERT INTO omega_cache (pasar, kode, data, ts) VALUES (?, ?, ?, ?) ON CONFLICT(pasar, kode) DO UPDATE SET data = excluded.data, ts = excluded.ts").bind(o.pasar, o.kode, JSON.stringify(o), now));
+  // catat sinyal
+  const pesan = [];
+  for (const o of hasil) {
+    if (o.label === "TAHAN") continue;
+    const ada = await db.prepare("SELECT id FROM omega_sinyal WHERE pasar = ? AND kode = ? AND label = ? AND ts > ?").bind(o.pasar, o.kode, o.label, now - 864e5).first();
+    if (ada) continue;
+    st.push(db.prepare("INSERT INTO omega_sinyal (ts, pasar, kode, label, skor, harga) VALUES (?, ?, ?, ?, ?, ?)").bind(now, o.pasar, o.kode, o.label, o.skor, o.harga));
+    if (/KUAT/.test(o.label)) pesan.push((o.label === "KUAT BELI" ? "\u{1F7E2}" : "\u{1F534}") + " <b>" + o.label + "</b> " + (o.pasar === "KRIPTO" ? "" : o.pasar === "US" ? "\u{1F1FA}\u{1F1F8} " : "\u{1F1EE}\u{1F1E9} ") + "<b>" + o.kode + "</b> \xB7 \u03A9 " + o.skor + " \xB7 keyakinan " + o.yakin.toLowerCase() + "\n4 jam " + o.lH + " (" + o.sH + ") \xB7 harian " + o.lD + " (" + o.sD + ") \xB7 tren " + String(o.tren || "").toLowerCase() + (o.jenuh ? " \xB7 " + o.jenuh.toLowerCase() : ""));
+  }
+  // golden / death cross harian (sekali per 7 hari per kode)
+  let cr = holdJ(cfg.omega_cross || "{}", {}) || {};
+  for (const o of hasil) {
+    if (!o.cross || o.crossLalu == null || o.crossLalu > 1) continue;
+    const key = o.pasar + ":" + o.kode;
+    if (cr[key] && now - cr[key] < 7 * 864e5) continue;
+    cr[key] = now;
+    pesan.push((o.cross > 0 ? "\u2B50 <b>GOLDEN CROSS</b>" : "\u{1F480} <b>DEATH CROSS</b>") + " harian <b>" + o.kode + "</b> \xB7 EMA50 memotong EMA200 ke " + (o.cross > 0 ? "atas" : "bawah"));
+  }
+  st.push(cfgStmt(db, "omega_cross", JSON.stringify(cr)));
+  // nilai hasil sinyal: maks 4 kode per siklus, pakai candle harian (close di hari ke-1 / 7 / 30)
+  try {
+    const due = (await db.prepare("SELECT * FROM omega_sinyal WHERE selesai = 0 AND ((r1 IS NULL AND ts < ?) OR (r7 IS NULL AND ts < ?) OR (r30 IS NULL AND ts < ?)) ORDER BY ts LIMIT 40").bind(now - 864e5, now - 7 * 864e5, now - 30 * 864e5).all()).results || [];
+    const kel = {}; for (const x of due) (kel[x.pasar + ":" + x.kode] = kel[x.pasar + ":" + x.kode] || []).push(x);
+    for (const key of Object.keys(kel).slice(0, 4)) {
+      const [pasar, kode] = key.split(":");
+      const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=" + kode + "&pasar=" + pasar + "&tf=1H"), { kurs });
+      if (!g.ok) continue;
+      const C = g.c; // [t, o, h, l, c]
+      const tutupPada = (t) => { let v = null; for (const k of C) { if (k[0] <= t) v = k[4]; else break; } return v; };
+      for (const x of kel[key]) {
+        const upd = {};
+        for (const [kol, d] of [["r1", 1], ["r7", 7], ["r30", 30]]) if (x[kol] == null && now - x.ts > d * 864e5) { const v = tutupPada(x.ts + d * 864e5); if (v && x.harga) upd[kol] = v / x.harga - 1; }
+        if (!Object.keys(upd).length) continue;
+        const r30 = upd.r30 != null ? upd.r30 : x.r30;
+        st.push(db.prepare("UPDATE omega_sinyal SET r1 = COALESCE(?, r1), r7 = COALESCE(?, r7), r30 = COALESCE(?, r30), selesai = ? WHERE id = ?").bind(upd.r1 ?? null, upd.r7 ?? null, upd.r30 ?? null, r30 != null ? 1 : 0, x.id));
+      }
+    }
+  } catch (e) { console.error("omega nilai", e); }
+  // paus BTC >= 1000 BTC
+  try {
+    const { baru } = await pausPerbarui(env);
+    for (const t of baru.filter((t) => t.btc >= 1000)) pesan.push("\u{1F40B} <b>PAUS BTC</b> " + t.btc.toLocaleString("id-ID", { maximumFractionDigits: 0 }) + " BTC berpindah (blok #" + t.blok + ")\nhttps://mempool.space/tx/" + t.hash);
+  } catch (e) {}
+  await db.batch(st);
+  if (pesan.length) await kirimTelegram(env, "\u03A9 <b>" + APP_NAMA + " " + APP_VERSI + "</b>\n\n" + pesan.join("\n\n") + "\n\n<i>Alat bantu, bukan saran investasi.</i>" + (env.PUBLIC_URL ? "\n" + env.PUBLIC_URL : ""));
+  return { n: hasil.length, pesan: pesan.length };
+}
+// ringkasan untuk kartu Ω di Beranda: hasil terbaru + rapor akurasi
+async function omegaRingkas(env) {
+  const db = env.DB, now = Date.now();
+  await omegaSchema(db);
+  const cache = ((await db.prepare("SELECT data FROM omega_cache WHERE ts > ?").bind(now - 6 * 36e5).all()).results || []).map((r) => holdJ(r.data, null)).filter(Boolean);
+  const sig = (await db.prepare("SELECT label, COUNT(*) n, SUM(r1 IS NOT NULL) n1, SUM(r7 IS NOT NULL) n7, SUM(r30 IS NOT NULL) n30, " +
+    "SUM(CASE WHEN r1 IS NULL THEN 0 WHEN label LIKE '%BELI' THEN (r1 > 0.01) ELSE (r1 < -0.01) END) b1, AVG(r1) a1, " +
+    "SUM(CASE WHEN r7 IS NULL THEN 0 WHEN label LIKE '%BELI' THEN (r7 > 0.01) ELSE (r7 < -0.01) END) b7, AVG(r7) a7, " +
+    "SUM(CASE WHEN r30 IS NULL THEN 0 WHEN label LIKE '%BELI' THEN (r30 > 0.01) ELSE (r30 < -0.01) END) b30, AVG(r30) a30 FROM omega_sinyal GROUP BY label").all()).results || [];
+  const terbaru = (await db.prepare("SELECT ts, pasar, kode, label, skor, harga, r1, r7, r30 FROM omega_sinyal ORDER BY ts DESC LIMIT 12").all()).results || [];
+  const cfg = await getCfg(db);
+  return { ok: true, ts: now, run: +cfg.omega_run || 0, ctx: holdJ(cfg.omega_ctx || "null", null), d: cache.sort((a, b) => b.skor - a.skor), rapor: sig, terbaru };
+}
+// pengaman beli bot: OMEGA cepat dari candle 4 jam (bot utama) / harian (HOLD). Maks 3 pengecekan per siklus.
+var OMEGA_GATE = { n: 0, ts: 0 };
+async function omegaGate(env, pair, tf) {
+  const now = Date.now();
+  if (now - OMEGA_GATE.ts > 6e4) { OMEGA_GATE.ts = now; OMEGA_GATE.n = 0; }
+  if (OMEGA_GATE.n >= 3) return { ok: true, note: "OMEGA belum dicek (batas per siklus)" };
+  OMEGA_GATE.n++;
+  const kode = String(pair).replace(/_idr$/, "").toUpperCase();
+  try {
+    const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=" + kode + "&pasar=KRIPTO&tf=" + tf), {});
+    if (!g.ok || !g.komb) return { ok: true, note: "OMEGA: data candle belum ada" };
+    const k = g.komb, blok = k.skor <= -3 || (k.tren === "TURUN" && k.skor < 2);
+    return { ok: !blok, skor: k.skor, label: k.label, note: "OMEGA " + (tf === "4J" ? "4 jam" : "harian") + " " + k.label + " (" + k.skor + ", tren " + k.tren.toLowerCase() + ")" + (blok ? " \u2192 tidak beli" : "") };
+  } catch (e) { return { ok: true, note: "OMEGA gagal dicek: " + e.message }; }
 }
 async function analisaHarga(env, url) {
   const pasar = ["US", "ID"].includes(url.searchParams.get("pasar")) ? url.searchParams.get("pasar") : "KRIPTO";
@@ -5355,7 +5511,9 @@ async function analisaHarga(env, url) {
         : { syarat: "harga sudah di atas " + (em.nmS || "EMA") + ", tren besar baru berbalik naik bila juga menembus " + (em.nmL || "EMA panjang") + " harian", pemicu: em.panjang, target: lewat(em.panjang) }) : null,
       turun: S.length ? { syarat: "bila " + (s2 ? s2.nm : "support") + " jebol, penurunan bisa berlanjut", pemicu: s2 && s2.v, target: s3 } : null }
   ];
-  return { ok: true, kode, pasar, kurs, usd: pasar !== "ID", ts: Date.now(), harga: px, volHarian: +(sd * 100).toFixed(2),
+  let omega = null;
+  try { const ctx = await omegaKonteks(env); omega = omegaHitung(d, h, ctx, pasar, kode); } catch (e) {}
+  return { ok: true, kode, pasar, kurs, usd: pasar !== "ID", ts: Date.now(), harga: px, volHarian: +(sd * 100).toFixed(2), omega,
     harian: { skor: d.skor, label: d.label, tren: d.tren, jenuh: d.jenuh, rsi: d.rsi.v }, empatJam: h ? { skor: h.skor, label: h.label, tren: h.tren, rsi: h.rsi.v } : null,
     R, S, hz, ubah7: n > 7 ? px / C[n - 8] - 1 : null, ubah30: n > 30 ? px / C[n - 31] - 1 : null };
 }
@@ -5610,6 +5768,9 @@ var worker_default = {
       if (Object.keys(harga).length && ctx && ctx.waitUntil) ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
       return res;
     }
+    if (url.pathname === "/api/omega") {
+      try { return json(await omegaRingkas(env)); } catch (e) { return json({ ok: false, error: e.message }, 500); }
+    }
     if (url.pathname === "/api/chain") {
       const kunci = new Request(url.origin + "/api/chain?" + url.searchParams.toString()), cache = caches.default;
       const lama = url.searchParams.get("segar") ? null : await cache.match(kunci).catch(() => null);
@@ -5764,6 +5925,8 @@ var worker_default = {
     return new Response("Not found", { status: 404 });
   },
   async scheduled(event, env, ctx) {
+    // cron OMEGA terpisah (menit 7/22/37/52) supaya beban siklus bot tidak bertambah
+    if (event && event.cron && event.cron !== "*/5 * * * *") { ctx.waitUntil(omegaCycle(env).catch((e) => console.error("omega", e))); return; }
     ctx.waitUntil(runCycle(env, "cron").catch(async (e) => {
       console.error("siklus", e);
       try { await dokterRun(env, { now: Date.now(), darurat: { k: "siklus", msg: e.message } }); } catch (e2) { console.error("dokter", e2); }
@@ -5775,7 +5938,11 @@ var APP_VERSI = "v100";
 var APP_NAMA = "OMEGA MASTER BRAIN";
 var APP_TGL = "28 Des 2026";
 var APP_BARU = [
-  ["Ω", "Nama baru: OMEGA MASTER BRAIN v100 (sebelumnya Bot Kripto Brain v10). Fitur di bawah ini adalah isi v10 yang tetap berlaku."],
+  ["Ω", "Nama baru: OMEGA MASTER BRAIN v100 (sebelumnya Bot Kripto Brain v10)"],
+  ["🧠", "Keputusan OMEGA: satu keputusan KUAT BELI / BELI / TAHAN / JUAL / KUAT JUAL per koin & saham, gabungan 4 jam + harian + tren BTC + Fear & Greed, dengan tingkat keyakinan"],
+  ["📊", "Rapor akurasi OMEGA: setiap sinyal dicatat dan dinilai otomatis setelah 1, 7, 30 hari"],
+  ["🛡️", "Bot utama & HOLD otomatis hanya membeli bila OMEGA tidak menolak (skor 4 jam / harian tidak negatif & tidak melawan tren)"],
+  ["📲", "Telegram otomatis: KUAT BELI / KUAT JUAL baru, golden / death cross harian, paus BTC ≥ 1.000 BTC"],
   ["⛓️", "Terhubung ke blockchain Bitcoin & Ethereum (baca saja): jaringan, transaksi paus ≥ 50 BTC, saldo dompet dari alamat publik"],
   ["🔭", "Analisa otomatis 1 minggu · 2 minggu · 1 bulan di setiap grafik: rentang wajar, skenario naik/turun, level R/S"],
   ["🧭", "Sinyal kombinasi KDJ + BOLL + RSI + MACD + EMA 50/200 + Fibonacci, filter tren, jenuh beli/jual, laporan kuat beli/jual"],
@@ -6283,6 +6450,12 @@ button{font-family:var(--font)}
 
 <div class="grid">
   <div class="col">
+    <div class="card" data-tab="home" style="border-color:#ffd23f;box-shadow:0 0 22px rgba(255,210,63,.18)">
+      <div class="sec"><span>Ω Keputusan OMEGA</span><button id="omRef" style="background:none;border:1px solid #22306a;color:#c5cbe6;border-radius:8px;padding:3px 9px;font-size:12px">↻ muat ulang</button></div>
+      <div class="note" style="margin:0 0 8px">Satu keputusan per koin/saham dari gabungan sinyal 4 jam + harian (KDJ, BOLL, RSI, MACD, EMA 50/200, Fibonacci) + tren BTC + Fear &amp; Greed. Dicatat & dinilai otomatis.</div>
+      <div class="trseg" id="omSeg" style="grid-template-columns:repeat(3,1fr)"><button type="button" data-p="KRIPTO">Kripto</button><button type="button" data-p="US">Saham AS</button><button type="button" data-p="ID">Indonesia</button></div>
+      <div class="kl" id="omIsi"><div class="empty">Memuat…</div></div>
+    </div>
     <div class="card" data-tab="home" style="border-color:#f7931a">
       <div class="sec"><span>⛓️ Blockchain</span><button id="chRef" style="background:none;border:1px solid #22306a;color:#c5cbe6;border-radius:8px;padding:3px 9px;font-size:12px">↻ muat ulang</button></div>
       <div class="note" style="margin:0 0 8px">Data langsung dari jaringan Bitcoin & Ethereum. Hanya membaca: tidak ada private key, tidak bisa memindahkan dana.</div>
@@ -8280,7 +8453,7 @@ function anGambar(){
   const tl = {NAIK: 'condong NAIK', TURUN: 'condong TURUN', DATAR: 'cenderung MENDATAR / menunggu arah'}[z.arah];
   const lv = (x) => x ? '<b>' + anH(x.v) + ' <small style="color:var(--mute)">' + anPct(x.v) + '</small></b><small style="color:var(--mute)">' + esc(x.nm) + '</small>' : '<b>–</b>';
   el.style.display = ''; el.style.borderColor = w;
-  el.innerHTML = '<div class="kbh"><div><small style="color:var(--mute)">🔭 Analisa ' + esc(j.kode) + ' · dari sekarang</small><div class="kbl" style="color:' + w + ';font-size:18px">' + z.judul + ': ' + tl + '</div></div></div>' +
+  el.innerHTML = omKotak(j.omega) + '<div class="kbh"><div><small style="color:var(--mute)">🔭 Analisa ' + esc(j.kode) + ' · dari sekarang</small><div class="kbl" style="color:' + w + ';font-size:18px">' + z.judul + ': ' + tl + '</div></div></div>' +
     '<div class="anh">' + j.hz.map((x, i) => '<button data-h="' + i + '" class="' + (i === AN.h ? 'on' : '') + '">' + x.judul + '</button>').join('') + '</div>' +
     '<div style="font-size:12.5px">Rentang wajar ' + z.hari + ' hari ' + (j.pasar === 'KRIPTO' ? '' : 'bursa ') + '(±1 simpangan, ~68%): <b>' + anH(z.rentang[0]) + ' – ' + anH(z.rentang[1]) + '</b><br><small style="color:var(--mute)">Harga kini ' + anH(j.harga) + ' · gerak harian rata-rata ±' + String(j.volHarian).replace('.', ',') + '% · dasar: ' + esc(z.dasar) + '</small></div>' +
     (z.naik ? '<div class="ans" style="background:rgba(47,227,107,.08);border:1px solid rgba(47,227,107,.35)">🟢 <b>Skenario naik</b>: ' + esc(z.naik.syarat) + (z.naik.pemicu ? ' (' + anH(z.naik.pemicu) + ')' : '') + ' → target <b>' + anH(z.naik.target.v) + '</b> <small style="color:var(--mute)">' + anPct(z.naik.target.v) + ' · ' + esc(z.naik.target.nm) + '</small></div>' : '') +
@@ -8359,6 +8532,53 @@ var APP_V = { v: '${APP_VERSI}', nama: '${APP_NAMA}', tgl: '${APP_TGL}', baru: $
   // tampil sekali otomatis setelah pembaruan ke versi baru
   try { if (localStorage.getItem('app_versi_lihat') !== APP_V.v) { localStorage.setItem('app_versi_lihat', APP_V.v); setTimeout(buka, 1500); } } catch (e) {}
 })();
+
+// ===== Ω OMEGA: kotak keputusan + kartu Beranda + rapor akurasi =====
+var OM_W = {'KUAT BELI': '#2fe36b', BELI: '#8fe36b', TAHAN: '#ffd23f', JUAL: '#ff9a5a', 'KUAT JUAL': '#ff4d6d'};
+function omKotak(o){
+  if (!o) return '';
+  const w = OM_W[o.label] || '#fff', pos = Math.max(0, Math.min(100, (o.skor + 14) / 28 * 100));
+  return '<div style="margin:0 0 12px;padding:12px;border-radius:14px;border:2px solid ' + w + ';background:linear-gradient(135deg,' + w + '1f,#0a1026)">' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div><small style="color:var(--mute)">Ω Keputusan OMEGA</small><div style="font-size:24px;font-weight:900;color:' + w + '">' + o.label + ' <span style="font-size:15px;color:#fff">(' + (o.skor > 0 ? '+' : '') + String(o.skor).replace('.', ',') + ')</span></div></div>' +
+    '<span style="font-size:12px;font-weight:800;padding:4px 9px;border-radius:9px;background:' + (o.yakin === 'TINGGI' ? '#2fe36b' : o.yakin === 'RENDAH' ? '#ff6b8a' : '#ffd23f') + ';color:#06110a">keyakinan ' + o.yakin.toLowerCase() + '</span></div>' +
+    '<div class="kbbar" style="margin:10px 0 4px"><i style="left:calc(' + pos.toFixed(1) + '% - 2px)"></i></div>' +
+    '<div style="font-size:12.5px;line-height:1.5">4 jam: <b>' + (o.lH || '–') + '</b> (' + o.sH + ') · harian: <b>' + (o.lD || '–') + '</b> (' + o.sD + ') · tren ' + String(o.tren || '–').toLowerCase() +
+    (o.bagian && o.bagian.length ? '<br>' + o.bagian.map(([t, v]) => esc(t) + ' ' + (v > 0 ? '+' : '') + v).join(' · ') : '') + (o.jenuh ? '<br><span style="color:#ffd23f">' + o.jenuh.toLowerCase() + '</span>' : '') + '</div>' +
+    '<div class="note" style="margin-top:6px">Ω = 0,6×skor 4 jam + 0,6×skor harian + konteks (tren BTC, Fear & Greed). ≥ +6 KUAT BELI · +3 BELI · ≤ -3 JUAL · ≤ -6 KUAT JUAL.</div></div>';
+}
+var OM = { d: null, tab: 'KRIPTO' };
+async function omMuat(){
+  try { const j = await (await fetch('/api/omega')).json(); if (!j.ok) throw new Error(j.error || 'gagal'); OM.d = j; omGambar(); }
+  catch (e) { $('omIsi').innerHTML = '<div class="empty">Gagal memuat OMEGA: ' + esc(e.message) + '</div>'; }
+}
+function omGambar(){
+  const j = OM.d; if (!j) return;
+  document.querySelectorAll('#omSeg button').forEach((b) => b.classList.toggle('on', b.dataset.p === OM.tab));
+  const d = j.d.filter((x) => x.pasar === OM.tab);
+  const hp3 = (x) => x.pasar === 'US' ? '$' + (+x.harga).toLocaleString('en-US', {maximumFractionDigits: 2}) : grRp(x.pasar === 'KRIPTO' ? x.harga * (x.kurs || 1) : x.harga);
+  const row = (x) => '<div class="klr gklik" data-gk="' + esc(x.kode) + '" data-gp="' + x.pasar + '" style="grid-template-columns:minmax(0,1fr) 84px 56px"><span><b>' + esc(x.kode) + '</b> <small>' + hp3(x) + '</small><br><small>4j ' + x.sH + ' · harian ' + x.sD + ' · ' + x.yakin.toLowerCase() + (x.cross ? (x.cross > 0 ? ' · ⭐ golden cross' : ' · 💀 death cross') : '') + '</small></span><span style="font-weight:800;font-size:12px;color:' + (OM_W[x.label] || '#fff') + '">' + x.label + '</span><b style="text-align:right;color:' + (OM_W[x.label] || '#fff') + '">' + (x.skor > 0 ? '+' : '') + String(x.skor).replace('.', ',') + '</b></div>';
+  let h = '';
+  for (const lb of ['KUAT BELI', 'BELI', 'JUAL', 'KUAT JUAL']) { const x = d.filter((y) => y.label === lb); if (x.length) h += '<div class="klg" style="color:' + OM_W[lb] + '">' + lb + ' (' + x.length + ')</div>' + x.map(row).join(''); }
+  const th = d.filter((y) => y.label === 'TAHAN');
+  if (th.length) h += '<div class="klg" style="color:#ffd23f">TAHAN (' + th.length + ')</div><div class="note">' + th.map((x) => esc(x.kode)).join(' · ') + '</div>';
+  if (!d.length) h = '<div class="empty">Belum ada hasil untuk pasar ini. OMEGA menghitung 6 kode tiap 15 menit bergiliran.</div>';
+  // rapor akurasi
+  const r = j.rapor || [], tot = r.reduce((a, x) => a + x.n, 0);
+  const sel = (b, n, a) => n ? '<b>' + Math.round(b / n * 100) + '%</b><br><small style="color:var(--mute)">' + n + ' · rata ' + pct(a || 0, 1) + '</small>' : '<small style="color:var(--mute)">belum</small>';
+  let rp = '<div class="sh" style="margin-top:12px">📊 Rapor akurasi OMEGA (' + tot + ' sinyal tercatat)</div>';
+  rp += r.length ? '<div class="srow h" style="grid-template-columns:minmax(0,1fr) 70px 70px 70px"><span>sinyal</span><span>+1 hari</span><span>+7 hari</span><span>+30 hari</span></div>' +
+    ['KUAT BELI', 'BELI', 'JUAL', 'KUAT JUAL'].map((lb) => { const x = r.find((y) => y.label === lb); if (!x) return ''; return '<div class="srow" style="grid-template-columns:minmax(0,1fr) 70px 70px 70px;align-items:center"><span style="color:' + OM_W[lb] + ';font-weight:800">' + lb + ' <small style="color:var(--mute)">(' + x.n + ')</small></span><span>' + sel(x.b1, x.n1, x.a1) + '</span><span>' + sel(x.b7, x.n7, x.a7) + '</span><span>' + sel(x.b30, x.n30, x.a30) + '</span></div>'; }).join('')
+    : '<div class="empty">Belum ada sinyal tercatat. Rapor terisi setelah sinyal berumur 1 hari.</div>';
+  rp += '<div class="note" style="margin-top:6px">Sinyal BELI dianggap benar bila harga naik > 1% setelah 1/7/30 hari; sinyal JUAL benar bila turun > 1%. Angka ini yang membuktikan OMEGA berguna atau tidak.</div>';
+  const t = j.terbaru || [];
+  if (t.length) rp += '<div class="sh" style="margin-top:10px">Sinyal terbaru</div>' + t.slice(0, 8).map((x) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto"><span><b style="color:' + (OM_W[x.label] || '#fff') + '">' + x.label + '</b> ' + esc(x.kode) + ' <small style="color:var(--mute)">' + tglS(x.ts) + '</small></span><small>' + (x.r1 != null ? '1h ' + pct(x.r1, 1) : 'menunggu') + (x.r7 != null ? ' · 7h ' + pct(x.r7, 1) : '') + (x.r30 != null ? ' · 30h ' + pct(x.r30, 1) : '') + '</small></div>').join('');
+  const c = j.ctx || {};
+  $('omIsi').innerHTML = '<div class="note" style="margin:0 0 6px">Konteks: BTC harian ' + (c.btcTren ? c.btcTren.toLowerCase() : '–') + ' · Fear & Greed ' + (c.fng != null ? c.fng : '–') + (j.run ? ' · dihitung ' + tglS(j.run) : '') + '</div>' + h + rp;
+}
+document.querySelectorAll('#omSeg button').forEach((b) => b.onclick = () => { OM.tab = b.dataset.p; omGambar(); });
+$('omRef').onclick = () => omMuat();
+setTimeout(() => omMuat(), 2000);
+setInterval(() => { if (!document.hidden) omMuat(); }, 5 * 6e4);
 
 function renderSeller(v){
   const on = $('slOn');

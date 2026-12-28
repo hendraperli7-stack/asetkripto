@@ -10,7 +10,7 @@
     }
   ],
   "triggers": {
-    "crons": ["*/5 * * * *"]
+    "crons": ["*/5 * * * *", "7,22,37,52 * * * *"]
   },
   "observability": { "enabled": true }
 }
