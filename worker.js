@@ -562,6 +562,7 @@ async function runCycle(env, source = "cron") {
     try { await dokterRun(env, { now, darurat: { k: "harga", msg: e.message } }); } catch (e2) {}
     return { ok: false, error: e.message };
   }
+  try { await cfgStmt(db, "arbitrase", JSON.stringify(arbHitung(byEx))).run(); } catch (e) {}
   const srcLabel = src === "INDODAX" ? "Indodax" : "OKX/KuCoin/Gate";
   if (cfg.src !== src) {
     await db.prepare("DELETE FROM snap3").run();
@@ -5268,6 +5269,7 @@ async function chainData(env, url) {
   let ps = { d: [] };
   try { ps = tanpaPaus ? ps : (await pausPerbarui(env, out.btc.hash, out.btc.blok)).ps; } catch (e) { out.catatan.push("paus: " + e.message); }
   out.paus = (ps.d || []).slice(0, 12); out.pausDicek = ps.cek || 0;
+  try { const x = await env.DB.prepare("SELECT v FROM config WHERE k = 'paus_eth'").first(); const pe = x ? JSON.parse(x.v) : null; out.pausEth = pe ? (pe.d || []).slice(0, 10) : []; out.pausEthCek = pe ? pe.cek || 0 : 0; } catch (e) { out.pausEth = []; }
   // dompet milik Anda (alamat publik, disimpan di config)
   let daftar = [];
   try { const x = await db.prepare("SELECT v FROM config WHERE k = 'dompet_pantau'").first(); daftar = x ? JSON.parse(x.v) || [] : []; } catch (e) {}
@@ -5302,7 +5304,27 @@ var OMEGA_TABLE = "CREATE TABLE IF NOT EXISTS omega_cache (pasar TEXT, kode TEXT
 var OMEGA_SIG_TABLE = "CREATE TABLE IF NOT EXISTS omega_sinyal (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, pasar TEXT, kode TEXT, label TEXT, skor REAL, harga REAL, r1 REAL, r7 REAL, r30 REAL, selesai INTEGER DEFAULT 0)";
 var OMEGA_LABEL = [[6, "KUAT BELI"], [3, "BELI"], [-2, "TAHAN"], [-5, "JUAL"], [-99, "KUAT JUAL"]];
 async function omegaSchema(db) { await db.batch([db.prepare(OMEGA_TABLE), db.prepare(OMEGA_SIG_TABLE)]); }
-function omegaHitung(kD, kH, ctx, pasar, kode) {
+// REZIM PASAR (Market Regime) dari candle harian: BULL / BEAR / SIDEWAYS / KRISIS
+// KRISIS: jatuh >= 15% dalam 7 hari, atau turun >= 35% dari puncak 90 hari sambil -15% sebulan, atau volatilitas 2x normal sambil -8% seminggu
+// (ambang saham setengahnya). BULL: harga & EMA50 di atas EMA200 (EMA100 bila data < 200) dan sebulan tidak jatuh. BEAR: kebalikannya.
+function rezimPasar(c, pasar) {
+  if (!c || c.length < 60) return null;
+  const C = c.map((k) => k[4]), n = C.length, z = n - 1, px = C[z], sk = pasar === "KRIPTO" ? 1 : 0.5;
+  const ema = (p) => { const a = 2 / (p + 1); let e = C[0]; for (const x of C) e = x * a + e * (1 - a); return e; };
+  const e50 = ema(50), pL = n >= 200 ? 200 : 100, eL = ema(pL);
+  const ret = (d) => px / C[Math.max(0, z - d)] - 1, r7 = ret(7), r30 = ret(30);
+  const hi90 = Math.max(...C.slice(-90)), dd = px / hi90 - 1;
+  const sdev = (a) => { const m = a.reduce((x, y) => x + y, 0) / a.length; return Math.sqrt(a.reduce((x, y) => x + (y - m) * (y - m), 0) / a.length); };
+  const lr = []; for (let i = 1; i < n; i++) lr.push(Math.log(C[i] / C[i - 1]));
+  const v20 = sdev(lr.slice(-20)), vL = sdev(lr.slice(-120, -20).length > 20 ? lr.slice(-120, -20) : lr);
+  let r, t;
+  if (r7 <= -0.15 * sk || (dd <= -0.35 * sk && r30 <= -0.15 * sk) || (v20 > 2 * vL && r7 <= -0.08 * sk)) { r = "KRISIS"; t = "jatuh tajam: " + (r7 * 100).toFixed(1) + "% seminggu, " + (dd * 100).toFixed(1) + "% dari puncak 90 hari"; }
+  else if (px > eL && e50 > eL && r30 > -0.05 * sk) { r = "BULL"; t = "harga & EMA50 di atas EMA" + pL + ", sebulan " + (r30 * 100).toFixed(1) + "%"; }
+  else if (px < eL && e50 < eL && r30 < 0.05 * sk) { r = "BEAR"; t = "harga & EMA50 di bawah EMA" + pL + ", sebulan " + (r30 * 100).toFixed(1) + "%"; }
+  else { r = "SIDEWAYS"; t = "belum ada arah besar yang jelas, sebulan " + (r30 * 100).toFixed(1) + "%"; }
+  return { r, t, r7: +r7.toFixed(4), r30: +r30.toFixed(4), dd: +dd.toFixed(4), vol: +(v20 * 100).toFixed(2), volX: vL > 0 ? +(v20 / vL).toFixed(2) : null };
+}
+function omegaHitung(kD, kH, ctx, pasar, kode, rez) {
   if (!kD && !kH) return null;
   const sD = kD ? kD.skor : 0, sH = kH ? kH.skor : 0, bagian = [];
   let adj = 0;
@@ -5315,22 +5337,43 @@ function omegaHitung(kD, kH, ctx, pasar, kode) {
     else if (ctx.fng >= 80) { adj -= 1; bagian.push(["Fear & Greed " + ctx.fng + " (euforia, rawan)", -1]); }
   }
   const skor = Math.round((0.6 * sH + 0.6 * sD + adj) * 10) / 10;
-  let label = OMEGA_LABEL.find(([b]) => skor >= b)[1];
+  let label = OMEGA_LABEL.find(([b]) => skor >= b)[1], catatan = "";
   // pengaman: KUAT tidak diberikan kalau tren harian berlawanan
   if (label === "KUAT BELI" && kD && kD.tren === "TURUN") label = "BELI";
   if (label === "KUAT JUAL" && kD && kD.tren === "NAIK") label = "JUAL";
+  // pengaman rezim: saat KRISIS (koin ini, atau BTC untuk semua kripto) tidak ada keputusan BELI
+  const btcKrisis = pasar === "KRIPTO" && kode !== "BTC" && ctx && ctx.btcRezim === "KRISIS";
+  if (/BELI/.test(label) && ((rez && rez.r === "KRISIS") || btcKrisis)) { label = "TAHAN"; catatan = "Sinyal beli ditahan: " + (btcKrisis ? "pasar kripto (BTC)" : kode) + " sedang KRISIS."; }
+  else if (label === "KUAT BELI" && rez && rez.r === "BEAR") { label = "BELI"; catatan = "Diturunkan dari KUAT BELI karena rezim BEAR."; }
   const searah = kD && kH && Math.sign(sD) === Math.sign(sH) && Math.abs(sD) >= 3 && Math.abs(sH) >= 3;
   const lawan = kD && kH && Math.sign(sD) * Math.sign(sH) < 0;
   const yakin = searah ? "TINGGI" : lawan ? "RENDAH" : "SEDANG";
-  return { skor, label, yakin, sH, sD, lH: kH && kH.label, lD: kD && kD.label, tren: kD && kD.tren, jenuh: (kH && kH.jenuh) || (kD && kD.jenuh) || "",
-    cross: kD && kD.ema ? kD.ema.cross : 0, crossLalu: kD && kD.ema ? kD.ema.lalu : null, harga: kD ? kD.harga : kH.harga, bagian, ts: Date.now() };
+  // DEBAT AI BULL vs AI BEAR: setiap indikator 4 jam & harian jadi argumen salah satu pihak
+  const bull = [], bear = [];
+  const IND = [["kdj", "KDJ"], ["boll", "BOLL"], ["rsi", "RSI"], ["macd", "MACD"], ["ema", "EMA"], ["fib", "FIB"]];
+  for (const [k, nm, w] of [[kH, "4j", 0.6], [kD, "harian", 0.6]]) {
+    if (!k) continue;
+    for (const [f, n] of IND) { const x = k[f]; if (!x || !x.s) continue; (x.s > 0 ? bull : bear).push([nm + " " + n + ": " + x.t, +(Math.abs(x.s) * w).toFixed(1)]); }
+  }
+  for (const [t, v] of bagian) (v > 0 ? bull : bear).push([t, Math.abs(v)]);
+  if (rez) { if (rez.r === "BULL") bull.push(["rezim BULL: " + rez.t, 1]); else if (rez.r === "BEAR") bear.push(["rezim BEAR: " + rez.t, 1]); else if (rez.r === "KRISIS") bear.push(["rezim KRISIS: " + rez.t, 2]); }
+  if (btcKrisis) bear.push(["BTC sedang KRISIS, seluruh pasar kripto rawan", 2]);
+  const jh = (kH && kH.jenuh) || (kD && kD.jenuh) || "";
+  if (/JENUH BELI/.test(jh)) bear.push([jh.toLowerCase() + " (rawan koreksi)", 0.5]);
+  if (/JENUH JUAL/.test(jh)) bull.push([jh.toLowerCase() + " (peluang memantul)", 0.5]);
+  bull.sort((a, b) => b[1] - a[1]); bear.sort((a, b) => b[1] - a[1]);
+  const vB = +bull.reduce((a, x) => a + x[1], 0).toFixed(1), vR = +bear.reduce((a, x) => a + x[1], 0).toFixed(1);
+  const kk = (x) => String(x).replace(".", ","), putusan = Math.abs(vB - vR) < 1.5 ? "Argumen seimbang, hakim OMEGA memilih menunggu" : vB > vR ? "AI Bull lebih kuat (" + kk(vB) + " lawan " + kk(vR) + ")" : "AI Bear lebih kuat (" + kk(vR) + " lawan " + kk(vB) + ")";
+  return { skor, label, yakin, sH, sD, lH: kH && kH.label, lD: kD && kD.label, tren: kD && kD.tren, jenuh: jh, catatan,
+    rezim: rez ? rez.r : null, rezimT: rez ? rez.t : "", cross: kD && kD.ema ? kD.ema.cross : 0, crossLalu: kD && kD.ema ? kD.ema.lalu : null,
+    harga: kD ? kD.harga : kH.harga, bagian, debat: { bull: bull.slice(0, 6), bear: bear.slice(0, 6), vB, vR, putusan }, ts: Date.now() };
 }
 async function omegaKonteks(env) {
   const db = env.DB, cfg = await getCfg(db), now = Date.now();
   let ctx = holdJ(cfg.omega_ctx || "null", null);
   if (ctx && now - ctx.ts < 30 * 6e4) return ctx;
   ctx = { ts: now, btcTren: null, fng: null };
-  try { const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=BTC&pasar=KRIPTO&tf=1H"), {}); if (g.ok && g.komb) ctx.btcTren = g.komb.tren; } catch (e) {}
+  try { const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=BTC&pasar=KRIPTO&tf=1H"), {}); if (g.ok && g.komb) { ctx.btcTren = g.komb.tren; const rz = rezimPasar(g.c, "KRIPTO"); if (rz) { ctx.btcRezim = rz.r; ctx.btcRezimT = rz.t; } } } catch (e) {}
   const fng = holdJ(cfg.fng || "null", null); if (fng && fng.v >= 0) ctx.fng = fng.v;
   await cfgStmt(db, "omega_ctx", JSON.stringify(ctx)).run().catch(() => null);
   return ctx;
@@ -5338,7 +5381,7 @@ async function omegaKonteks(env) {
 async function omegaKode(env, pasar, kode, ctx, kurs) {
   const ambil = (tf) => grafikHarga(env, new URL("https://x/api/grafik?kode=" + encodeURIComponent(kode) + "&pasar=" + pasar + "&tf=" + tf), { kurs });
   const [gD, gH] = await Promise.all([ambil("1H"), ambil("4J")]);
-  const o = omegaHitung(gD.ok ? gD.komb : null, gH.ok ? gH.komb : null, ctx, pasar, kode);
+  const o = omegaHitung(gD.ok ? gD.komb : null, gH.ok ? gH.komb : null, ctx, pasar, kode, gD.ok ? rezimPasar(gD.c, pasar) : null);
   if (!o) return null;
   o.pasar = pasar; o.kode = kode; o.kurs = pasar === "ID" ? 1 : kurs;
   return o;
@@ -5366,6 +5409,51 @@ async function pausPerbarui(env, tipHash, blok) {
       await cfgStmt(db, "paus_btc", JSON.stringify(ps)).run().catch(() => null);
     }
   }
+  return { ps, baru };
+}
+// ARBITRASE ANTAR BURSA (hanya info, bot tidak melakukan arbitrase): beli di ask termurah, jual di bid termahal.
+// Dihitung dari harga yang sudah diambil siklus bot (tanpa permintaan tambahan). Biaya 0,1% x 2 diperhitungkan.
+function arbHitung(byEx) {
+  const ex = Object.keys(byEx || {}), ts = Date.now();
+  if (ex.length < 2) return { ts, ex, n: 0, d: [] };
+  const pairs = new Set(); for (const e of ex) for (const p of Object.keys(byEx[e])) pairs.add(p);
+  const out = [];
+  for (const p of pairs) {
+    const L = ex.map((e) => [e, byEx[e][p]]).filter(([, t]) => t && t.vol >= 2e9 && t.bid > 0 && t.ask >= t.bid && (t.ask - t.bid) / t.ask < 0.01);
+    if (L.length < 2) continue;
+    const beli = L.reduce((a, b) => b[1].ask < a[1].ask ? b : a), jual = L.reduce((a, b) => b[1].bid > a[1].bid ? b : a);
+    if (beli[0] === jual[0]) continue;
+    const kotor = jual[1].bid / beli[1].ask - 1;
+    if (kotor < 0.003) continue;
+    out.push({ kode: p.replace(/_idr$/, "").toUpperCase(), beli: beli[0], hb: beli[1].ask, jual: jual[0], hj: jual[1].bid, kotor: +kotor.toFixed(5), bersih: +(kotor - 0.002).toFixed(5), curiga: kotor > 0.08, vol: Math.min(beli[1].vol, jual[1].vol) });
+  }
+  out.sort((a, b) => b.bersih - a.bersih);
+  return { ts, ex, n: pairs.size, d: out.slice(0, 15) };
+}
+// PAUS ETH: transfer ETH asli >= 500 ETH di 4 blok terbaru tiap 15 menit (sampel, node publik tidak sanggup semua blok)
+async function pausEthPerbarui(env) {
+  const db = env.DB, now = Date.now();
+  let ps = { blok: 0, d: [], cek: 0 };
+  try { const x = await db.prepare("SELECT v FROM config WHERE k = 'paus_eth'").first(); ps = x ? JSON.parse(x.v) || ps : ps; } catch (e) {}
+  const bn = await ethRpc("eth_blockNumber", []);
+  if (!bn) return { ps, baru: [] };
+  const top = parseInt(bn, 16), dari = Math.max(top - 3, (ps.blok || 0) + 1), lama = new Set((ps.d || []).map((x) => x.hash)), baru = [];
+  const nomor = []; for (let b = top; b >= dari; b--) nomor.push(b);
+  const blok = await Promise.all(nomor.map((b) => ethRpc("eth_getBlockByNumber", ["0x" + b.toString(16), true]).catch(() => null)));
+  const MIN = 500n * 10n ** 18n;
+  let cek = 0;
+  for (const B of blok) {
+    if (!B || !Array.isArray(B.transactions)) continue;
+    cek++;
+    const t0 = parseInt(B.timestamp, 16) * 1e3, nb = parseInt(B.number, 16);
+    for (const t of B.transactions) {
+      let v; try { v = BigInt(t.value || "0x0"); } catch (e) { continue; }
+      if (v < MIN || lama.has(t.hash)) continue;
+      baru.push({ hash: t.hash, eth: Number(v / 10n ** 14n) / 1e4, dari: t.from, ke: t.to, blok: nb, ts: t0 || now });
+    }
+  }
+  ps = { blok: top, cek: (ps.cek || 0) + cek, d: baru.concat(ps.d || []).filter((t) => now - t.ts < 864e5).sort((a, b) => b.ts - a.ts).slice(0, 30) };
+  await cfgStmt(db, "paus_eth", JSON.stringify(ps)).run().catch(() => null);
   return { ps, baru };
 }
 // Siklus OMEGA (cron terpisah tiap 15 menit, supaya tidak membebani siklus bot):
@@ -5426,6 +5514,10 @@ async function omegaCycle(env) {
     const { baru } = await pausPerbarui(env);
     for (const t of baru.filter((t) => t.btc >= 1000)) pesan.push("\u{1F40B} <b>PAUS BTC</b> " + t.btc.toLocaleString("id-ID", { maximumFractionDigits: 0 }) + " BTC berpindah (blok #" + t.blok + ")\nhttps://mempool.space/tx/" + t.hash);
   } catch (e) {}
+  try {
+    const { baru } = await pausEthPerbarui(env);
+    for (const t of baru.filter((t) => t.eth >= 5000)) pesan.push("\u{1F40B} <b>PAUS ETH</b> " + t.eth.toLocaleString("id-ID", { maximumFractionDigits: 0 }) + " ETH berpindah (blok #" + t.blok + ")\nhttps://etherscan.io/tx/" + t.hash);
+  } catch (e) {}
   await db.batch(st);
   if (pesan.length) await kirimTelegram(env, "\u03A9 <b>" + APP_NAMA + " " + APP_VERSI + "</b>\n\n" + pesan.join("\n\n") + "\n\n<i>Alat bantu, bukan saran investasi.</i>" + (env.PUBLIC_URL ? "\n" + env.PUBLIC_URL : ""));
   return { n: hasil.length, pesan: pesan.length };
@@ -5441,7 +5533,7 @@ async function omegaRingkas(env) {
     "SUM(CASE WHEN r30 IS NULL THEN 0 WHEN label LIKE '%BELI' THEN (r30 > 0.01) ELSE (r30 < -0.01) END) b30, AVG(r30) a30 FROM omega_sinyal GROUP BY label").all()).results || [];
   const terbaru = (await db.prepare("SELECT ts, pasar, kode, label, skor, harga, r1, r7, r30 FROM omega_sinyal ORDER BY ts DESC LIMIT 12").all()).results || [];
   const cfg = await getCfg(db);
-  return { ok: true, ts: now, run: +cfg.omega_run || 0, ctx: holdJ(cfg.omega_ctx || "null", null), d: cache.sort((a, b) => b.skor - a.skor), rapor: sig, terbaru };
+  return { ok: true, ts: now, run: +cfg.omega_run || 0, ctx: holdJ(cfg.omega_ctx || "null", null), arb: holdJ(cfg.arbitrase || "null", null), d: cache.sort((a, b) => b.skor - a.skor), rapor: sig, terbaru };
 }
 // pengaman beli bot: OMEGA cepat dari candle 4 jam (bot utama) / harian (HOLD). Maks 3 pengecekan per siklus.
 var OMEGA_GATE = { n: 0, ts: 0 };
@@ -5454,7 +5546,11 @@ async function omegaGate(env, pair, tf) {
   try {
     const g = await grafikHarga(env, new URL("https://x/api/grafik?kode=" + kode + "&pasar=KRIPTO&tf=" + tf), {});
     if (!g.ok || !g.komb) return { ok: true, note: "OMEGA: data candle belum ada" };
-    const k = g.komb, blok = k.skor <= -3 || (k.tren === "TURUN" && k.skor < 2);
+    const k = g.komb;
+    let blok = k.skor <= -3 || (k.tren === "TURUN" && k.skor < 2), krisis = "";
+    try { const x = await env.DB.prepare("SELECT v FROM config WHERE k = 'omega_ctx'").first(); const cx = x ? JSON.parse(x.v) : null; if (cx && cx.btcRezim === "KRISIS" && Date.now() - cx.ts < 2 * 36e5) krisis = "BTC KRISIS"; } catch (e) {}
+    if (!krisis && tf === "1H") { const rz = rezimPasar(g.c, "KRIPTO"); if (rz && rz.r === "KRISIS") krisis = kode + " KRISIS"; }
+    if (krisis) return { ok: false, skor: k.skor, label: k.label, note: "OMEGA Risk Guardian: rezim " + krisis + " \u2192 tidak beli" };
     return { ok: !blok, skor: k.skor, label: k.label, note: "OMEGA " + (tf === "4J" ? "4 jam" : "harian") + " " + k.label + " (" + k.skor + ", tren " + k.tren.toLowerCase() + ")" + (blok ? " \u2192 tidak beli" : "") };
   } catch (e) { return { ok: true, note: "OMEGA gagal dicek: " + e.message }; }
 }
@@ -5512,7 +5608,7 @@ async function analisaHarga(env, url) {
       turun: S.length ? { syarat: "bila " + (s2 ? s2.nm : "support") + " jebol, penurunan bisa berlanjut", pemicu: s2 && s2.v, target: s3 } : null }
   ];
   let omega = null;
-  try { const ctx = await omegaKonteks(env); omega = omegaHitung(d, h, ctx, pasar, kode); } catch (e) {}
+  try { const ctx = await omegaKonteks(env); omega = omegaHitung(d, h, ctx, pasar, kode, rezimPasar(gd.c, pasar)); } catch (e) {}
   return { ok: true, kode, pasar, kurs, usd: pasar !== "ID", ts: Date.now(), harga: px, volHarian: +(sd * 100).toFixed(2), omega,
     harian: { skor: d.skor, label: d.label, tren: d.tren, jenuh: d.jenuh, rsi: d.rsi.v }, empatJam: h ? { skor: h.skor, label: h.label, tren: h.tren, rsi: h.rsi.v } : null,
     R, S, hz, ubah7: n > 7 ? px / C[n - 8] - 1 : null, ubah30: n > 30 ? px / C[n - 31] - 1 : null };
@@ -5942,7 +6038,12 @@ var APP_BARU = [
   ["🧠", "Keputusan OMEGA: satu keputusan KUAT BELI / BELI / TAHAN / JUAL / KUAT JUAL per koin & saham, gabungan 4 jam + harian + tren BTC + Fear & Greed, dengan tingkat keyakinan"],
   ["📊", "Rapor akurasi OMEGA: setiap sinyal dicatat dan dinilai otomatis setelah 1, 7, 30 hari"],
   ["🛡️", "Bot utama & HOLD otomatis hanya membeli bila OMEGA tidak menolak (skor 4 jam / harian tidak negatif & tidak melawan tren)"],
-  ["📲", "Telegram otomatis: KUAT BELI / KUAT JUAL baru, golden / death cross harian, paus BTC ≥ 1.000 BTC"],
+  ["📲", "Telegram otomatis: KUAT BELI / KUAT JUAL baru, golden / death cross harian, paus BTC ≥ 1.000 BTC & ETH ≥ 5.000 ETH"],
+  ["🐂", "Market Regime: setiap aset diberi rezim BULL / BEAR / SIDEWAYS / KRISIS. Saat KRISIS tidak ada keputusan beli, dan bot berhenti membeli kripto bila BTC krisis"],
+  ["⚔️", "Debat AI Bull vs AI Bear di panel analisa grafik: semua argumen naik & turun ditimbang sebelum keputusan OMEGA"],
+  ["⚖️", "Arbitrase antar bursa: selisih harga OKX / KuCoin / Gate setelah biaya (info)"],
+  ["🐋", "Paus ETH: transfer ≥ 500 ETH di kartu Blockchain"],
+  ["🥧", "Portofolio: alokasi kripto / saham AS / Indonesia / kas, aset terbesar, peringatan konsentrasi"],
   ["⛓️", "Terhubung ke blockchain Bitcoin & Ethereum (baca saja): jaringan, transaksi paus ≥ 50 BTC, saldo dompet dari alamat publik"],
   ["🔭", "Analisa otomatis 1 minggu · 2 minggu · 1 bulan di setiap grafik: rentang wajar, skenario naik/turun, level R/S"],
   ["🧭", "Sinyal kombinasi KDJ + BOLL + RSI + MACD + EMA 50/200 + Fibonacci, filter tren, jenuh beli/jual, laporan kuat beli/jual"],
@@ -6455,6 +6556,16 @@ button{font-family:var(--font)}
       <div class="note" style="margin:0 0 8px">Satu keputusan per koin/saham dari gabungan sinyal 4 jam + harian (KDJ, BOLL, RSI, MACD, EMA 50/200, Fibonacci) + tren BTC + Fear &amp; Greed. Dicatat & dinilai otomatis.</div>
       <div class="trseg" id="omSeg" style="grid-template-columns:repeat(3,1fr)"><button type="button" data-p="KRIPTO">Kripto</button><button type="button" data-p="US">Saham AS</button><button type="button" data-p="ID">Indonesia</button></div>
       <div class="kl" id="omIsi"><div class="empty">Memuat…</div></div>
+    </div>
+    <div class="card" data-tab="home" style="border-color:#38e1ff">
+      <div class="sec"><span>🥧 Portofolio · alokasi &amp; eksposur</span></div>
+      <div class="note" style="margin:0 0 6px">Semua posisi dari semua robot dan beli manual, dikelompokkan per pasar dan per aset.</div>
+      <div id="ptIsi"><div class="empty">Memuat…</div></div>
+    </div>
+    <div class="card" data-tab="home" style="border-color:#b07aff">
+      <div class="sec"><span>⚖️ Arbitrase antar bursa</span></div>
+      <div class="note" style="margin:0 0 6px">Selisih harga koin yang sama di OKX, KuCoin dan Gate (volume ≥ Rp2 miliar di kedua bursa).</div>
+      <div class="kl" id="arIsi"><div class="empty">Memuat…</div></div>
     </div>
     <div class="card" data-tab="home" style="border-color:#f7931a">
       <div class="sec"><span>⛓️ Blockchain</span><button id="chRef" style="background:none;border:1px solid #22306a;color:#c5cbe6;border-radius:8px;padding:3px 9px;font-size:12px">↻ muat ulang</button></div>
@@ -8491,6 +8602,9 @@ function chGambar(){
   h += j.paus && j.paus.length ? j.paus.map((t) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto"><span><b>' + t.btc.toLocaleString('id-ID', {maximumFractionDigits: 2}) + ' BTC</b> <small style="color:var(--mute)">≈ ' + (b.harga ? 'Rp' + rp(t.btc * b.harga) : '') + (t.blok ? ' · blok #' + t.blok.toLocaleString('id-ID') : '') + '</small><br><a href="https://mempool.space/tx/' + t.hash + '" target="_blank" rel="noopener" style="color:#38e1ff;font-size:11.5px">' + t.hash.slice(0, 10) + '…' + t.hash.slice(-6) + ' ↗</a></span><small style="color:var(--mute)">' + (t.ts ? tglS(t.ts) : '') + '</small></div>').join('')
     : '<div class="empty">Belum tercatat transaksi ≥ 50 BTC' + (j.pausDicek ? ' (blok terakhir berisi ' + j.pausDicek.toLocaleString('id-ID') + ' transaksi)' : '') + '. Dicatat setiap ada blok baru (±10 menit).</div>';
   h += '<div class="note" style="margin-top:6px">Transaksi besar bisa berarti paus memindahkan BTC ke bursa (sering tanda mau jual) atau sekadar dompet internal bursa. Dilihat bersama sinyal lain, bukan sendirian.</div>';
+  h += '<div class="sh" style="margin-top:10px">🐋 Transaksi paus ETH 24 jam (≥ 500 ETH, sampel 4 blok tiap 15 menit)</div>';
+  h += j.pausEth && j.pausEth.length ? j.pausEth.map((t) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto"><span><b>' + t.eth.toLocaleString('id-ID', {maximumFractionDigits: 1}) + ' ETH</b> <small style="color:var(--mute)">' + (e.harga ? '≈ $' + Math.round(t.eth * e.harga).toLocaleString('en-US') : '') + ' · blok #' + t.blok.toLocaleString('id-ID') + '</small><br><a href="https://etherscan.io/tx/' + t.hash + '" target="_blank" rel="noopener" style="color:#38e1ff;font-size:11.5px">' + t.hash.slice(0, 10) + '…' + t.hash.slice(-6) + ' ↗</a></span><small style="color:var(--mute)">' + tglS(t.ts) + '</small></div>').join('')
+    : '<div class="empty">Belum tercatat transfer ≥ 500 ETH' + (j.pausEthCek ? ' (' + j.pausEthCek.toLocaleString('id-ID') + ' blok sudah dicek)' : '') + '. Diperiksa tiap 15 menit.</div>';
   $('chIsi').innerHTML = h;
   const dp = j.dompet || [];
   $('chDompet').innerHTML = dp.length ? dp.map((d) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto auto;align-items:center"><span><b>' + esc(d.nama) + '</b> <small style="color:var(--mute)">' + (d.jenis || '') + '</small><br><small style="color:var(--mute)">' + esc(d.alamat.slice(0, 10) + '…' + d.alamat.slice(-6)) + (d.tx != null ? ' · ' + d.tx + ' tx' : '') + '</small></span>' +
@@ -8544,8 +8658,63 @@ function omKotak(o){
     '<div class="kbbar" style="margin:10px 0 4px"><i style="left:calc(' + pos.toFixed(1) + '% - 2px)"></i></div>' +
     '<div style="font-size:12.5px;line-height:1.5">4 jam: <b>' + (o.lH || '–') + '</b> (' + o.sH + ') · harian: <b>' + (o.lD || '–') + '</b> (' + o.sD + ') · tren ' + String(o.tren || '–').toLowerCase() +
     (o.bagian && o.bagian.length ? '<br>' + o.bagian.map(([t, v]) => esc(t) + ' ' + (v > 0 ? '+' : '') + v).join(' · ') : '') + (o.jenuh ? '<br><span style="color:#ffd23f">' + o.jenuh.toLowerCase() + '</span>' : '') + '</div>' +
+    omRezimDebat(o) +
     '<div class="note" style="margin-top:6px">Ω = 0,6×skor 4 jam + 0,6×skor harian + konteks (tren BTC, Fear & Greed). ≥ +6 KUAT BELI · +3 BELI · ≤ -3 JUAL · ≤ -6 KUAT JUAL.</div></div>';
 }
+var RZ_W = {BULL: '#2fe36b', BEAR: '#ff6b8a', SIDEWAYS: '#ffd23f', KRISIS: '#ff2d55'};
+var RZ_I = {BULL: '🐂', BEAR: '🐻', SIDEWAYS: '↔️', KRISIS: '🚨'};
+function rzChip(r){ return r ? '<span style="font-size:11.5px;font-weight:800;padding:2px 7px;border-radius:8px;border:1px solid ' + RZ_W[r] + ';color:' + RZ_W[r] + '">' + RZ_I[r] + ' ' + r + '</span>' : ''; }
+function omRezimDebat(o){
+  let h = '';
+  if (o.rezim) h += '<div style="margin-top:8px;font-size:12.5px">Rezim pasar: ' + rzChip(o.rezim) + ' <small style="color:var(--mute)">' + esc(o.rezimT || '') + '</small></div>';
+  if (o.catatan) h += '<div style="margin-top:6px;font-size:12.5px;color:#ffd23f">⚠️ ' + esc(o.catatan) + '</div>';
+  const d = o.debat;
+  if (d) {
+    const kol = (judul, w, L, v) => '<div style="flex:1;min-width:0;padding:8px;border-radius:10px;background:' + w + '14;border:1px solid ' + w + '55"><b style="color:' + w + ';font-size:12.5px">' + judul + ' · ' + String(v).replace('.', ',') + '</b>' +
+      (L.length ? L.map((x) => '<div style="font-size:11.5px;line-height:1.35;margin-top:4px">• ' + esc(x[0]) + '</div>').join('') : '<div style="font-size:11.5px;color:var(--mute);margin-top:4px">tidak ada argumen</div>') + '</div>';
+    h += '<div style="margin-top:10px"><small style="color:var(--mute)">⚔️ Debat AI Bull vs AI Bear</small><div style="display:flex;gap:6px;margin-top:4px">' + kol('🐂 BULL', '#2fe36b', d.bull, d.vB) + kol('🐻 BEAR', '#ff6b8a', d.bear, d.vR) + '</div>' +
+      '<div style="font-size:12.5px;margin-top:6px">⚖️ <b>' + esc(d.putusan) + '</b> → keputusan OMEGA: <b style="color:' + (OM_W[o.label] || '#fff') + '">' + o.label + '</b></div></div>';
+  }
+  return h;
+}
+// ===== ARBITRASE antar bursa (info) =====
+function arGambar(a){
+  const el = $('arIsi'); if (!el) return;
+  if (!a || !a.d) { el.innerHTML = '<div class="empty">Belum ada data. Dihitung otomatis setiap siklus bot (5 menit).</div>'; return; }
+  const usd = (x) => KURS ? '$' + (x / KURS).toLocaleString('en-US', {maximumSignificantDigits: 5}) : wprice(x);
+  let h = '<div class="note" style="margin:0 0 6px">Dibandingkan ' + a.n + ' koin di ' + a.ex.join(', ') + ' · ' + tglS(a.ts) + '</div>';
+  h += a.d.length ? a.d.map((x) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto;align-items:center"><span><b>' + esc(x.kode) + '</b>' + (x.curiga ? ' <small style="color:#ff9a5a">⚠️ selisih tidak wajar</small>' : '') +
+    '<br><small style="color:var(--mute)">beli ' + x.beli + ' ' + usd(x.hb) + ' → jual ' + x.jual + ' ' + usd(x.hj) + '</small></span><span style="text-align:right"><b style="color:' + (x.bersih > 0 ? '#2fe36b' : '#ffd23f') + '">' + pct(x.bersih) + '</b><br><small style="color:var(--mute)">kotor ' + pct(x.kotor) + '</small></span></div>').join('')
+    : '<div class="empty">Tidak ada selisih harga ≥ 0,3% saat ini. Pasar sedang efisien.</div>';
+  h += '<div class="note" style="margin-top:6px">Bersih = setelah biaya 0,1% beli + 0,1% jual. Belum termasuk biaya tarik & waktu transfer. Selisih besar sering karena harga satu bursa tertinggal, deposit/penarikan ditutup, atau token beda dengan nama sama. Hanya info, bot tidak melakukan arbitrase.</div>';
+  el.innerHTML = h;
+}
+// ===== PORTOFOLIO: alokasi & eksposur dari semua robot =====
+function ptRender(s){
+  const el = $('ptIsi'); if (!el || !s) return;
+  const P = txDipegang(s), eq = s.equity || 0;
+  const kls = (p) => /^US(:|$)/.test(String(p.pair)) ? 'US' : /^ID(:|$)/.test(String(p.pair)) ? 'ID' : 'KRIPTO';
+  const nm = (p) => String(p.pair).includes(':') ? String(p.pair).split(':')[1] : sym(p.pair);
+  const K = {KRIPTO: 0, US: 0, ID: 0}, A = {};
+  for (const p of P) { const v = Math.max(0, (p.cost || 0) + (p.pnl || 0)), k = kls(p); K[k] += v; const key = k + ':' + nm(p); A[key] = A[key] || {nm: nm(p), k, v: 0, c: 0, r: new Set()}; A[key].v += v; A[key].c += p.cost || 0; A[key].r.add(p.robot); }
+  const tot = K.KRIPTO + K.US + K.ID, kas = Math.max(0, eq - tot), bag = (x) => eq > 0 ? x / eq : 0;
+  const W = {KRIPTO: '#f7931a', US: '#38e1ff', ID: '#ff4d6d', KAS: '#5d6b9a'}, NM = {KRIPTO: 'Kripto', US: 'Saham AS', ID: 'Saham Indonesia', KAS: 'Kas'};
+  const seg = [['KRIPTO', K.KRIPTO], ['US', K.US], ['ID', K.ID], ['KAS', kas]];
+  let h = '<div style="display:flex;height:14px;border-radius:7px;overflow:hidden;margin:4px 0 8px">' + seg.map(([k, v]) => v > 0 ? '<i style="width:' + (bag(v) * 100).toFixed(2) + '%;background:' + W[k] + '"></i>' : '').join('') + '</div>';
+  h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px">' + seg.map(([k, v]) => '<span><i style="display:inline-block;width:9px;height:9px;border-radius:3px;background:' + W[k] + '"></i> ' + NM[k] + ' <b>' + (bag(v) * 100).toFixed(1).replace('.', ',') + '%</b><br><small style="color:var(--mute)">' + idr(v) + '</small></span>').join('') + '</div>';
+  const L = Object.values(A).sort((a, b) => b.v - a.v);
+  h += '<div class="sh" style="margin-top:10px">Aset terbesar (' + L.length + ' aset · eksposur ' + (bag(tot) * 100).toFixed(1).replace('.', ',') + '% modal)</div>';
+  h += L.length ? L.slice(0, 8).map((x) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto"><span><b>' + esc(x.nm) + '</b> <small style="color:' + W[x.k] + '">' + NM[x.k] + '</small><br><small style="color:var(--mute)">' + [...x.r].join(', ') + '</small></span><span style="text-align:right"><b>' + (bag(x.v) * 100).toFixed(1).replace('.', ',') + '%</b><br><small style="color:' + (x.v >= x.c ? '#2fe36b' : '#ff6b8a') + '">' + sidr(x.v - x.c) + '</small></span></div>').join('') : '<div class="empty">Belum ada posisi terbuka. Semua modal masih kas.</div>';
+  const peringatan = [];
+  for (const x of L) if (bag(x.v) > 0.15) peringatan.push(x.nm + ' sudah ' + (bag(x.v) * 100).toFixed(0) + '% modal (batas wajar 15%)');
+  if (bag(K.KRIPTO) > 0.6) peringatan.push('Kripto ' + (bag(K.KRIPTO) * 100).toFixed(0) + '% modal, terlalu berat di satu pasar (batas 60%)');
+  if (bag(tot) > 0.85) peringatan.push('Kas tinggal ' + (bag(kas) * 100).toFixed(0) + '%, sisakan cadangan untuk peluang & cicil');
+  const rz = OM.d && OM.d.ctx && OM.d.ctx.btcRezim;
+  if ((rz === 'BEAR' || rz === 'KRISIS') && bag(K.KRIPTO) > 0.4) peringatan.push('Rezim BTC ' + rz + ' sementara kripto ' + (bag(K.KRIPTO) * 100).toFixed(0) + '% modal, risiko turun bersama tinggi');
+  h += '<div style="margin-top:8px;padding:8px;border-radius:10px;background:' + (peringatan.length ? '#ff9a5a1a' : '#2fe36b14') + ';font-size:12.5px;line-height:1.45">' + (peringatan.length ? peringatan.map((t) => '⚠️ ' + esc(t)).join('<br>') : '✅ Alokasi sehat: tidak ada aset di atas 15%, kripto di bawah 60%, kas masih cukup.') + '</div>';
+  el.innerHTML = h;
+}
+
 var OM = { d: null, tab: 'KRIPTO' };
 async function omMuat(){
   try { const j = await (await fetch('/api/omega')).json(); if (!j.ok) throw new Error(j.error || 'gagal'); OM.d = j; omGambar(); }
@@ -8556,7 +8725,7 @@ function omGambar(){
   document.querySelectorAll('#omSeg button').forEach((b) => b.classList.toggle('on', b.dataset.p === OM.tab));
   const d = j.d.filter((x) => x.pasar === OM.tab);
   const hp3 = (x) => x.pasar === 'US' ? '$' + (+x.harga).toLocaleString('en-US', {maximumFractionDigits: 2}) : wprice(x.pasar === 'KRIPTO' ? x.harga * (x.kurs || 1) : x.harga);
-  const row = (x) => '<div class="klr gklik" data-gk="' + esc(x.kode) + '" data-gp="' + x.pasar + '" style="grid-template-columns:minmax(0,1fr) 84px 56px"><span><b>' + esc(x.kode) + '</b> <small>' + hp3(x) + '</small><br><small>4j ' + x.sH + ' · harian ' + x.sD + ' · ' + x.yakin.toLowerCase() + (x.cross ? (x.cross > 0 ? ' · ⭐ golden cross' : ' · 💀 death cross') : '') + '</small></span><span style="font-weight:800;font-size:12px;color:' + (OM_W[x.label] || '#fff') + '">' + x.label + '</span><b style="text-align:right;color:' + (OM_W[x.label] || '#fff') + '">' + (x.skor > 0 ? '+' : '') + String(x.skor).replace('.', ',') + '</b></div>';
+  const row = (x) => '<div class="klr gklik" data-gk="' + esc(x.kode) + '" data-gp="' + x.pasar + '" style="grid-template-columns:minmax(0,1fr) 84px 56px"><span><b>' + esc(x.kode) + '</b> <small>' + hp3(x) + '</small><br><small>' + (x.rezim ? RZ_I[x.rezim] + ' ' + x.rezim.toLowerCase() + ' · ' : '') + '4j ' + x.sH + ' · harian ' + x.sD + ' · ' + x.yakin.toLowerCase() + (x.cross ? (x.cross > 0 ? ' · ⭐ golden cross' : ' · 💀 death cross') : '') + '</small></span><span style="font-weight:800;font-size:12px;color:' + (OM_W[x.label] || '#fff') + '">' + x.label + '</span><b style="text-align:right;color:' + (OM_W[x.label] || '#fff') + '">' + (x.skor > 0 ? '+' : '') + String(x.skor).replace('.', ',') + '</b></div>';
   let h = '';
   for (const lb of ['KUAT BELI', 'BELI', 'JUAL', 'KUAT JUAL']) { const x = d.filter((y) => y.label === lb); if (x.length) h += '<div class="klg" style="color:' + OM_W[lb] + '">' + lb + ' (' + x.length + ')</div>' + x.map(row).join(''); }
   const th = d.filter((y) => y.label === 'TAHAN');
@@ -8573,7 +8742,8 @@ function omGambar(){
   const t = j.terbaru || [];
   if (t.length) rp += '<div class="sh" style="margin-top:10px">Sinyal terbaru</div>' + t.slice(0, 8).map((x) => '<div class="srow" style="grid-template-columns:minmax(0,1fr) auto"><span><b style="color:' + (OM_W[x.label] || '#fff') + '">' + x.label + '</b> ' + esc(x.kode) + ' <small style="color:var(--mute)">' + tglS(x.ts) + '</small></span><small>' + (x.r1 != null ? '1h ' + pct(x.r1, 1) : 'menunggu') + (x.r7 != null ? ' · 7h ' + pct(x.r7, 1) : '') + (x.r30 != null ? ' · 30h ' + pct(x.r30, 1) : '') + '</small></div>').join('');
   const c = j.ctx || {};
-  $('omIsi').innerHTML = '<div class="note" style="margin:0 0 6px">Konteks: BTC harian ' + (c.btcTren ? c.btcTren.toLowerCase() : '–') + ' · Fear & Greed ' + (c.fng != null ? c.fng : '–') + (j.run ? ' · dihitung ' + tglS(j.run) : '') + '</div>' + h + rp;
+  arGambar(j.arb); if (S) ptRender(S);
+  $('omIsi').innerHTML = (c.btcRezim ? '<div style="margin:0 0 6px;font-size:13px">Rezim pasar kripto (BTC): ' + rzChip(c.btcRezim) + ' <small style="color:var(--mute)">' + esc(c.btcRezimT || '') + '</small></div>' : '') + '<div class="note" style="margin:0 0 6px">Konteks: BTC harian ' + (c.btcTren ? c.btcTren.toLowerCase() : '–') + ' · Fear & Greed ' + (c.fng != null ? c.fng : '–') + (j.run ? ' · dihitung ' + tglS(j.run) : '') + '</div>' + h + rp;
 }
 document.querySelectorAll('#omSeg button').forEach((b) => b.onclick = () => { OM.tab = b.dataset.p; omGambar(); });
 $('omRef').onclick = () => omMuat();
@@ -8960,6 +9130,7 @@ function pnlToday(s){
 function render(s){
   S = s;
   if (s.kurs_usd > 0) KURS = s.kurs_usd;
+  try { ptRender(s); } catch (e) {}
   const run = s.running;
   $('toggle').textContent = run ? '❚❚' : '▶';
   $('toggle').classList.toggle('off', !run);
