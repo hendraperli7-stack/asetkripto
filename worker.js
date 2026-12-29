@@ -989,7 +989,7 @@ async function runCycle(env, source = "cron") {
     if (c.score < CFG.MIN_SCORE) fails.push(`skor ${c.score} < ${CFG.MIN_SCORE} (sinyal lemah)`);
     if (marketBad) fails.push(`pasar BTC turun (${btc15 != null ? pct(btc15) + " 15m" : ""}${btc1h != null ? " \xB7 " + pct(btc1h) + " 1j" : ""})`);
     if (!trenBoleh(c)) fails.push(`BTC harian turun dan peluang naik 2%+ ${peluang2[c.pair] == null ? "belum diketahui" : "hanya " + Math.round(peluang2[c.pair] * 100) + "%"} (syarat ${Math.round(CFG.TREN_MIN_P * 100)}%)`);
-    if (dayHit) fails.push(`rem harian: ekuitas ${pct(dayPnl)} hari ini (batas ${pct(CFG.DAILY_LOSS, 0)})`);
+    if (dayHit) fails.push(`rem harian: saldo ${pct(dayPnl)} hari ini (batas ${pct(CFG.DAILY_LOSS, 0)})`);
     if (streakHit) fails.push(`istirahat: ${CFG.STREAK_N}x rugi beruntun, lanjut ${new Date(streakUntil + 7 * 36e5).toISOString().slice(11, 16)}`);
     const ujiKecil = !!(learn[c.lbl] && learn[c.lbl].blocked); // MODE BELAJAR: label yang rugi tetap dibeli dengan ukuran kecil
     const dw = dewanOf[c.pair];
@@ -1018,7 +1018,7 @@ async function runCycle(env, source = "cron") {
       L("SIZER", "SKIP", c.pair, `kas tidak cukup (${idr(cash)})`);
       continue;
     }
-    L("SIZER", "SIZE", c.pair, `${c.lbl} \xB7 regime ${regime} \xD7${(regimeSize || 1).toFixed(2)} \xB7 ${(riskPct * 100).toFixed(1)}% \xD7 ekuitas ${idr(equity)} = ${idr(size)}`);
+    L("SIZER", "SIZE", c.pair, `${c.lbl} \xB7 regime ${regime} \xD7${(regimeSize || 1).toFixed(2)} \xB7 ${(riskPct * 100).toFixed(1)}% \xD7 saldo ${idr(equity)} = ${idr(size)}`);
     const slip = (c.ask - c.last) / c.last;
     if (slip > CFG.SLIP_CAP) {
       skipped++;
@@ -1970,7 +1970,7 @@ async function holdCycle(env, tickers, notify, semua) {
             if (cic && !(p.plan.porsi[tag] > 0)) continue;
             const size = cic ? Math.min(p.plan.porsi[tag], cash) : Math.min(p.plan.budget * HOLD.SPLIT[k], cash, Math.max(0, batas - p.cost));
             if (size < CFG.MIN_ORDER || (cic && size < p.plan.porsi[tag] * 0.98)) {
-              if (!p.plan.sekali) { p.plan.sekali = true; stmts.push(db.prepare("UPDATE hold_pos SET plan = ? WHERE id = ?").bind(JSON.stringify(p.plan), p.id)); L("SKIP", p.pair, cic ? `cicilan ${tag} dibatalkan: kas bersama tidak cukup (butuh ${idr(p.plan.porsi[tag])}, sisa ${idr(cash)})` : `${tag} dibatalkan: modal koin ini sudah mencapai batas risiko (rugi maks 1% ekuitas bila kena SL)`); }
+              if (!p.plan.sekali) { p.plan.sekali = true; stmts.push(db.prepare("UPDATE hold_pos SET plan = ? WHERE id = ?").bind(JSON.stringify(p.plan), p.id)); L("SKIP", p.pair, cic ? `cicilan ${tag} dibatalkan: kas bersama tidak cukup (butuh ${idr(p.plan.porsi[tag])}, sisa ${idr(cash)})` : `${tag} dibatalkan: modal koin ini sudah mencapai batas risiko (rugi maks 1% saldo bila kena SL)`); }
               break;
             }
             buyPart(p, k, ask, size);
@@ -3528,7 +3528,7 @@ async function sahamCycle(env, o) {
     view.agenUS = {
       SCANNER: D.length + "/" + SAHAM.US.length + " saham AS dipindai" + (topVol ? " \xB7 volume tertinggi " + topVol.kode + " " + vx(topVol.kode).toFixed(1) + "\xD7" : ""),
       "RUG CHECK": lolos + " lolos \xB7 " + (D.length - lolos) + " diblokir (harga < $5 / anjlok > 8%)",
-      SIZER: "8% ekuitas bersama per saham \xB7 maks " + SAHAM.MAX_OPEN.US + " saham",
+      SIZER: "8% saldo bersama per saham \xB7 maks " + SAHAM.MAX_OPEN.US + " saham",
       EXECUTOR: usOpen.length + " posisi saham AS \xB7 bursa " + (buka.US ? "BUKA" : "tutup"),
       LOGGER: "mencatat semua beli/jual saham AS",
       EQUITY: "nilai saham AS " + idr(usOpen.reduce((t, p) => t + p.qty * (p.last || p.entry), 0)),
@@ -6523,7 +6523,7 @@ button{font-family:var(--font)}
     <svg id="spark" viewBox="0 0 130 62" preserveAspectRatio="none"></svg>
   </div>
   <div class="stats">
-    <div class="stat"><b id="eq">–</b><small>Saldo (Ekuitas)</small></div>
+    <div class="stat"><b id="eq">–</b><small>Saldo</small></div>
     <div class="stat" id="trBox" style="cursor:pointer"><b id="tr">–</b><small>Trades ›</small></div>
     <div class="stat" id="wnBox" style="cursor:pointer"><b id="wn" class="up">–</b><small>Menang ›</small></div>
     <div class="stat" id="lsBox" style="cursor:pointer"><b id="ls" class="down">–</b><small>Kalah ›</small></div>
@@ -6628,7 +6628,7 @@ button{font-family:var(--font)}
         <button id="hbGo" class="mgo">Beli untuk HOLD</button>
         <input id="hbTgt" aria-label="Harga tunggu" inputmode="decimal" placeholder="Harga tunggu Rp (kosong = support S1)">
         <button id="hbAntre" class="mgo" style="border-color:var(--cyan);background:#0c1d2e;color:var(--cyan)">⏳ Masuk daftar tunggu</button>
-        <div class="note">Nominal diisi: dibeli semua sekarang, lalu bisa Anda cicil (tambah beli) kapan saja dengan jumlah pilihan sendiri lewat tombol ➕ Cicil beli di kartu posisi. Dikosongkan: anggaran 25% ekuitas bersama, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Robot tidak menjual, hanya Anda yang menjual (tanpa stop loss). Beli manual tidak menunggu tren naik.<br><b style="color:var(--cyan)">Daftar tunggu</b>: belum dibeli sekarang. Bot mengecek tiap 5 menit dan membeli otomatis begitu harga turun ke harga tunggu, walau tren koin turun. Berlaku 14 hari, bisa dibatalkan.</div>
+        <div class="note">Nominal diisi: dibeli semua sekarang, lalu bisa Anda cicil (tambah beli) kapan saja dengan jumlah pilihan sendiri lewat tombol ➕ Cicil beli di kartu posisi. Dikosongkan: anggaran 25% saldo bersama, 30% dibeli sekarang dan sisanya otomatis di support berikutnya. Robot tidak menjual, hanya Anda yang menjual (tanpa stop loss). Beli manual tidak menunggu tren naik.<br><b style="color:var(--cyan)">Daftar tunggu</b>: belum dibeli sekarang. Bot mengecek tiap 5 menit dan membeli otomatis begitu harga turun ke harga tunggu, walau tren koin turun. Berlaku 14 hari, bisa dibatalkan.</div>
       </div>
       <div class="sh">⏳ Daftar tunggu beli (<span id="hAn">0</span>)</div><div id="hAntre"></div>
       <div class="sh">Pantauan area support</div>
@@ -6678,7 +6678,7 @@ button{font-family:var(--font)}
         <div><small>⚠ DIFILTER</small><b id="pf">–</b><small id="pf2"></small></div>
         <div><small>◆ SIZER</small><b id="ps">–</b><small id="ps2"></small></div>
         <div><small>✎ LOGGER</small><b id="pl2">–</b><small>tiap baris ada alasan</small></div>
-        <div><small>● EKUITAS</small><b id="pe">–</b><small>sejak mulai</small></div>
+        <div><small>● SALDO</small><b id="pe">–</b><small>sejak mulai</small></div>
       </div>
     </div>
 
@@ -6736,7 +6736,7 @@ button{font-family:var(--font)}
     </div>
 
     <div class="card" data-tab="home">
-      <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#dfe6ff" stroke-width="2.4"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>Kurva Ekuitas</span><b id="cpct" style="font-size:20px">–</b></div>
+      <div class="sec"><span><svg viewBox="0 0 24 24" fill="none" stroke="#dfe6ff" stroke-width="2.4"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>Kurva Saldo</span><b id="cpct" style="font-size:20px">–</b></div>
       <div class="zmbar" id="kvZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div>
       <div class="curvebox"><div class="yax" id="yax"></div><svg id="curve" viewBox="0 0 300 170" preserveAspectRatio="none"></svg></div>
       <div class="cfoot"><span id="c0"></span><span id="c1"></span></div>
@@ -6763,7 +6763,7 @@ button{font-family:var(--font)}
 
     <div class="card" data-tab="trade" style="border-color:#ff3fd8">
       <div class="phead"><div><b>🤖 PUSAT KOMANDO TRANSAKSI</b><small>CEO HENDRA PERLI · ROBOT AI · BEKERJA SECARA OTOMATIS</small></div><span id="trOn" class="pdon"></span></div>
-      <div class="sbig" style="margin-top:12px"><div><b id="trEq" style="font-size:20px;line-height:31px">–</b><small>ekuitas bersama · <span id="trPnl"></span></small></div><div><b id="trPos">–</b><small id="trPosN">posisi dipegang semua robot</small></div></div>
+      <div class="sbig" style="margin-top:12px"><div><b id="trEq" style="font-size:20px;line-height:31px">–</b><small>saldo bersama · <span id="trPnl"></span></small></div><div><b id="trPos">–</b><small id="trPosN">posisi dipegang semua robot</small></div></div>
       <div class="sh">🤖 Tim robot trader (ketuk robot untuk lihat kerjanya)</div>
       <div id="trBots"></div>
       <div class="trseg" id="trSeg"><button data-s="all">Semua</button><button data-s="main">Bot Utama</button><button data-s="mtf">1H·2H·3H·1M</button><button data-s="bb">Bollinger</button><button data-s="saham">Saham</button><button data-s="macd">MACD</button><button data-s="ais">AI Score</button><button data-s="paus">Paus</button><button data-s="seller">Seller 🛡️</button><button data-s="buku">Manual 📒</button></div>
@@ -6863,7 +6863,7 @@ button{font-family:var(--font)}
       <div class="mform">
         <div class="seg"><button data-j="paper" class="on">Bot (paper)</button><button data-j="asli">Uang asli (sudah beli di Indodax)</button></div>
         <input id="mPair" placeholder="Koin atau saham, mis. BTC · NVDA · BBCA" autocapitalize="characters">
-        <input id="mNom" inputmode="decimal" placeholder="Nominal Rp (kosong = 25% ekuitas)">
+        <input id="mNom" inputmode="decimal" placeholder="Nominal Rp (kosong = 25% saldo)">
         <div id="mAturan" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <input id="mTp" inputmode="decimal" placeholder="Take profit % (kosong = bot)">
           <input id="mSl" inputmode="decimal" placeholder="Stop loss % (maks 10)">
@@ -7385,7 +7385,7 @@ function renderHSaham(m){
     '<span>' + (c.S1 ? hp(c.S1, c.pair) : '–') + '</span><span class="' + (c.dist != null && c.dist <= 0.015 ? 'up' : '') + '">' + (c.dist != null ? pct(c.dist, 1) : '–') + '</span><span>' + (c.R1 ? hp(c.R1, c.pair) : '–') + '</span></div>').join('') : '<div class="empty">Menunggu data harian.</div>';
   $('hsHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>' + bendera(p.pasar) + ' ' + esc(nm(p.pair)) + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason || '') + '</span><b class="' + warna(p.pnl) + '">' + sidr(p.pnl) + '</b></div></div>').join('') || '<div class="empty">Belum ada.</div>';
   $('hsTog').textContent = m.running ? '❚❚ jeda HOLD saham' : '▶ jalankan HOLD saham';
-  $('hsNote').textContent = 'Saham AS: 20 saham besar (AAPL, MSFT, NVDA, dll). Saham Indonesia: 20 saham LQ45 (BBCA, BBRI, TLKM, dll), dibeli per lot 100 lembar; saham AS boleh pecahan lembar. SL di bawah support terakhir, maksimal -5%. Setelah R1 terjual, SL naik ke titik impas. Maks 2 saham AS + 2 saham Indonesia, anggaran 12% ekuitas per saham, maks 30 hari. Fee AS 0,1%, BEI beli 0,15% / jual 0,25%.';
+  $('hsNote').textContent = 'Saham AS: 20 saham besar (AAPL, MSFT, NVDA, dll). Saham Indonesia: 20 saham LQ45 (BBCA, BBRI, TLKM, dll), dibeli per lot 100 lembar; saham AS boleh pecahan lembar. SL di bawah support terakhir, maksimal -5%. Setelah R1 terjual, SL naik ke titik impas. Maks 2 saham AS + 2 saham Indonesia, anggaran 12% saldo per saham, maks 30 hari. Fee AS 0,1%, BEI beli 0,15% / jual 0,25%.';
 }
 function renderBrief(b){
   const el = $('brief'); if (!el) return;
@@ -7537,7 +7537,7 @@ function agentCards(s){
       c.warm ? 'Pemanasan: butuh data 60 menit' : (top ? 'Teratas: ' + sym(top.pair) + ' · Vol ' + (top.mult != null ? top.mult.toFixed(1) + '×' : '–') : 'Menunggu data'), 'SCAN'],
     ['RUG CHECK','Menyaring koin berisiko','Tidak ada eksekusi sebelum lolos',
       lr ? (lr.action === 'PASS' ? 'Pass: ' : lr.action === 'BLOCK' ? 'Blok: ' : lr.action + ': ') + sym(lr.pair) : 'Belum ada kandidat', lr ? lr.action : 'IDLE'],
-    ['SIZER','Ukuran dari ekuitas akun','Tidak pernah pakai nominal tetap',
+    ['SIZER','Ukuran dari saldo akun','Tidak pernah pakai nominal tetap',
       Math.round(s.cfg.RISK_PCT * 100) + '% dari ' + idr(s.equity), c.entered > 0 ? 'SIZE' : 'IDLE'],
     ['EXECUTOR','Buka + tutup, pantau slippage','Batas slippage ≤ ' + (s.cfg.SLIP_CAP * 100).toFixed(1) + '%',
       s.open.length ? s.open.length + ' posisi terbuka · ' + s.open.map((p) => sym(p.pair)).join(', ') : (le ? le.action.toLowerCase() + ' ' + sym(le.pair) : 'Tidak ada posisi'), s.open.length ? 'LIVE' : 'IDLE'],
@@ -7559,7 +7559,7 @@ function agentCards(s){
       vx.length ? vx.slice(0, 3).map((v) => sym(v.pair) + ' ' + v.mult.toFixed(1) + '× ' + pct(v.chg15 || 0, 1)).join(' · ') : 'Tidak ada volume meledak', vx.length ? 'BOOM' : 'IDLE'],
     ['AI PREDICTION','Peluang naik +1,5% (12 jam)','Belajar dari ' + (c.aiN || 0) + ' sinyal lama yang mirip',
       pd.length ? pd.slice(0, 3).map((p) => sym(p.pair) + ' ' + Math.round(p.p * 100) + '%').join(' · ') + (c.aiBase != null ? ' · rata-rata ' + Math.round(c.aiBase * 100) + '%' : '') : ((c.aiN || 0) < 15 ? 'Butuh minimal 15 sinyal selesai' : 'Belum ada kandidat'), pd.length ? 'PREDICT' : 'IDLE'],
-    ['PRE-PUMP BUYER','Robot dihapus 22 Des 2026','Hanya 3 dari 54 trade kena +3% (ekuitas -7,3%)',
+    ['PRE-PUMP BUYER','Robot dihapus 22 Des 2026','Hanya 3 dari 54 trade kena +3% (saldo -7,3%)',
       'Tidak membeli lagi. Pola pump tidak terbukti menguntungkan.', 'IDLE'],
     ['EVALUATOR','Rapor harian ke Telegram','Tiap malam ±21.00 WIB',
       s.eval_brief || 'Rapor pertama malam ini pukul 21.00', s.eval_brief ? 'REPORT' : 'IDLE'],
@@ -7809,7 +7809,7 @@ function renderHold(s){
     '<div class="srow"><span><b>$' + esc(sym(p.pair)) + '</b> <span style="color:var(--mute);font-size:10.5px">' + ((p.closed_at - p.opened_at) / 864e5).toFixed(1) + ' hari · beli ' + (JSON.parse(p.buys || '[]').map((b) => b.tag).join('+') || '–') + ' · jual ' + (JSON.parse(p.sells || '[]').map((b) => b.tag).join('+') || '–') + ' · ' + esc(p.exit_reason) + '<br>beli ' + tgl(p.opened_at) + '<br>jual ' + tgl(p.closed_at) + '</span></span><span></span><span></span>' +
     '<span class="' + (p.pnl >= 0 ? 'up' : 'down') + '">' + P(p.pnl_pct) + '</span></div>').join('') : '<div class="empty">Belum ada.</div>';
   $('hTog').textContent = h.running ? '❚❚ jeda HOLD' : '▶ jalankan HOLD';
-  $('hNote').textContent = 'Aturan: koin tren naik (harga & SMA20 di atas SMA50), tidak menunggu BTC · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL tidak dipakai · robot tidak pernah menjual: R1-R3 dan batas rugi hanya dikabarkan lewat Telegram · tanpa batas hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% ekuitas per koin, maks ' + h.cfg.MAX_OPEN + ' koin dari robot; koin yang Anda beli sendiri tidak dihitung (kalau jatah robot penuh, robot berhenti membeli sampai Anda menjual koinnya).' + (h.error ? ' Error: ' + h.error : '');
+  $('hNote').textContent = 'Aturan: koin tren naik (harga & SMA20 di atas SMA50), tidak menunggu BTC · beli 1 saat harga ≤ S1 +' + (h.cfg.NEAR * 100) + '% · beli 2 & 3 kalau turun ke S2 & S3 · SL tidak dipakai · robot tidak pernah menjual: R1-R3 dan batas rugi hanya dikabarkan lewat Telegram · tanpa batas hari · anggaran ' + (h.cfg.BUDGET_PCT * 100) + '% saldo per koin, maks ' + h.cfg.MAX_OPEN + ' koin dari robot; koin yang Anda beli sendiri tidak dihitung (kalau jatah robot penuh, robot berhenti membeli sampai Anda menjual koinnya).' + (h.error ? ' Error: ' + h.error : '');
 }
 
 function robotSvg(col, st, pnl, no){
@@ -8789,7 +8789,7 @@ function renderPaus(m){
     '<div class="r"><span class="' + (c.note === 'DIBELI' ? 'up' : '') + '">' + esc(c.note || 'memenuhi syarat') + '</span></div></div>').join('') : '<div class="empty">Belum ada koin yang dipindai Buy Radar.</div>';
   $('paHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>$' + esc(sym(p.pair)) + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
   $('paTog').textContent = m.running ? '❚❚ jeda Robot Paus' : '▶ jalankan Robot Paus';
-  $('paNote').textContent = 'Syarat beli: ≥95% transaksi beli agresif (minimal 20 transaksi dalam ±15 menit), paus beli (transaksi ≥ $2.000) minimal 1 dan paus jual 0, volume ≥1,3× rata-rata, bukan stablecoin, belum naik >15% dalam 24 jam, harga 15 menit terakhir antara -1% dan +2% (tidak mengejar). Jual: TP +3%, SL -1,5%, sempat +2% maka SL naik ke impas, maks 6 jam. Anggaran 8% ekuitas per koin, maks 3 posisi, jeda 6 jam per koin setelah jual, jeda 12 jam setelah 3 kali rugi beruntun.' + (m.error ? ' Error: ' + m.error : '');
+  $('paNote').textContent = 'Syarat beli: ≥95% transaksi beli agresif (minimal 20 transaksi dalam ±15 menit), paus beli (transaksi ≥ $2.000) minimal 1 dan paus jual 0, volume ≥1,3× rata-rata, bukan stablecoin, belum naik >15% dalam 24 jam, harga 15 menit terakhir antara -1% dan +2% (tidak mengejar). Jual: TP +3%, SL -1,5%, sempat +2% maka SL naik ke impas, maks 6 jam. Anggaran 8% saldo per koin, maks 3 posisi, jeda 6 jam per koin setelah jual, jeda 12 jam setelah 3 kali rugi beruntun.' + (m.error ? ' Error: ' + m.error : '');
 }
 
 function renderAis(m){
@@ -8824,7 +8824,7 @@ function renderAis(m){
     (c.note ? '<div class="r"><span class="' + (c.note === 'DIBELI' ? 'up' : '') + '">' + esc(c.note) + '</span></div>' : '') + '</div>').join('') : '<div class="empty">Menunggu data candle 1H/4H/1D.</div>';
   $('aiHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>$' + esc(sym(p.pair)) + ' · skor ' + p.skor + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
   $('aiTog').textContent = m.running ? '❚❚ jeda robot AI Score' : '▶ jalankan robot AI Score';
-  $('aiNote').textContent = 'Tujuan: menemukan koin yang mulai diakumulasi sebelum naik 3–10%, bukan setelah melonjak. 1H deteksi awal (BOLL menyempit, volume naik, RSI mulai naik, EMA9 mendekati EMA21) · 4H konfirmasi (harga di atas MB, MACD menguat, volume pembelian naik) · 1D filter tren (tidak bearish kuat, masih ada ruang ≥3% ke UP, tidak lebih dari 10% di atas MB 1D dan 3% di atas MB 1H). Skor: BOLL 20 · Volume 20 · Orderbook 15 · RSI 10 · MACD 10 · EMA 10 · Akumulasi 15. ≥85 BUY KUAT (10% ekuitas) · 70–84 PERSIAPAN BUY (7% ekuitas) · 50–69 pantau · <50 abaikan. Jual bertahap 1/3 di +3% (SL ke impas), 1/3 di +6% (SL ke +3%), sisa di +10%. SL awal -3%, maks 72 jam, maks 3 posisi, jeda 6 jam per koin setelah jual. Orderbook dicek hanya untuk kandidat terbaik (maks 3 koin per siklus). Penguat sinyal: koin tren kuat (>15%/24j) dibeli ukuran 1/3 dengan SL maks 3%, rugi maks 0,5% ekuitas per transaksi, jeda 12 jam setelah 3 kali rugi beruntun.' + (m.error ? ' Error: ' + m.error : '');
+  $('aiNote').textContent = 'Tujuan: menemukan koin yang mulai diakumulasi sebelum naik 3–10%, bukan setelah melonjak. 1H deteksi awal (BOLL menyempit, volume naik, RSI mulai naik, EMA9 mendekati EMA21) · 4H konfirmasi (harga di atas MB, MACD menguat, volume pembelian naik) · 1D filter tren (tidak bearish kuat, masih ada ruang ≥3% ke UP, tidak lebih dari 10% di atas MB 1D dan 3% di atas MB 1H). Skor: BOLL 20 · Volume 20 · Orderbook 15 · RSI 10 · MACD 10 · EMA 10 · Akumulasi 15. ≥85 BUY KUAT (10% saldo) · 70–84 PERSIAPAN BUY (7% saldo) · 50–69 pantau · <50 abaikan. Jual bertahap 1/3 di +3% (SL ke impas), 1/3 di +6% (SL ke +3%), sisa di +10%. SL awal -3%, maks 72 jam, maks 3 posisi, jeda 6 jam per koin setelah jual. Orderbook dicek hanya untuk kandidat terbaik (maks 3 koin per siklus). Penguat sinyal: koin tren kuat (>15%/24j) dibeli ukuran 1/3 dengan SL maks 3%, rugi maks 0,5% saldo per transaksi, jeda 12 jam setelah 3 kali rugi beruntun.' + (m.error ? ' Error: ' + m.error : '');
 }
 
 function renderMacd(m){
@@ -8860,7 +8860,7 @@ function renderMacd(m){
     (c.note ? '<div class="r"><span class="' + (c.note === 'DIBELI' ? 'up' : '') + '">' + esc(c.note) + '</span></div>' : '') + '</div>').join('') : '<div class="empty">Menunggu data candle.</div>')).join('') : '<div class="empty">Belum ada data.</div>';
   $('mcHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>' + esc(nmP(p.pair)) + ' · ' + NM[p.tf] + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
   $('mcTog').textContent = m.running ? '❚❚ jeda robot MACD' : '▶ jalankan robot MACD';
-  $('mcNote').textContent = 'MACD 12/26/9 dari candle 15 koin paling likuid. BELI: candle yang baru tutup membuat garis MACD memotong garis sinyal ke atas (histogram berubah dari negatif ke positif). JUAL: histogram candle yang tutup kembali negatif (MACD memotong ke bawah), atau stop loss -5% (1 Hari) · -6% (2 Hari) · -7% (3 Hari) · -10% (1 Minggu), atau batas waktu 20 · 30 · 45 · 90 hari. Sempat naik setinggi jarak SL, maka SL naik ke titik impas. Anggaran 10% · 10% · 11% · 12% ekuitas per koin, maks 2 koin per jangka waktu, satu sinyal candle hanya dipakai sekali. Cross hanya diambil bila searah tren (harga & EMA20 di atas EMA50) dan volume tidak melemah. Anti kejar pucuk (>15%/24j), rugi maks 0,5% ekuitas per transaksi, jeda 12 jam setelah 3 kali rugi beruntun. 1 Hari dan 1 Minggu menunggu BTC harian aman. SAHAM AMERIKA & INDONESIA: MACD dari candle harian 20 saham per pasar, beli/jual hanya saat bursa buka, SL -4%, maks 30 hari, maks 2 saham per pasar, saham Indonesia per lot dengan fee beli 0,15% / jual 0,25%, saham Amerika fee 0,1%.' + (m.error ? ' Error: ' + m.error : '');
+  $('mcNote').textContent = 'MACD 12/26/9 dari candle 15 koin paling likuid. BELI: candle yang baru tutup membuat garis MACD memotong garis sinyal ke atas (histogram berubah dari negatif ke positif). JUAL: histogram candle yang tutup kembali negatif (MACD memotong ke bawah), atau stop loss -5% (1 Hari) · -6% (2 Hari) · -7% (3 Hari) · -10% (1 Minggu), atau batas waktu 20 · 30 · 45 · 90 hari. Sempat naik setinggi jarak SL, maka SL naik ke titik impas. Anggaran 10% · 10% · 11% · 12% saldo per koin, maks 2 koin per jangka waktu, satu sinyal candle hanya dipakai sekali. Cross hanya diambil bila searah tren (harga & EMA20 di atas EMA50) dan volume tidak melemah. Anti kejar pucuk (>15%/24j), rugi maks 0,5% saldo per transaksi, jeda 12 jam setelah 3 kali rugi beruntun. 1 Hari dan 1 Minggu menunggu BTC harian aman. SAHAM AMERIKA & INDONESIA: MACD dari candle harian 20 saham per pasar, beli/jual hanya saat bursa buka, SL -4%, maks 30 hari, maks 2 saham per pasar, saham Indonesia per lot dengan fee beli 0,15% / jual 0,25%, saham Amerika fee 0,1%.' + (m.error ? ' Error: ' + m.error : '');
 }
 
 function renderSaham(m){
@@ -8897,7 +8897,7 @@ function renderSaham(m){
   $('shDewan').innerHTML = DW.length ? DW.map((d) => '<div class="pdc" style="--b:' + (!d.rug ? 'var(--red)' : d.total >= 2 ? 'var(--green)' : d.total > 0 ? 'var(--gold)' : '#3b4a8a') + '"><div class="r"><b>' + esc(d.kode) + '</b><span class="bd">' + (!d.rug ? 'RUG CHECK BLOKIR' : (d.total > 0 ? '+' : '') + d.total + ' suara') + '</span></div>' +
     '<div class="r"><span>' + (d.v.length ? d.v.map((y) => (y.n > 0 ? '✅ ' : '⚠️ ') + esc(y.a) + (y.r ? ' (' + esc(y.r) + ')' : '')).join(' · ') : 'belum ada agen yang memberi suara') + (d.rug ? '' : ' · ' + esc(d.rugWhy)) + '</span></div></div>').join('') + '<div class="note">Saham AS dibeli hanya bila sinyal robot terpenuhi, Dewan AI minimal 2 suara, dan RUG CHECK lolos. MARKET REGIME memakai tren S&P 500 (SPY).</div>' : '<div class="empty">Menunggu data saham AS.</div>';
   $('shTog').textContent = m.running ? '❚❚ jeda robot saham' : '▶ jalankan robot saham';
-  $('shNote').textContent = 'Saham Amerika: 20 saham besar (AAPL, MSFT, NVDA, dll). Saham Indonesia: 20 saham likuid BEI (BBCA, BBRI, TLKM, dll). Data harian Yahoo Finance; harga BEI tertunda ±10 menit. Beli bila tren naik dan koreksi ke EMA20, atau Bollinger Breakout/Reversal menyala di atas EMA50. Jual di TP +6%, SL -3%, sempat +4% maka SL naik ke impas, maks 21 hari. Beli dan jual hanya saat bursa buka. Anggaran 8% ekuitas per saham, maks 3 saham per pasar. Saham Indonesia dibeli per lot (100 lembar), fee beli 0,15% / jual 0,25%; saham Amerika fee 0,1% per sisi dan dihitung dalam Rupiah memakai kurs terbaru. Hanya simulasi, tidak ada order ke Ajaib atau Gotrade.' + (m.error ? ' Error: ' + m.error : '');
+  $('shNote').textContent = 'Saham Amerika: 20 saham besar (AAPL, MSFT, NVDA, dll). Saham Indonesia: 20 saham likuid BEI (BBCA, BBRI, TLKM, dll). Data harian Yahoo Finance; harga BEI tertunda ±10 menit. Beli bila tren naik dan koreksi ke EMA20, atau Bollinger Breakout/Reversal menyala di atas EMA50. Jual di TP +6%, SL -3%, sempat +4% maka SL naik ke impas, maks 21 hari. Beli dan jual hanya saat bursa buka. Anggaran 8% saldo per saham, maks 3 saham per pasar. Saham Indonesia dibeli per lot (100 lembar), fee beli 0,15% / jual 0,25%; saham Amerika fee 0,1% per sisi dan dihitung dalam Rupiah memakai kurs terbaru. Hanya simulasi, tidak ada order ke Ajaib atau Gotrade.' + (m.error ? ' Error: ' + m.error : '');
 }
 
 function renderBb(m){
@@ -8944,7 +8944,7 @@ function renderBb(m){
   $('bbAkur').innerHTML = pd.length ? pd.map((x) => '<div class="pdc"><div class="r"><span>' + esc(String(x.det).split('+').map((d) => DS[d] || d).join(' + ')) + ' · ' + x.menang + '/' + x.n + ' untung</span><b class="' + warna(x.pnl) + '">' + sidr(x.pnl) + '</b></div></div>').join('') : '<div class="empty">Belum ada trade selesai.</div>';
   $('bbHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>$' + esc(sym(p.pair)) + ' · ' + NM[p.tf] + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.det) + ' · ' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
   $('bbTog').textContent = m.running ? '❚❚ jeda detektor' : '▶ jalankan detektor';
-  $('bbNote').textContent = 'Bollinger 20 candle, 2 deviasi (MB tengah · UP atas · DN bawah). Squeeze: band termasuk 20% tersempit dan makin sempit, harga di atas MB. Accumulation: volume 3 candle terakhir ≥ 1,5× rata-rata, 2 dari 3 candle hijau. Early Reversal: menyentuh DN lalu candle hijau berbalik. Breakout: menembus MB atau UP. Tangga bergeser: beli 40% anggaran saat detektor menyala; menyentuh R berikutnya = jual 1/3 dan SL naik ke anak tangga sebelumnya; menembus R itu ≥ 1% = tambah beli 20% (maks 3 kali) dan target pindah ke R selanjutnya; R terakhir = jual semua. Anggaran per koin 10% (1 Hari) · 10% (2 Hari) · 11% (3 Hari) · 12% (1 Minggu) ekuitas, SL awal -5% · -6% · -7% · -10%, maks 2 koin per jangka waktu. Syarat tambahan: 1 detektor hanya dibeli bila harga di atas EMA50; di bawah EMA50 butuh minimal 2 detektor. Penguat sinyal: koin tren kuat (>15%/24j) dibeli ukuran 1/3 dengan SL maks 3%, rugi maks 0,5% ekuitas per transaksi, jeda 12 jam setelah 3 kali rugi beruntun.' + (m.error ? ' Error: ' + m.error : '');
+  $('bbNote').textContent = 'Bollinger 20 candle, 2 deviasi (MB tengah · UP atas · DN bawah). Squeeze: band termasuk 20% tersempit dan makin sempit, harga di atas MB. Accumulation: volume 3 candle terakhir ≥ 1,5× rata-rata, 2 dari 3 candle hijau. Early Reversal: menyentuh DN lalu candle hijau berbalik. Breakout: menembus MB atau UP. Tangga bergeser: beli 40% anggaran saat detektor menyala; menyentuh R berikutnya = jual 1/3 dan SL naik ke anak tangga sebelumnya; menembus R itu ≥ 1% = tambah beli 20% (maks 3 kali) dan target pindah ke R selanjutnya; R terakhir = jual semua. Anggaran per koin 10% (1 Hari) · 10% (2 Hari) · 11% (3 Hari) · 12% (1 Minggu) saldo, SL awal -5% · -6% · -7% · -10%, maks 2 koin per jangka waktu. Syarat tambahan: 1 detektor hanya dibeli bila harga di atas EMA50; di bawah EMA50 butuh minimal 2 detektor. Penguat sinyal: koin tren kuat (>15%/24j) dibeli ukuran 1/3 dengan SL maks 3%, rugi maks 0,5% saldo per transaksi, jeda 12 jam setelah 3 kali rugi beruntun.' + (m.error ? ' Error: ' + m.error : '');
 }
 
 function renderMtf(m){
@@ -8964,7 +8964,7 @@ function renderMtf(m){
     return '<div class="pdc" style="--b:' + (ok ? 'var(--green)' : 'var(--gold)') + '"><div class="r"><b>' + t.nama + '</b><span class="bd">TP +' + Math.round(t.tp * 100) + '% · SL -' + (t.sl * 100).toFixed(1).replace('.0', '').replace('.', ',') + '%</span></div>' +
       '<div class="r"><span>' + (st && st.n ? st.menang + ' menang dari ' + st.n + ' (' + Math.round(st.menang / st.n * 100) + '%)' : 'belum ada trade selesai') + ' · dipegang ' + buka + '/' + t.maxOpen + '</span>' +
       (st && st.n ? '<b class="' + warna(st.pnl) + '">' + sidr(st.pnl) + '</b>' : '<b>–</b>') + '</div>' +
-      '<div class="r"><span>' + (ok ? 'BTC aman untuk ' + t.nama.toLowerCase() : k === '1M' ? 'BTC mingguan belum tren naik, beli ditahan' : 'BTC harian di bawah SMA20, beli ditahan') + ' · porsi ' + Math.round(t.porsi * 100) + '% ekuitas</span></div></div>';
+      '<div class="r"><span>' + (ok ? 'BTC aman untuk ' + t.nama.toLowerCase() : k === '1M' ? 'BTC mingguan belum tren naik, beli ditahan' : 'BTC harian di bawah SMA20, beli ditahan') + ' · porsi ' + Math.round(t.porsi * 100) + '% saldo</span></div></div>';
   }).join('');
   $('mtN').textContent = m.open.length;
   $('mtOpen').innerHTML = m.open.map((p) => {
@@ -8984,7 +8984,7 @@ function renderMtf(m){
   }).join('') : '<div class="empty">Belum ada data.</div>';
   $('mtHist').innerHTML = m.closed.map((p) => '<div class="pdc"><div class="r"><b>$' + esc(sym(p.pair)) + ' · ' + esc((T[p.tf] || {}).nama || p.tf) + '</b><b class="' + warna(p.pnl) + '">' + pct(p.pnl_pct) + '</b></div><div class="r"><span>' + esc(p.exit_reason) + '</span><span>' + sidr(p.pnl) + '</span></div><div class="r"><span>beli ' + tglS(p.opened_at) + ' · jual ' + tglS(p.closed_at) + '</span></div></div>').join('') || '<div class="empty">Belum ada.</div>';
   $('mtTog').textContent = m.running ? '❚❚ jeda trader' : '▶ jalankan trader';
-  $('mtNote').textContent = 'Strategi sama untuk ketiganya, beda jangka waktu candle: beli saat koin sedang tren naik (harga > EMA50, EMA20 > EMA50, EMA50 naik), lalu koreksi dekat EMA20, RSI 40-65, dan candle terakhir hijau. 1 Hari: TP +7% / SL -3,5% / maks 5 hari. 2 Hari: TP +9% / SL -4,5% / maks 8 hari. 3 Hari: TP +11% / SL -5,5% / maks 12 hari. 1 Minggu: TP +15% / SL -7% / maks 28 hari. Sempat naik 2/3 jalan ke target, SL naik ke titik impas. Maks 2 koin per trader, satu koin hanya dipegang satu trader. Modal bersama dengan bot utama, jadi rem harian bot utama juga menahan pembelian trader ini. Hasil di atas sudah dipotong fee. Syarat tambahan: volume tidak melemah dan RSI sudah mulai naik. Penguat sinyal: koin tren kuat (>15%/24j) dibeli ukuran 1/3 dengan SL maks 3%, rugi maks 0,5% ekuitas per transaksi, jeda 12 jam setelah 3 kali rugi beruntun.' + (m.error ? ' Error: ' + m.error : '');
+  $('mtNote').textContent = 'Strategi sama untuk ketiganya, beda jangka waktu candle: beli saat koin sedang tren naik (harga > EMA50, EMA20 > EMA50, EMA50 naik), lalu koreksi dekat EMA20, RSI 40-65, dan candle terakhir hijau. 1 Hari: TP +7% / SL -3,5% / maks 5 hari. 2 Hari: TP +9% / SL -4,5% / maks 8 hari. 3 Hari: TP +11% / SL -5,5% / maks 12 hari. 1 Minggu: TP +15% / SL -7% / maks 28 hari. Sempat naik 2/3 jalan ke target, SL naik ke titik impas. Maks 2 koin per trader, satu koin hanya dipegang satu trader. Modal bersama dengan bot utama, jadi rem harian bot utama juga menahan pembelian trader ini. Hasil di atas sudah dipotong fee. Syarat tambahan: volume tidak melemah dan RSI sudah mulai naik. Penguat sinyal: koin tren kuat (>15%/24j) dibeli ukuran 1/3 dengan SL maks 3%, rugi maks 0,5% saldo per transaksi, jeda 12 jam setelah 3 kali rugi beruntun.' + (m.error ? ' Error: ' + m.error : '');
 }
 
 function renderPpb(b){
@@ -9053,7 +9053,7 @@ function renderGuards(s){
   add('◎', true, 'Skor sinyal min ' + g.minScore, 'v4: vol 2-5× + naik 1-3% 15m + tren 1j + rentang 4j ≥2,5% + BTC · dipotong bila naik >15% dlm 24j · KUAT 25% · SEDANG 15%', 'AKTIF');
   add('📈', true, 'Tren BTC harian', g.btcDayOk == null ? 'menunggu data candle harian' : g.btcDayOk ? 'BTC di atas SMA20 harian' : 'BTC di bawah SMA20 harian · hanya beli koin dengan peluang naik 2%+ minimal ' + Math.round(s.cfg.TREN_MIN_P * 100) + '% · ukuran 50%', g.btcDayOk === false ? 'SELEKTIF' : 'AMAN');
   add('🎯', true, 'Jual v4: TP +' + (s.cfg.TP * 100).toFixed(0) + '% · SL -' + (s.cfg.SL_MAX * 100).toFixed(1).replace('.', ',') + '%', 'Dijual utuh, tidak separuh lagi · setelah +' + (s.cfg.TRAIL_START * 100).toFixed(1).replace('.', ',') + '%, jual kalau turun ' + (s.cfg.TRAIL_GAP * 100).toFixed(0) + '% dari puncak', 'AKTIF');
-  add('⛔', !g.dayHit, 'Rem harian ' + Math.round(g.dailyLoss * 100) + '%', 'Ekuitas hari ini ' + P(g.dayPnl), g.dayHit ? 'BERHENTI' : 'AMAN');
+  add('⛔', !g.dayHit, 'Rem harian ' + Math.round(g.dailyLoss * 100) + '%', 'Saldo hari ini ' + P(g.dayPnl), g.dayHit ? 'BERHENTI' : 'AMAN');
   add('☕', !g.streakHit, 'Istirahat setelah 3 rugi beruntun', g.streakHit ? 'Lanjut pukul ' + tm(g.streakUntil) : 'Tidak sedang rugi beruntun', g.streakHit ? 'ISTIRAHAT' : 'AMAN');
   const L = g.learn || {};
   const ln = ['KUAT', 'SEDANG', 'LEMAH'].map((k) => { const x = L[k]; return k + ' ' + (x ? x.n : 0) + '/' + s.cfg.SIG_MIN_N + (x && x.n ? ' ' + P(x.exp) : '') + (x && x.blocked ? (x.warisan ? ' ✕ (v3 ' + P(x.lamaExp) + ')' : ' ✕') : ''); }).join(' · ');
