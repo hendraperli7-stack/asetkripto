@@ -580,6 +580,12 @@ async function runCycle(env, source = "cron") {
   const qMtf = { results: await posisiLain(db, ["trades"]) };
   const mtfOpen = qMtf.results; // posisi trader 1J/1H/1M + Sistem HOLD // posisi trader 1J/1H/1M: ikut dihitung di ekuitas bersama
   const open = qOpen.results;
+  // bursa sumber harga tiap koin yang dipegang: grafik & harga langsung memakai bursa yang SAMA dengan posisi
+  try {
+    const hx = {};
+    for (const q of [...open, ...mtfOpen]) { const t = tickers[q.pair]; if (t && t.ex) hx[q.pair] = t.ex; }
+    await cfgStmt(db, "harga_ex", JSON.stringify(hx)).run();
+  } catch (e) {}
   const kasAwal = qKas.results[0].kas;
   const snapMap = new Map(universe.map((t) => [t.pair, t]));
   for (const p of open) if (tickers[p.pair]) snapMap.set(p.pair, tickers[p.pair]);
@@ -5614,6 +5620,27 @@ async function analisaHarga(env, url) {
     harian: { skor: d.skor, label: d.label, tren: d.tren, jenuh: d.jenuh, rsi: d.rsi.v }, empatJam: h ? { skor: h.skor, label: h.label, tren: h.tren, rsi: h.rsi.v } : null,
     R, S, hz, ubah7: n > 7 ? px / C[n - 8] - 1 : null, ubah30: n > 30 ? px / C[n - 31] - 1 : null };
 }
+async function bacaHargaEx(db) {
+  try { const x = await db.prepare("SELECT v FROM config WHERE k = 'harga_ex'").first(); return x ? JSON.parse(x.v) || {} : {}; } catch (e) { return {}; }
+}
+// Harga terbaru koin yang sedang dipegang, masing-masing dari bursa yang sama dengan hitungan posisinya.
+// Hanya untuk tampilan: keputusan beli/jual robot tetap di siklus 5 menit.
+async function hargaDipegang(env) {
+  const peta = Object.entries(await bacaHargaEx(env.DB)).slice(0, 30), harga = {};
+  if (!peta.length) return { ok: true, ts: Date.now(), harga };
+  const kurs = await ambilKurs(env.DB), H = { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } };
+  await Promise.all(peta.map(async ([pair, ex]) => {
+    const kode = sym(pair);
+    try {
+      let bid = 0;
+      if (ex === "OKX") { const r = await fetch("https://www.okx.com/api/v5/market/ticker?instId=" + kode + "-USDT", H); if (r.ok) bid = +((await r.json()).data || [{}])[0].bidPx; }
+      else if (ex === "Gate") { const r = await fetch("https://api.gateio.ws/api/v4/spot/tickers?currency_pair=" + kodeBursa(kode) + "_USDT", H); if (r.ok) bid = +((await r.json())[0] || {}).highest_bid; }
+      else if (ex === "KuCoin") { const r = await fetch("https://api.kucoin.com/api/v1/market/orderbook/level1?symbol=" + kodeBursa(kode) + "-USDT", H); if (r.ok) bid = +((await r.json()).data || {}).bestBid; }
+      if (bid > 0) harga[pair] = { bid: bid * kurs, ex };
+    } catch (e) {}
+  }));
+  return { ok: true, ts: Date.now(), harga };
+}
 async function grafikHarga(env, url, o = {}) {
   const tfKey = GRAFIK_TF[url.searchParams.get("tf")] ? url.searchParams.get("tf") : "1J", tf = GRAFIK_TF[tfKey];
   const pasar = url.searchParams.get("pasar") || "KRIPTO";
@@ -5635,36 +5662,29 @@ async function grafikHarga(env, url, o = {}) {
       } catch (e) {}
     }
   } else {
-    try {
-      const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=300", H);
-      if (r.ok) {
-        const d = (await r.json()).data || [];
-        if (d.length > 5) { rows = d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })); sumber = "OKX"; }
-      }
-    } catch (e) {}
-    if (!rows) {
-      try {
-        const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kodeBursa(kode) + "_USDT&interval=" + tf.gate + "&limit=300", H);
-        if (r.ok) {
-          const d = await r.json();
-          if (Array.isArray(d) && d.length > 5) { rows = d.map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2], v: +k[6] })); sumber = "Gate"; }
-        }
-      } catch (e) {}
-    }
-    // cadangan ke-3: KuCoin, lalu coba OKX sekali lagi (bursa kadang membatasi permintaan sesaat)
-    if (!rows && tf.kc) {
-      try {
-        const det = { "15min": 900, "1hour": 3600, "4hour": 14400, "1day": 86400 }[tf.kc], kini = Math.floor(Date.now() / 1e3);
-        const r = await fetch("https://api.kucoin.com/api/v1/market/candles?type=" + tf.kc + "&symbol=" + kode + "-USDT&startAt=" + (kini - det * 305) + "&endAt=" + kini, H);
-        if (r.ok) { const d = ((await r.json()) || {}).data || []; if (d.length > 5) { rows = d.slice(0, 300).map((k) => ({ t: +k[0] * 1e3, o: +k[1], c: +k[2], h: +k[3], l: +k[4], v: +k[5] })); sumber = "KuCoin"; } }
-      } catch (e) {}
-    }
-    if (!rows) {
-      try {
-        await new Promise((ok) => setTimeout(ok, 400));
+    const ambil = {
+      OKX: async () => {
         const r = await fetch("https://www.okx.com/api/v5/market/candles?instId=" + kode + "-USDT&bar=" + tf.okx + "&limit=300", H);
-        if (r.ok) { const d = (await r.json()).data || []; if (d.length > 5) { rows = d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })); sumber = "OKX"; } }
-      } catch (e) {}
+        const d = r.ok ? (await r.json()).data || [] : [];
+        return d.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] }));
+      },
+      Gate: async () => {
+        const r = await fetch("https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=" + kodeBursa(kode) + "_USDT&interval=" + tf.gate + "&limit=300", H);
+        const d = r.ok ? await r.json() : [];
+        return (Array.isArray(d) ? d : []).map((k) => ({ t: +k[0] * 1e3, o: +k[5], h: +k[3], l: +k[4], c: +k[2], v: +k[6] }));
+      },
+      KuCoin: async () => {
+        const det = { "15min": 900, "1hour": 3600, "4hour": 14400, "1day": 86400 }[tf.kc], kini = Math.floor(Date.now() / 1e3);
+        const r = await fetch("https://api.kucoin.com/api/v1/market/candles?type=" + tf.kc + "&symbol=" + kodeBursa(kode) + "-USDT&startAt=" + (kini - det * 305) + "&endAt=" + kini, H);
+        const d = r.ok ? ((await r.json()) || {}).data || [] : [];
+        return d.slice(0, 300).map((k) => ({ t: +k[0] * 1e3, o: +k[1], c: +k[2], h: +k[3], l: +k[4], v: +k[5] }));
+      }
+    };
+    // o.ex = bursa yang dipakai posisi: dicoba dulu (dan sekali lagi bila dibatasi sesaat), baru bursa lain sebagai cadangan
+    const urut = o.ex && ambil[o.ex] ? [o.ex, o.ex, ...["OKX", "Gate", "KuCoin"].filter((n) => n !== o.ex)] : ["OKX", "Gate", "KuCoin", "OKX"];
+    for (let i = 0; i < urut.length && !rows; i++) {
+      if (urut.indexOf(urut[i]) < i) await tunggu(400);
+      try { const d = await ambil[urut[i]](); if (d.length > 5) { rows = d; sumber = urut[i]; } } catch (e) {}
     }
   }
   if (!rows || rows.length < 3) return { ok: false, error: "grafik " + kode + " belum tersedia" };
@@ -5893,11 +5913,21 @@ var worker_default = {
       ctx && ctx.waitUntil && ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
       return res;
     }
+    if (url.pathname === "/api/harga-dipegang") {
+      const kunci = new Request(url.origin + "/api/harga-dipegang"), cache = caches.default;
+      const lama = await cache.match(kunci).catch(() => null);
+      if (lama) return lama;
+      let x; try { x = await hargaDipegang(env); } catch (e) { return json({ ok: false, error: e.message }, 503); }
+      const res = new Response(JSON.stringify(x), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=15" } });
+      ctx && ctx.waitUntil && ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
+      return res;
+    }
     if (url.pathname === "/api/grafik") {
       const kunci = new Request(url.origin + "/api/grafik?" + url.searchParams.toString()), cache = caches.default;
       const lama = await cache.match(kunci).catch(() => null);
       if (lama) return lama;
-      const res = new Response(JSON.stringify(await grafikHarga(env, url)), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=60" } });
+      const kd = String(url.searchParams.get("kode") || "").toLowerCase(), hx = (url.searchParams.get("pasar") || "KRIPTO") === "KRIPTO" ? await bacaHargaEx(env.DB) : {};
+      const res = new Response(JSON.stringify(await grafikHarga(env, url, { ex: hx[kd + "_idr"] })), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=20" } });
       ctx && ctx.waitUntil && ctx.waitUntil(cache.put(kunci, res.clone()).catch(() => null));
       return res;
     }
@@ -6894,7 +6924,7 @@ button{font-family:var(--font)}
 <div class="foot" id="foot">Paper trading · uang virtual · bukan saran investasi</div>
 
 <div class="txov" id="grOv" style="background:#050816;z-index:90"><div class="txhd"><b id="grJudul">📈 Grafik</b><button id="grX">✕ tutup</button></div>
-<div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
+<div class="txbody"><div class="grtop"><div><b id="grHarga">–</b><div id="grUsd" style="color:var(--mute);font-size:13px"></div><div id="grPos" style="color:var(--mute);font-size:13px"></div></div><b id="grChg" style="font-size:17px">–</b></div>
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
 <div class="grly" id="grLy"><button data-l="bb">BB</button><button data-l="ema">EMA 50/200</button><button data-l="fib">Fibonacci</button><button data-l="sr">S/R</button></div><div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="kb" id="grKb" style="display:none"></div><div class="kb an" id="grAn" style="display:none"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
 <div id="blTgtBox"><input id="blTgt" aria-label="Harga tunggu" inputmode="decimal" autocomplete="off"><div class="belc" id="blS"></div></div>
@@ -8092,11 +8122,11 @@ function renderWatchSaham(s){
 
 // ===== Daftar Semua Transaksi (semua robot satu modal) =====
 var TX_F = 'all', TX_SELESAI = null;
-function txBuka(f){ if (typeof f === 'string') TX_F = f; $('txOv').classList.add('on'); document.body.style.overflow = 'hidden'; txRender(); fetch('/api/transaksi', {cache: 'no-store'}).then((r) => r.json()).then((j) => { TX_SELESAI = j.closed || []; txRender(); }).catch(() => {}); }
+function txBuka(f){ if (typeof f === 'string') TX_F = f; $('txOv').classList.add('on'); document.body.style.overflow = 'hidden'; txRender(); hlMuat(); fetch('/api/transaksi', {cache: 'no-store'}).then((r) => r.json()).then((j) => { TX_SELESAI = j.closed || []; txRender(); }).catch(() => {}); }
 function txTutup(){ $('txOv').classList.remove('on'); document.body.style.overflow = ''; }
 function txDipegang(s){
   const NM = {'1J': '1 JAM', '1H': '1 HARI', '2H': '2 HARI', '3H': '3 HARI', '1M': '1 MINGGU', US: 'SAHAM AMERIKA', ID: 'SAHAM INDONESIA'}, out = [];
-  const add = (robot, p, entry, nilai, tabel) => out.push({ robot, pair: p.pair, entry, bid: p.bid, cost: p.cost, pnl: nilai - p.cost, opened_at: p.opened_at, alasan: p.alasan || p.entry_reason || p.det || '', open: true, id: p.id, tabel,
+  const add = (robot, p, entry, nilai, tabel) => out.push({ robot, pair: p.pair, entry, bid: p.bid, exL: p.exL, cost: p.cost, pnl: nilai - p.cost, opened_at: p.opened_at, alasan: p.alasan || p.entry_reason || p.det || '', open: true, id: p.id, tabel,
     qty: p.qty, rb: Array.isArray(p.buys) && p.buys.length ? p.buys.map((x) => [x.price, x.qty, x.ts]) : [[entry, p.qty, p.opened_at]] });
   for (const p of s.open || []) add('BOT UTAMA', p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE) + (p.part_proceeds || 0), 'trades');
   for (const p of (s.mtf && s.mtf.open) || []) add('TRADER ' + NM[p.tf], p, p.entry, p.qty * p.bid * (1 - s.cfg.FEE), 'mtf_pos');
@@ -8110,6 +8140,23 @@ function txDipegang(s){
   // urut dari modal pembelian terbesar (sama besar: yang terbaru dulu)
   return out.sort((a, b) => (b.cost || 0) - (a.cost || 0) || (b.opened_at || 0) - (a.opened_at || 0));
 }
+// Harga langsung koin yang dipegang (bursa sama dengan posisi), supaya daftar transaksi & grafik tidak beda harga
+var HL = null;
+function hlPasang(s){
+  if (!s || !HL || Date.now() - HL.ts > 12e4 || (s.cycle && s.cycle.ts > HL.ts)) return;
+  for (const o of [s.open, s.mtf && s.mtf.open, s.bb && s.bb.open, s.hold && s.hold.open, s.macd && s.macd.open, s.ais && s.ais.open, s.paus && s.paus.open])
+    for (const p of o || []) { const h = HL.harga[p.pair]; if (!h) continue; p.bid = h.bid; p.exL = h.ex; if (p.unreal != null) p.unreal = p.qty * h.bid * (1 - s.cfg.FEE) + (p.proceeds || 0) - p.cost; }
+}
+async function hlMuat(){
+  try { const j = await (await fetch('/api/harga-dipegang')).json(); if (j.ok) { HL = j; hlPasang(S); if ($('txOv').classList.contains('on')) txRender(); hlGrafik(); } } catch (e) {}
+}
+// di grafik: harga jual posisi Anda + bursanya
+function hlGrafik(){
+  const el = $('grPos'); if (!el) return;
+  const h = GR.pasar === 'KRIPTO' && HL && Date.now() - HL.ts < 12e4 ? HL.harga[String(GR.kode).toLowerCase() + '_idr'] : null;
+  el.textContent = h ? 'harga jual posisi Anda ' + grRp(h.bid) + ' · ' + h.ex : '';
+}
+setInterval(() => { if (!document.hidden && ($('txOv').classList.contains('on') || $('grOv').classList.contains('on'))) hlMuat(); }, 20000);
 function txRender(){
   if (!S) return;
   const W = {'BOT UTAMA': '#ff3fd8', HOLD: '#38e1ff'}, warnaR = (r) => W[r] || (r.startsWith('TRADER') ? '#2fe36b' : r.startsWith('BOLLINGER') ? '#b07aff' : r.startsWith('MACD') ? '#19d3c5' : r.startsWith('AI SCORE') ? '#9dff3d' : r.startsWith('ROBOT PAUS') ? '#3d9bff' : r.startsWith('SAHAM') ? '#ff8a3d' : '#3b4a8a');
@@ -8128,7 +8175,7 @@ function txRender(){
   $('txList').innerHTML = daftar.length ? daftar.map((x) => {
     const g = x.cost > 0 ? x.pnl / x.cost : (x.pnl_pct || 0); // persen setelah fee, sama dengan hasil Rp
     return '<div class="txrow txGr" data-pair="' + esc(x.pair) + '" style="--c:' + warnaR(x.robot) + ';cursor:pointer"><div class="a"><b>' + esc(nmP(x.pair)) + ' <span class="rb">' + esc(x.robot) + '</span></b><b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + pct(g) + '</b></div>' +
-      '<div class="m">' + (x.open ? '🟢 DIPEGANG · beli ' + tglS(x.opened_at) + ' · ' + hp(x.entry, x.pair) + ' → kini ' + hp(x.bid, x.pair) : '✔ SELESAI · ' + tglS(x.opened_at) + ' → ' + tglS(x.closed_at) + ' · ' + hp(x.entry, x.pair) + ' → ' + hp(x.exit, x.pair)) + '</div>' +
+      '<div class="m">' + (x.open ? '🟢 DIPEGANG · beli ' + tglS(x.opened_at) + ' · ' + hp(x.entry, x.pair) + ' → kini ' + hp(x.bid, x.pair) + (x.exL ? ' (' + x.exL + ')' : '') : '✔ SELESAI · ' + tglS(x.opened_at) + ' → ' + tglS(x.closed_at) + ' · ' + hp(x.entry, x.pair) + ' → ' + hp(x.exit, x.pair)) + '</div>' +
       '<div class="m">modal ' + idr(x.cost) + ' · hasil <b class="' + (x.pnl >= 0 ? 'up' : 'down') + '">' + sidr(x.pnl) + '</b>' + (x.open ? ' (belum dijual)' : '') + '</div>' + txJumlah(x) +
       ((x.why || x.alasan) ? '<div class="m">' + esc(x.open ? x.alasan : (x.why || '')) + '</div>' : '') +
       (x.open && x.id != null && x.tabel ? '<button class="txJual" data-t="' + x.tabel + '" data-id="' + x.id + '" data-nama="' + esc(nmP(x.pair)) + '" data-kini="' + (x.bid || 0) + '" data-hasil="' + x.pnl + '">\u{1F534} Jual manual</button>' + (x.tabel === 'hold_pos' || x.tabel === 'hsaham_pos' ? jtTombol(x.tabel, x.id) + jtInfo(x.tabel, x.id) : '') : '') + '</div>';
@@ -8202,7 +8249,7 @@ function zoomTombol(bar, Z, teks){
 var GZ = { a: 0, n: 0, len: 0, def: 0, min: 12 };
 var GR = { kode: '', pasar: 'KRIPTO', tf: '1J', d: null, sel: null };
 function grBuka(kode, pasar, aksi){ const ab = $('grAksi'); GR.aksi = aksi || null; ab.style.display = 'none'; // digantikan panel beli
-  GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; BEL = 'kini'; $('blNom').value = ''; $('blTgt').value = ''; GR.sr = null; belGambar(); grMuat(); }
+  GR.kode = kode; GR.pasar = pasar; GR.d = null; GR.sel = null; $('grJudul').textContent = '📈 ' + kode + (pasar === 'KRIPTO' ? '/IDR' : pasar === 'US' ? ' · Saham AS' : ' · Saham Indonesia'); $('grOv').classList.add('on'); document.body.style.overflow = 'hidden'; BEL = 'kini'; $('blNom').value = ''; $('blTgt').value = ''; GR.sr = null; belGambar(); hlGrafik(); grMuat(); hlMuat(); }
 function grTutup(){ $('grOv').classList.remove('on'); if (!$('txOv').classList.contains('on')) document.body.style.overflow = ''; }
 // Grafik saham AS tampil dalam dolar, kripto dan saham Indonesia dalam Rupiah
 function grUang(x){ return '$' + (x >= 1 ? x.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : x.toPrecision(4)); }
@@ -9129,7 +9176,7 @@ function pnlToday(s){
 }
 
 function render(s){
-  S = s;
+  S = s; hlPasang(s);
   if (s.kurs_usd > 0) KURS = s.kurs_usd;
   try { ptRender(s); } catch (e) {}
   const run = s.running;
