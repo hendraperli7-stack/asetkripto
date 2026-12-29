@@ -1165,7 +1165,7 @@ async function runCycle(env, source = "cron") {
   if (notif.length) {
     const em = { ENTER: "\u{1F7E2} BELI", EXIT: "\u{1F534} JUAL", TAKE: "\u{1F7E1} JUAL SEPARUH", HOT: "\u{1F433} DIBORONG", EARLY: "\u{1F680} POTENSI PUMP", WHALE: "\u{1F40B} PAUS", BOOM: "\u{1F4A5} VOLUME MELEDAK", NAIK: "\u{1F4C8} NAIK", ERROR: "\u26A0\uFE0F", INFO: "\u{1F514} KABAR", "HATI-HATI": "\u26A0\uFE0F HATI-HATI", NORMAL: "\u2705 NORMAL" };
     const txt = "\u{1F6A8} <b>" + APP_NAMA + " " + APP_VERSI + "</b>\n\n" + notif.map((n) => em[n.action] + (n.pair && n.pair !== "-" ? " <b>" + sym(n.pair) + "</b>" : " <b>Gangguan sumber harga</b>") + "\n" + String(n.reason).replace(/[<>&]/g, "")).join("\n\n") +
-      "\n\nEkuitas " + idr(equityNow) + (env.PUBLIC_URL ? "\n" + env.PUBLIC_URL : "");
+      "\n\nSaldo " + idr(equityNow) + (env.PUBLIC_URL ? "\n" + env.PUBLIC_URL : "");
     await kirimTelegram(env, txt);
   }
   try {
