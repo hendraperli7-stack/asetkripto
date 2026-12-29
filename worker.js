@@ -311,6 +311,24 @@ async function perbaikiKasLama(db) {
   ]);
 }
 __name(perbaikiKasLama, "perbaikiKasLama");
+// Tambah saldo virtual, sekali jalan per kunci. Grafik saldo & patokan rem harian ikut digeser,
+// supaya setoran tidak terbaca sebagai untung dan rem rugi harian tetap bekerja.
+var SETORAN = [["setor_20261229_2m", 2e9]];
+async function setorModal(db) {
+  for (const [k, n] of SETORAN) {
+    if (await db.prepare("SELECT 1 AS x FROM config WHERE k = ?").bind(k).first()) continue;
+    const belum = "NOT EXISTS (SELECT 1 FROM config c WHERE c.k = '" + k + "')";
+    await db.batch([
+      db.prepare("INSERT INTO config (k, v) SELECT 'start_equity', '10000000' WHERE " + belum + " ON CONFLICT(k) DO NOTHING"),
+      db.prepare("UPDATE config SET v = CAST(CAST(v AS REAL) + " + n + " AS TEXT) WHERE k = 'start_equity' AND " + belum),
+      db.prepare("UPDATE config SET v = CAST(CAST(v AS REAL) + " + n + " AS TEXT) WHERE k = 'day_eq' AND CAST(v AS REAL) > 0 AND " + belum),
+      db.prepare("UPDATE equity SET equity = equity + " + n + " WHERE " + belum),
+      simpanKas(db),
+      db.prepare("INSERT INTO log (ts, agent, action, pair, reason) SELECT ?, 'LOGGER', 'MANUAL', '-', ? WHERE " + belum).bind(Date.now(), "saldo virtual ditambah " + idr(n) + " atas permintaan pemilik"),
+      db.prepare("INSERT INTO config (k, v) VALUES (?, '1') ON CONFLICT(k) DO NOTHING").bind(k)
+    ]);
+  }
+}
 var TAHAN_TABEL = ["trades", "mtf_pos", "bb_pos", "ais_pos", "paus_pos", "saham_pos", "macd_pos"];
 var schemaReady = false;
 async function ensureSchema(db) {
@@ -344,6 +362,7 @@ async function ensureSchema(db) {
   }
   try { await db.prepare("ALTER TABLE signals ADD COLUMN lbl TEXT").run(); } catch (e) {}
   await perbaikiKasLama(db);
+  await setorModal(db);
   schemaReady = true;
 }
 __name(ensureSchema, "ensureSchema");
