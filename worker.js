@@ -5015,7 +5015,7 @@ async function getState(env) {
     db.prepare("SELECT ts, equity FROM equity ORDER BY id DESC LIMIT 300").all(),
     db.prepare("SELECT COALESCE((SELECT MAX(id) FROM log) - (SELECT MIN(id) FROM log) + 1, 0) AS n").first()
   ]);
-  const cash = await hitungKas(db);
+  const cash = await hitungKasMentah(db); // saldo tampil: termasuk cadangan XANT
   const openRows = open.results.map((p) => ({ ...p, bid: (cycle && cycle.bids && cycle.bids[p.pair]) || p.entry }));
   const equity = cash + openRows.reduce((s, p) => s + p.qty * p.bid, 0) + (mtf && mtf.open ? mtf.open.reduce((s, p) => s + p.qty * p.bid, 0) : 0) + (hold && hold.posValue ? hold.posValue : 0) + (xdip && xdip.posValue ? xdip.posValue : 0) + (bb && bb.posValue ? bb.posValue : 0) + (saham && saham.posValue ? saham.posValue : 0) + (macd && macd.posValue ? macd.posValue : 0) + (ais && ais.posValue ? ais.posValue : 0) + (paus && paus.posValue ? paus.posValue : 0) + (hsaham && hsaham.open ? hsaham.open.reduce((s, p) => s + (p.qty || 0) * (p.bid || p.avg || 0), 0) : 0);
   return {
