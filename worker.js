@@ -287,9 +287,15 @@ var SQL_MTF_KAS = "COALESCE((SELECT SUM(CASE WHEN status = 'CLOSED' THEN pnl ELS
 var MTF_TABLE = "CREATE TABLE IF NOT EXISTS mtf_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, tf TEXT, pair TEXT, status TEXT, skor INTEGER, entry REAL, qty REAL, cost REAL, tp REAL, sl REAL, peak REAL, alasan TEXT, opened_at INTEGER, closed_at INTEGER, exit REAL, pnl REAL, pnl_pct REAL, exit_reason TEXT)";
 // XANT DIP: posisi beli manual + tambahan otomatis saat turun 3% (lihat xdipBeli / xdipCycle)
 var XDIP_TABLE = "CREATE TABLE IF NOT EXISTS xdip_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, buys TEXT, qty REAL, cost REAL, proceeds REAL DEFAULT 0, opened_at INTEGER, closed_at INTEGER, pnl REAL, pnl_pct REAL, exit_reason TEXT)";
+// Sisa saldo khusus XANT yang belum dibelikan (budget + hasil jual XANT - modal XANT terbuka). Hanya aktif setelah setoran XANT.
+var SQL_XDIP_CADANGAN = "(CASE WHEN EXISTS (SELECT 1 FROM config WHERE k = 'xdip_reserve') THEN MAX(0, 7776000000 + COALESCE((SELECT SUM(proceeds - cost) FROM xdip_pos WHERE status = 'CLOSED'), 0) - COALESCE((SELECT SUM(cost) FROM xdip_pos WHERE status = 'OPEN'), 0)) ELSE 0 END)";
 var SQL_XDIP_KAS = "COALESCE((SELECT SUM(COALESCE(proceeds, 0) - COALESCE(cost, 0)) FROM xdip_pos), 0)";
 var SQL_KAS = "(SELECT COALESCE((SELECT CAST(v AS REAL) FROM config WHERE k = 'start_equity'), 10000000) + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE COALESCE(part_proceeds, 0) - cost END), 0) + " + SQL_MTF_KAS + " + " + SQL_HOLD_KAS + " + " + SQL_BB_KAS + " + " + SQL_SAHAM_KAS + " + " + SQL_MACD_KAS + " + " + SQL_AIS_KAS + " + " + SQL_PAUS_KAS + " + " + SQL_HSAHAM_KAS + " + " + SQL_XDIP_KAS + " FROM trades)";
+// kas yang boleh dipakai robot lain = kas bersama dikurangi cadangan XANT
 async function hitungKas(db) {
+  return (await db.prepare("SELECT " + SQL_KAS + " - " + SQL_XDIP_CADANGAN + " AS kas").first()).kas;
+}
+async function hitungKasMentah(db) {
   return (await db.prepare("SELECT " + SQL_KAS + " AS kas").first()).kas;
 }
 __name(hitungKas, "hitungKas");
@@ -316,9 +322,9 @@ async function perbaikiKasLama(db) {
 __name(perbaikiKasLama, "perbaikiKasLama");
 // Tambah saldo virtual, sekali jalan per kunci. Grafik saldo & patokan rem harian ikut digeser,
 // supaya setoran tidak terbaca sebagai untung dan rem rugi harian tetap bekerja.
-var SETORAN = [["setor_20261229_2m", 2e9], ["setor_20261230_10m", 1e10]];
+var SETORAN = [["setor_20261229_2m", 2e9], ["setor_20261230_10m", 1e10], ["setor_20261230_xant", 7776e6, "xant"]];
 async function setorModal(db) {
-  for (const [k, n] of SETORAN) {
+  for (const [k, n, cadangan] of SETORAN) {
     if (await db.prepare("SELECT 1 AS x FROM config WHERE k = ?").bind(k).first()) continue;
     const belum = "NOT EXISTS (SELECT 1 FROM config c WHERE c.k = '" + k + "')";
     await db.batch([
@@ -328,7 +334,8 @@ async function setorModal(db) {
       db.prepare("UPDATE equity SET equity = equity + " + n + " WHERE " + belum),
       simpanKas(db),
       db.prepare("INSERT INTO log (ts, agent, action, pair, reason) SELECT ?, 'LOGGER', 'MANUAL', '-', ? WHERE " + belum).bind(Date.now(), "saldo virtual ditambah " + idr(n) + " atas permintaan pemilik"),
-      db.prepare("INSERT INTO config (k, v) VALUES (?, '1') ON CONFLICT(k) DO NOTHING").bind(k)
+      db.prepare("INSERT INTO config (k, v) VALUES (?, '1') ON CONFLICT(k) DO NOTHING").bind(k),
+      ...(cadangan ? [db.prepare("INSERT INTO config (k, v) VALUES ('xdip_reserve', '1') ON CONFLICT(k) DO NOTHING")] : [])
     ]);
   }
 }
@@ -4857,7 +4864,7 @@ async function xdipBeli(env, b, o = {}) {
   const nominal = m3Angka(b.nominal);
   if (!nominal) return { ok: false, error: "nominal tidak terbaca, tulis angka saja mis. 1000000" };
   if (nominal < CFG.MIN_ORDER) return { ok: false, error: "nominal minimal " + idr(CFG.MIN_ORDER) };
-  const kas = await hitungKas(db);
+  const kas = await hitungKasMentah(db);
   if (nominal > kas) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
   const open = await db.prepare("SELECT * FROM xdip_pos WHERE status = 'OPEN' AND pair = ?").bind(XDIP.PAIR).first();
   const terpakai = open ? open.cost : 0;
@@ -4905,7 +4912,7 @@ async function xdipCycle(env, tickers, notif) {
     if (P > last * (1 - XDIP.TURUN)) continue;
     // jumlah tambahan: (0,995 x modal - nilai sekarang) / 0,005  -> kerugian kembali 0,50%
     let x = Math.floor(((1 - XDIP.RUGI) * p.cost - p.qty * P) / XDIP.RUGI);
-    x = Math.min(x, Math.floor(await hitungKas(db)), Math.floor(XDIP.BUDGET - p.cost));
+    x = Math.min(x, Math.floor(await hitungKasMentah(db)), Math.floor(XDIP.BUDGET - p.cost));
     if (!(x >= CFG.MIN_ORDER)) continue;
     const qty = x / P, ke = robot + 1;
     buys.push({ tag: "R" + ke, by: "ROBOT", price: P, qty, cost: x, ts: now });
