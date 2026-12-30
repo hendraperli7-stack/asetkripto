@@ -313,7 +313,7 @@ async function perbaikiKasLama(db) {
 __name(perbaikiKasLama, "perbaikiKasLama");
 // Tambah saldo virtual, sekali jalan per kunci. Grafik saldo & patokan rem harian ikut digeser,
 // supaya setoran tidak terbaca sebagai untung dan rem rugi harian tetap bekerja.
-var SETORAN = [["setor_20261229_2m", 2e9]];
+var SETORAN = [["setor_20261229_2m", 2e9], ["setor_20261230_10m", 1e10]];
 async function setorModal(db) {
   for (const [k, n] of SETORAN) {
     if (await db.prepare("SELECT 1 AS x FROM config WHERE k = ?").bind(k).first()) continue;
