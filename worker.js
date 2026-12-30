@@ -4867,27 +4867,33 @@ function saldoAngka(x) {
   const dasar = m3Angka(t);
   return dasar ? dasar * kali : null;
 }
-// Tambah atau tarik saldo virtual sewaktu-waktu. Tarik hanya dari saldo bebas (cadangan XANT tidak ikut).
-// Grafik saldo dan patokan rem harian ikut digeser, supaya perubahan ini tidak terbaca sebagai untung atau rugi.
-async function saldoUbah(env, b, arah) {
+// Tambah, tarik, atau catat pengeluaran dari saldo virtual. Tarik dan pengeluaran hanya dari saldo bebas
+// (cadangan XANT tidak ikut). Grafik saldo dan patokan rem harian ikut digeser, supaya perubahan ini
+// tidak terbaca sebagai untung atau rugi. Jenis dan keterangan dicatat di log.
+async function saldoUbah(env, b, jenis) {
   const db = env.DB;
   await ensureSchema(db);
+  const arah = jenis === "tambah" ? 1 : -1;
   const n = saldoAngka(b.nominal);
   if (!n) return { ok: false, error: "nominal tidak terbaca, mis. 5m (Rp5 miliar) atau 500jt" };
   if (arah < 0) {
     const bebas = await hitungKas(db);
-    if (n > bebas) return { ok: false, error: "saldo bebas tidak cukup (bisa ditarik " + idr(Math.max(0, bebas)) + ")" };
+    if (n > bebas) return { ok: false, error: "saldo bebas tidak cukup (bisa diambil " + idr(Math.max(0, bebas)) + ")" };
   }
+  const ket = String(b.keterangan ?? "").trim().slice(0, 80);
+  if (jenis === "keluar" && !ket) return { ok: false, error: "isi keterangan pengeluaran, mis. bayar listrik" };
+  const label = { tambah: "saldo ditambah ", tarik: "penarikan ", keluar: "pengeluaran " }[jenis];
+  const alasan = label + idr(n) + (ket ? " · " + ket : "") + " atas permintaan pemilik";
   const d = arah * n;
   await db.batch([
     db.prepare("UPDATE config SET v = CAST(CAST(v AS REAL) + ? AS TEXT) WHERE k = 'start_equity'").bind(d),
     db.prepare("UPDATE config SET v = CAST(CAST(v AS REAL) + ? AS TEXT) WHERE k = 'day_eq' AND CAST(v AS REAL) > 0").bind(d),
     db.prepare("UPDATE equity SET equity = equity + ?").bind(d),
     simpanKas(db),
-    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'LOGGER', 'MANUAL', '-', ?)").bind(Date.now(), (arah > 0 ? "saldo ditambah " : "saldo ditarik ") + idr(n) + " atas permintaan pemilik")
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'LOGGER', 'MANUAL', '-', ?)").bind(Date.now(), alasan)
   ]);
   const sisa = await hitungKasMentah(db);
-  return { ok: true, pesan: (arah > 0 ? "Saldo ditambah " : "Saldo ditarik ") + idr(n) + ". Kas bersama sekarang " + idr(sisa) };
+  return { ok: true, pesan: alasan.replace(" atas permintaan pemilik", "") + ". Kas bersama sekarang " + idr(sisa) };
 }
 async function xdipBeli(env, b, o = {}) {
   const db = env.DB;
@@ -6174,8 +6180,9 @@ var worker_default = {
       if (url.pathname === "/api/hold/jual") return json(await holdJualManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/xdip/beli") return json(await xdipBeli(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/xdip/jual") return json(await xdipJual(env, await request.json().catch(() => ({}))));
-      if (url.pathname === "/api/saldo/tambah") return json(await saldoUbah(env, await request.json().catch(() => ({})), 1));
-      if (url.pathname === "/api/saldo/tarik") return json(await saldoUbah(env, await request.json().catch(() => ({})), -1));
+      if (url.pathname === "/api/saldo/tambah") return json(await saldoUbah(env, await request.json().catch(() => ({})), "tambah"));
+      if (url.pathname === "/api/saldo/tarik") return json(await saldoUbah(env, await request.json().catch(() => ({})), "tarik"));
+      if (url.pathname === "/api/saldo/keluar") return json(await saldoUbah(env, await request.json().catch(() => ({})), "keluar"));
       if (url.pathname === "/api/hold/cicil") return json(await holdCicil(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/tambah") return json(await holdTambah(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/toggle") {
@@ -6755,7 +6762,7 @@ button{font-family:var(--font)}
     <div class="stat" id="lsBox" style="cursor:pointer"><b id="ls" class="down">–</b><small>Kalah ›</small></div>
     <div class="stat"><b id="pl">–</b><small>Total PnL</small></div>
   </div>
-  <div style="display:flex;gap:8px;margin:6px 0"><button style="flex:1;padding:8px;border-radius:8px;border:0;background:#2a6b4f;color:#fff;font-weight:600" onclick="saldoUbah(1)">+ Tambah saldo</button><button style="flex:1;padding:8px;border-radius:8px;border:0;background:#6b2a2a;color:#fff;font-weight:600" onclick="saldoUbah(-1)">Tarik saldo</button></div>
+  <div style="display:flex;gap:8px;margin:6px 0"><button style="flex:1;padding:8px;border-radius:8px;border:0;background:#2a6b4f;color:#fff;font-weight:600" onclick="saldoUbah(1)">+ Tambah saldo</button><button style="flex:1;padding:8px;border-radius:8px;border:0;background:#6b2a2a;color:#fff;font-weight:600" onclick="saldoUbah(-1)">Tarik saldo</button><button style="flex:1;padding:8px;border-radius:8px;border:0;background:#5a4a1e;color:#fff;font-weight:600" onclick="saldoKeluar()">Pengeluaran</button></div>
   <div class="err" id="err"></div>
   <button id="install">⬇ Pasang di layar utama HP</button>
 </div>
@@ -7994,6 +8001,15 @@ async function saldoUbah(arah){
   if (!teks) return;
   const j = await antreKirim(arah > 0 ? '/api/saldo/tambah' : '/api/saldo/tarik', {nominal: teks});
   if (j) { alert(j.pesan || 'Saldo diperbarui'); load(); }
+}
+async function saldoKeluar(){
+  if (!getKey()) return;
+  const teks = prompt('Pengeluaran berapa? (mis. 500jt)');
+  if (!teks) return;
+  const ket = prompt('Keterangan pengeluaran? (mis. bayar listrik)');
+  if (!ket) return;
+  const j = await antreKirim('/api/saldo/keluar', {nominal: teks, keterangan: ket});
+  if (j) { alert(j.pesan || 'Pengeluaran dicatat'); load(); }
 }
 function renderHold(s){
   const h = s.hold;
