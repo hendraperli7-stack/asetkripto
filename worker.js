@@ -7091,7 +7091,7 @@ button{font-family:var(--font)}
 <div class="grtf" id="grTf"><button data-tf="15m">15m</button><button data-tf="1J">1 Jam</button><button data-tf="4J">4 Jam</button><button data-tf="1H">1 Hari</button></div>
 <div class="grly" id="grLy"><button data-l="bb">BB</button><button data-l="ema">EMA 50/200</button><button data-l="fib">Fibonacci</button><button data-l="sr">S/R</button></div><div class="zmbar" id="grZm"><span></span><button data-z="-1" aria-label="Perkecil grafik">−</button><button data-z="1" aria-label="Perbesar grafik">+</button><button data-z="0">Reset</button></div><div class="grbox"><canvas id="grCv"></canvas></div><div class="grsr" id="grSr"></div><div class="kb" id="grKb" style="display:none"></div><div class="kb an" id="grAn" style="display:none"></div><div class="grinfo" id="grInfo">Cubit untuk zoom, geser untuk melihat candle lama, ketuk (atau tahan lalu geser) untuk melihat harga tiap candle.</div><div class="mform bel" id="grBeli"><div class="trseg" id="blSeg" style="grid-template-columns:1fr 1fr;margin:14px 0 0"><button type="button" data-b="kini">🛒 Beli sekarang</button><button type="button" data-b="tunggu">⏳ Harga tunggu</button></div>
 <div id="blTgtBox"><input id="blTgt" aria-label="Harga tunggu" inputmode="decimal" autocomplete="off"><div class="belc" id="blS"></div></div>
-<input id="blNom" aria-label="Nominal Rupiah" inputmode="numeric" autocomplete="off"><div class="belc" id="blN"><button type="button" data-v="500.000">500 rb</button><button type="button" data-v="1.000.000">1 jt</button><button type="button" data-v="2.000.000">2 jt</button><button type="button" data-v="5.000.000">5 jt</button></div>
+<div id="blRek" style="display:none;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0"><button type="button" data-r="utama">Rekening Utama</button><button type="button" data-r="xant">Rekening XANT</button></div><div id="blRekInfo" style="display:none;color:#9fb0be;font-size:12px;margin-bottom:6px"></div><input id="blNom" aria-label="Nominal Rupiah" inputmode="numeric" autocomplete="off"><div class="belc" id="blN"><button type="button" data-v="500.000">500 rb</button><button type="button" data-v="1.000.000">1 jt</button><button type="button" data-v="2.000.000">2 jt</button><button type="button" data-v="5.000.000">5 jt</button></div>
 <button type="button" id="blGo" class="mgo" style="border-color:#2fe36b;background:#0c2418;color:#fff;font-size:15px;padding:13px"></button><div class="note" id="blNote"></div><div id="blAntre"></div></div><button id="grAksi" style="display:none;width:100%;margin-top:14px;padding:13px 10px;border-radius:12px;border:1.5px solid #2fe36b;background:#0c2418;color:#fff;font-weight:800;font-size:15px"></button></div></div>
 <div class="jtov" id="jtOv"><div class="jtbox"><div class="hd"><span id="jtJudul"></span><button id="jtTutup" type="button">✕</button></div><div id="jtKini"></div><input id="jtTgt" aria-label="Harga jual" inputmode="decimal" autocomplete="off"><div id="jtC"></div><div id="jtEst"></div><button id="jtGo" type="button"></button><div id="jtNote"></div></div></div>
 <div class="txov" id="txOv"><div class="txhd"><b id="txJudul">📋 Semua Transaksi</b><button id="txX">✕ tutup</button></div>
@@ -7884,10 +7884,19 @@ function belAntre(){
   const h = (S && S.hold) || {}, x = GR.kode ? (h.antre || []).filter((p) => p.pair === belPair()) : [];
   $('blAntre').innerHTML = x.map((p) => antreKartu(p, h)).join('');
 }
+var XDR = 'utama'; // rekening untuk beli XANT: 'utama' (kas bersama) atau 'xant' (saldo khusus)
 function belGambar(){
   const kr = GR.pasar === 'KRIPTO', us = GR.pasar === 'US', tg = BEL === 'tunggu';
   document.querySelectorAll('#blSeg button').forEach((b) => b.classList.toggle('on', b.dataset.b === BEL));
   $('blTgtBox').style.display = tg ? '' : 'none';
+  const xa = kr && GR.kode === 'XANT' && !tg;
+  $('blRek').style.display = xa ? 'grid' : 'none';
+  $('blRekInfo').style.display = xa ? '' : 'none';
+  if (xa) {
+    document.querySelectorAll('#blRek button').forEach((b) => b.classList.toggle('on', b.dataset.r === XDR));
+    const sisa = S && S.xdip ? S.xdip.sisa_budget : 0;
+    $('blRekInfo').textContent = XDR === 'xant' ? 'Saldo khusus XANT tersisa ' + idr(sisa) + '. Robot menambah di posisi ini saat turun 3%.' : 'Rekening Utama: kas bersama. Posisi XANT ini masuk HOLD, TIDAK dijual robot.';
+  }
   $('blTgt').placeholder = 'Harga tunggu ' + (us ? 'dalam dolar, mis. 338.22' : 'Rp') + (kr ? ' (kosong = support S1)' : '');
   $('blNom').placeholder = 'Nominal Rp' + (kr ? ' (kosong = bertahap otomatis)' : ', mis. 2.000.000');
   const pos = tg ? null : belPos();
@@ -7903,6 +7912,17 @@ async function belKirim(){
   const kr = GR.pasar === 'KRIPTO', tg = BEL === 'tunggu', kode = GR.kode, pasar = GR.pasar, nom = $('blNom').value.trim(), tgt = $('blTgt').value.trim(), b = $('blGo');
   if (!kr && !nom) { alert('Isi nominal Rp yang mau dibeli'); return; }
   if (!kr && tg && !tgt) { alert('Isi harga tunggu dulu, atau ketuk S1 / S2 / S3'); return; }
+  if (kr && kode === 'XANT' && !tg && XDR === 'xant') {
+    if (!nom) { alert('Isi nominal dulu, mis. 1000000'); return; }
+    if (!confirm('Beli XANT Rp' + nom + ' dari Rekening XANT?\n\nRobot menambah saat turun 3%, dan hanya dari saldo khusus XANT.')) return;
+    b.disabled = true; b.textContent = 'Memproses…';
+    const jx = await antreKirim('/api/xdip/beli', {nominal: nom});
+    b.disabled = false; belGambar();
+    if (!jx) return;
+    $('blNom').value = ''; load();
+    alert('XANT dibeli @ ' + price(jx.harga) + ' dari Rekening XANT · modal ' + idr(jx.modal) + '.');
+    return;
+  }
   const pos = tg ? null : belPos();
   if (pos) {
     if (!nom) { alert('Isi jumlah cicilan Rp, mis. 1000000'); return; }
@@ -8580,6 +8600,7 @@ $('grX').onclick = grTutup;
 document.querySelectorAll('#blSeg button').forEach((b) => b.onclick = () => { BEL = b.dataset.b; belGambar(); });
 $('blS').onclick = (ev) => { const b = ev.target.closest('button'); if (b) $('blTgt').value = b.dataset.v; };
 $('blN').onclick = (ev) => { const b = ev.target.closest('button'); if (b) $('blNom').value = b.dataset.v; };
+$('blRek').onclick = (ev) => { const b = ev.target.closest('button'); if (!b) return; XDR = b.dataset.r; belGambar(); };
 $('blGo').onclick = belKirim;
 $('grAksi').onclick = () => { const a = GR.aksi; grTutup(); if (a) setTimeout(a.fn, 50); };
 document.querySelectorAll('#grTf button').forEach((b) => b.onclick = () => { GR.tf = b.dataset.tf; grMuat(); });
