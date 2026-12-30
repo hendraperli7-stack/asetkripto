@@ -7914,7 +7914,7 @@ async function belKirim(){
   if (!kr && tg && !tgt) { alert('Isi harga tunggu dulu, atau ketuk S1 / S2 / S3'); return; }
   if (kr && kode === 'XANT' && !tg && XDR === 'xant') {
     if (!nom) { alert('Isi nominal dulu, mis. 1000000'); return; }
-    if (!confirm('Beli XANT Rp' + nom + ' dari Rekening XANT?\n\nRobot menambah saat turun 3%, dan hanya dari saldo khusus XANT.')) return;
+    if (!confirm('Beli XANT Rp' + nom + ' dari Rekening XANT?\\n\\nRobot menambah saat turun 3%, dan hanya dari saldo khusus XANT.')) return;
     b.disabled = true; b.textContent = 'Memproses…';
     const jx = await antreKirim('/api/xdip/beli', {nominal: nom});
     b.disabled = false; belGambar();
