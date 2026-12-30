@@ -4858,6 +4858,37 @@ async function posisiLain(db, kecuali = []) {
 // BUDGET = saldo khusus XANT: cukup untuk 5 tambahan robot dari modal Rp1 juta (1 + 5 + 30 + 180 + 1.080 + 6.480 juta)
 var XDIP = { PAIR: "xant_idr", TURUN: 0.03, RUGI: 0.005, MAX_ROBOT: 5, BUDGET: 7776000000 };
 function xdipBuys(p) { return holdJ(p.buys, []) || []; }
+// Angka untuk saldo: boleh singkatan m (miliar), jt/j (juta), atau angka penuh
+function saldoAngka(x) {
+  let t = String(x ?? "").trim().toLowerCase().replace(/\s|rp/g, "");
+  let kali = 1;
+  if (/m$/.test(t)) { kali = 1e9; t = t.slice(0, -1); }
+  else if (/(jt|j)$/.test(t)) { kali = 1e6; t = t.replace(/(jt|j)$/, ""); }
+  const dasar = m3Angka(t);
+  return dasar ? dasar * kali : null;
+}
+// Tambah atau tarik saldo virtual sewaktu-waktu. Tarik hanya dari saldo bebas (cadangan XANT tidak ikut).
+// Grafik saldo dan patokan rem harian ikut digeser, supaya perubahan ini tidak terbaca sebagai untung atau rugi.
+async function saldoUbah(env, b, arah) {
+  const db = env.DB;
+  await ensureSchema(db);
+  const n = saldoAngka(b.nominal);
+  if (!n) return { ok: false, error: "nominal tidak terbaca, mis. 5m (Rp5 miliar) atau 500jt" };
+  if (arah < 0) {
+    const bebas = await hitungKas(db);
+    if (n > bebas) return { ok: false, error: "saldo bebas tidak cukup (bisa ditarik " + idr(Math.max(0, bebas)) + ")" };
+  }
+  const d = arah * n;
+  await db.batch([
+    db.prepare("UPDATE config SET v = CAST(CAST(v AS REAL) + ? AS TEXT) WHERE k = 'start_equity'").bind(d),
+    db.prepare("UPDATE config SET v = CAST(CAST(v AS REAL) + ? AS TEXT) WHERE k = 'day_eq' AND CAST(v AS REAL) > 0").bind(d),
+    db.prepare("UPDATE equity SET equity = equity + ?").bind(d),
+    simpanKas(db),
+    db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'LOGGER', 'MANUAL', '-', ?)").bind(Date.now(), (arah > 0 ? "saldo ditambah " : "saldo ditarik ") + idr(n) + " atas permintaan pemilik")
+  ]);
+  const sisa = await hitungKasMentah(db);
+  return { ok: true, pesan: (arah > 0 ? "Saldo ditambah " : "Saldo ditarik ") + idr(n) + ". Kas bersama sekarang " + idr(sisa) };
+}
 async function xdipBeli(env, b, o = {}) {
   const db = env.DB;
   await ensureSchema(db);
@@ -6143,6 +6174,8 @@ var worker_default = {
       if (url.pathname === "/api/hold/jual") return json(await holdJualManual(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/xdip/beli") return json(await xdipBeli(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/xdip/jual") return json(await xdipJual(env, await request.json().catch(() => ({}))));
+      if (url.pathname === "/api/saldo/tambah") return json(await saldoUbah(env, await request.json().catch(() => ({})), 1));
+      if (url.pathname === "/api/saldo/tarik") return json(await saldoUbah(env, await request.json().catch(() => ({})), -1));
       if (url.pathname === "/api/hold/cicil") return json(await holdCicil(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/tambah") return json(await holdTambah(env, await request.json().catch(() => ({}))));
       if (url.pathname === "/api/hold/toggle") {
@@ -6722,6 +6755,7 @@ button{font-family:var(--font)}
     <div class="stat" id="lsBox" style="cursor:pointer"><b id="ls" class="down">–</b><small>Kalah ›</small></div>
     <div class="stat"><b id="pl">–</b><small>Total PnL</small></div>
   </div>
+  <div style="display:flex;gap:8px;margin:6px 0"><button style="flex:1;padding:8px;border-radius:8px;border:0;background:#2a6b4f;color:#fff;font-weight:600" onclick="saldoUbah(1)">+ Tambah saldo</button><button style="flex:1;padding:8px;border-radius:8px;border:0;background:#6b2a2a;color:#fff;font-weight:600" onclick="saldoUbah(-1)">Tarik saldo</button></div>
   <div class="err" id="err"></div>
   <button id="install">⬇ Pasang di layar utama HP</button>
 </div>
@@ -7953,6 +7987,13 @@ async function antreKirim(path, body){
     if (!r.ok || !j.ok) { alert(j.error || 'gagal'); return null; }
     return j;
   } catch (e) { alert('Gagal: ' + e.message); return null; }
+}
+async function saldoUbah(arah){
+  if (!getKey()) return;
+  const teks = prompt(arah > 0 ? 'Tambah saldo berapa? (mis. 5m = Rp5 miliar, 500jt = Rp500 juta)' : 'Tarik saldo berapa? (mis. 5m = Rp5 miliar, 500jt = Rp500 juta)');
+  if (!teks) return;
+  const j = await antreKirim(arah > 0 ? '/api/saldo/tambah' : '/api/saldo/tarik', {nominal: teks});
+  if (j) { alert(j.pesan || 'Saldo diperbarui'); load(); }
 }
 function renderHold(s){
   const h = s.hold;
