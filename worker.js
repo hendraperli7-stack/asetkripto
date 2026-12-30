@@ -4848,7 +4848,8 @@ async function posisiLain(db, kecuali = []) {
 // Posisi terpisah dari HOLD. Robot menambah saat harga turun 3% dari harga beli terakhir; jumlahnya dihitung
 // supaya kerugian posisi kembali ke 0,50% (biaya transaksi tidak dihitung dalam rumus, sesuai permintaan).
 // Maks 5 tambahan robot. Robot TIDAK PERNAH menjual: penjualan hanya manual.
-var XDIP = { PAIR: "xant_idr", TURUN: 0.03, RUGI: 0.005, MAX_ROBOT: 5 };
+// BUDGET = saldo khusus XANT: cukup untuk 5 tambahan robot dari modal Rp1 juta (1 + 5 + 30 + 180 + 1.080 + 6.480 juta)
+var XDIP = { PAIR: "xant_idr", TURUN: 0.03, RUGI: 0.005, MAX_ROBOT: 5, BUDGET: 7776000000 };
 function xdipBuys(p) { return holdJ(p.buys, []) || []; }
 async function xdipBeli(env, b, o = {}) {
   const db = env.DB;
@@ -4858,13 +4859,15 @@ async function xdipBeli(env, b, o = {}) {
   if (nominal < CFG.MIN_ORDER) return { ok: false, error: "nominal minimal " + idr(CFG.MIN_ORDER) };
   const kas = await hitungKas(db);
   if (nominal > kas) return { ok: false, error: "kas bersama tidak cukup (sisa " + idr(kas) + ")" };
+  const open = await db.prepare("SELECT * FROM xdip_pos WHERE status = 'OPEN' AND pair = ?").bind(XDIP.PAIR).first();
+  const terpakai = open ? open.cost : 0;
+  if (nominal > XDIP.BUDGET - terpakai) return { ok: false, error: "melebihi saldo khusus XANT (sisa " + idr(Math.max(0, XDIP.BUDGET - terpakai)) + ")" };
   let tk;
   try { tk = o.tickers || (await fetchTickers(db)).tickers; } catch (e) { return { ok: false, error: "gagal ambil harga: " + e.message }; }
   const t = tk[XDIP.PAIR];
   if (!t || !(t.ask > 0)) return { ok: false, error: "harga XANT tidak tersedia, coba lagi" };
   if ((t.ask - t.bid) / t.last > CFG.SLIP_CAP) return { ok: false, error: "selisih harga beli/jual XANT terlalu lebar" };
   const now = Date.now(), ask = t.ask, qty = nominal / ask;
-  const open = await db.prepare("SELECT * FROM xdip_pos WHERE status = 'OPEN' AND pair = ?").bind(XDIP.PAIR).first();
   if (!open) {
     const buys = [{ tag: "M1", by: "MANUAL", price: ask, qty, cost: nominal, ts: now }];
     await db.batch([
@@ -4902,7 +4905,7 @@ async function xdipCycle(env, tickers, notif) {
     if (P > last * (1 - XDIP.TURUN)) continue;
     // jumlah tambahan: (0,995 x modal - nilai sekarang) / 0,005  -> kerugian kembali 0,50%
     let x = Math.floor(((1 - XDIP.RUGI) * p.cost - p.qty * P) / XDIP.RUGI);
-    x = Math.min(x, Math.floor(await hitungKas(db)));
+    x = Math.min(x, Math.floor(await hitungKas(db)), Math.floor(XDIP.BUDGET - p.cost));
     if (!(x >= CFG.MIN_ORDER)) continue;
     const qty = x / P, ke = robot + 1;
     buys.push({ tag: "R" + ke, by: "ROBOT", price: P, qty, cost: x, ts: now });
@@ -4958,7 +4961,8 @@ async function xdipState(env) {
   });
   const closed = (await db.prepare("SELECT * FROM xdip_pos WHERE status = 'CLOSED' ORDER BY closed_at DESC LIMIT 10").all()).results;
   const posValue = open.reduce((a, p) => a + p.qty * p.bid, 0);
-  return { open, closed, view, posValue, cfg: XDIP };
+  const terpakai = open.reduce((a, p) => a + p.cost, 0);
+  return { open, closed, view, posValue, budget: XDIP.BUDGET, terpakai, sisa_budget: Math.max(0, XDIP.BUDGET - terpakai), cfg: XDIP };
 }
 async function getState(env) {
   const db = env.DB;
@@ -8314,7 +8318,7 @@ function txRender(){
   if (!S) return;
   try {
     const xd = S.xdip && S.xdip.open && S.xdip.open[0], inf = $('xdInfo');
-    if (inf) inf.textContent = xd ? 'Modal ' + idr(xd.cost) + ' · rata-rata ' + price(xd.avg) + ' · harga kini ' + price(xd.bid) + ' · rugi ' + pct(xd.rugi_pct) + ' · robot akan tambah di ' + price(xd.pemicu) + ' (sisa tambahan robot ' + xd.sisa + ')' : 'Belum ada posisi. Beli manual dulu; robot menambah saat harga turun 3% dari harga beli terakhir.';
+    if (inf) inf.textContent = xd ? 'Modal ' + idr(xd.cost) + ' · rata-rata ' + price(xd.avg) + ' · harga kini ' + price(xd.bid) + ' · rugi ' + pct(xd.rugi_pct) + ' · robot akan tambah di ' + price(xd.pemicu) + ' (sisa tambahan robot ' + xd.sisa + ' · sisa saldo khusus ' + idr(S.xdip.sisa_budget) + ')' : 'Saldo khusus XANT ' + idr(S.xdip && S.xdip.budget || 0) + '. Belum ada posisi. Beli manual dulu; robot menambah saat harga turun 3% dari harga beli terakhir.';
   } catch (e) {}
   const W = {'BOT UTAMA': '#ff3fd8', HOLD: '#38e1ff'}, warnaR = (r) => W[r] || (r.startsWith('TRADER') ? '#2fe36b' : r.startsWith('BOLLINGER') ? '#b07aff' : r.startsWith('MACD') ? '#19d3c5' : r.startsWith('AI SCORE') ? '#9dff3d' : r.startsWith('ROBOT PAUS') ? '#3d9bff' : r.startsWith('SAHAM') ? '#ff8a3d' : '#3b4a8a');
   const nmP = (pair) => String(pair).includes(':') ? String(pair).split(':')[1] : '$' + sym(pair);
