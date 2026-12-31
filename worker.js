@@ -288,7 +288,7 @@ var MTF_TABLE = "CREATE TABLE IF NOT EXISTS mtf_pos (id INTEGER PRIMARY KEY AUTO
 // XANT DIP: posisi beli manual + tambahan otomatis saat turun 3% (lihat xdipBeli / xdipCycle)
 var XDIP_TABLE = "CREATE TABLE IF NOT EXISTS xdip_pos (id INTEGER PRIMARY KEY AUTOINCREMENT, pair TEXT, status TEXT, buys TEXT, qty REAL, cost REAL, proceeds REAL DEFAULT 0, opened_at INTEGER, closed_at INTEGER, pnl REAL, pnl_pct REAL, exit_reason TEXT)";
 // Sisa saldo khusus XANT yang belum dibelikan (budget + hasil jual XANT - modal XANT terbuka). Hanya aktif setelah setoran XANT.
-var SQL_XDIP_CADANGAN = "(CASE WHEN EXISTS (SELECT 1 FROM config WHERE k = 'xdip_reserve') THEN MAX(0, 7776000000 + COALESCE((SELECT SUM(proceeds - cost) FROM xdip_pos WHERE status = 'CLOSED'), 0) - COALESCE((SELECT SUM(cost) FROM xdip_pos WHERE status = 'OPEN'), 0)) ELSE 0 END)";
+var SQL_XDIP_CADANGAN = "(CASE WHEN EXISTS (SELECT 1 FROM config WHERE k = 'xdip_reserve') THEN MAX(0, 10000000 + COALESCE((SELECT SUM(proceeds - cost) FROM xdip_pos WHERE status = 'CLOSED'), 0) - COALESCE((SELECT SUM(cost) FROM xdip_pos WHERE status = 'OPEN'), 0)) ELSE 0 END)";
 var SQL_XDIP_KAS = "COALESCE((SELECT SUM(COALESCE(proceeds, 0) - COALESCE(cost, 0)) FROM xdip_pos), 0)";
 var SQL_KAS = "(SELECT COALESCE((SELECT CAST(v AS REAL) FROM config WHERE k = 'start_equity'), 10000000) + COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN pnl ELSE COALESCE(part_proceeds, 0) - cost END), 0) + " + SQL_MTF_KAS + " + " + SQL_HOLD_KAS + " + " + SQL_BB_KAS + " + " + SQL_SAHAM_KAS + " + " + SQL_MACD_KAS + " + " + SQL_AIS_KAS + " + " + SQL_PAUS_KAS + " + " + SQL_HSAHAM_KAS + " + " + SQL_XDIP_KAS + " FROM trades)";
 // kas yang boleh dipakai robot lain = kas bersama dikurangi cadangan XANT
@@ -4856,7 +4856,7 @@ async function posisiLain(db, kecuali = []) {
 // supaya kerugian posisi kembali ke 0,50% (biaya transaksi tidak dihitung dalam rumus, sesuai permintaan).
 // Maks 5 tambahan robot. Robot TIDAK PERNAH menjual: penjualan hanya manual.
 // BUDGET = saldo khusus XANT: cukup untuk 5 tambahan robot dari modal Rp1 juta (1 + 5 + 30 + 180 + 1.080 + 6.480 juta)
-var XDIP = { PAIR: "xant_idr", TURUN: 0.03, RUGI: 0.005, MAX_ROBOT: 5, BUDGET: 7776000000 };
+var XDIP = { PAIR: "xant_idr", TURUN: 0.03, RUGI: 0.005, MAX_ROBOT: 5, BUDGET: 10000000 };
 function xdipBuys(p) { return holdJ(p.buys, []) || []; }
 // Angka untuk saldo: boleh singkatan m (miliar), jt/j (juta), atau angka penuh
 function saldoAngka(x) {
