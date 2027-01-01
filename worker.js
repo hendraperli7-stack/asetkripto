@@ -35,8 +35,6 @@ var CFG = {
   SL_RNG: 0.4,
   // v4: SL tetap 1,5% untuk semua koin (v3: 1,5%-2,5% sesuai gerak koin)
   LEARN_N: 30,
-  REM_N: 50,
-  // Rem rugi sinyal: jumlah sinyal terakhir yang dinilai
   // v4: "Belajar dari akurasi" hanya menilai 30 sinyal terakhir per label
   // Versi aturan sinyal: statistik akurasi dihitung ulang dari versi ini
   MAX_SPREAD: 5e-3,
@@ -415,21 +413,6 @@ async function hitungBelajar(db) {
   return learn;
 }
 __name(hitungBelajar, "hitungBelajar");
-// REM RUGI SINYAL: bot utama berhenti membeli selama sinyal terbaru rata-rata masih rugi setelah fee.
-// Dinilai dari 50 sinyal selesai terakhir yang lolos syarat beli; bila belum 30, dari sinyal yang lolos Rug Check.
-// Sinyal tetap dicatat & dinilai, jadi rem terbuka sendiri saat hasilnya kembali positif.
-async function hitungRemSinyal(db) {
-  const baca = (syarat) => db.prepare(`SELECT COUNT(*) AS n, AVG(ret) AS r FROM (SELECT ret FROM signals WHERE status != 'PENDING' AND rug = 1 AND COALESCE(ver, 1) = ${CFG.SIG_VER}${syarat} ORDER BY resolved_at DESC, id DESC LIMIT ${CFG.REM_N})`).first();
-  let dasar = "lolos syarat beli";
-  let x = await baca(` AND score >= ${CFG.MIN_SCORE} AND mult <= ${CFG.AKURASI_MAX_MULT} AND chg15 <= ${CFG.AKURASI_MAX_CHG15} AND (chg1h IS NULL OR chg1h <= ${CFG.MAX_CHG1H})`);
-  if (x.n < CFG.SIG_MIN_N) {
-    dasar = "lolos Rug Check";
-    x = await baca("");
-  }
-  const net = x.n ? x.r - 2 * CFG.FEE : null;
-  return { on: x.n >= CFG.SIG_MIN_N && net <= 0, n: x.n, net, dasar };
-}
-__name(hitungRemSinyal, "hitungRemSinyal");
 // Nilai satu sinyal uji. v4: SL / TP +3% / trailing / 12 jam, sama dengan aturan jual bot dan memakai harga nyata.
 // Sinyal v3 yang masih berjalan diselesaikan dengan aturan v3 (jual separuh +1,5%).
 function nilaiSinyal(g, r, age) {
@@ -587,6 +570,7 @@ async function pumpScan(db, gate, now, cfg) {
 }
 __name(pumpScan, "pumpScan");
 async function runCycle(env, source = "cron") {
+  const mulaiSiklus = Date.now() - 6e4;
   const db = env.DB;
   const now = Date.now();
   await ensureSchema(db);
@@ -1012,13 +996,11 @@ async function runCycle(env, source = "cron") {
   if (accMin > 0) {
     for (const r of (await db.prepare(`SELECT grp, COUNT(*) AS n, SUM(CASE WHEN status = 'WIN' THEN 1 ELSE 0 END) AS w FROM signals WHERE status != 'PENDING' AND rug = 1 AND COALESCE(ver, 1) >= ${CFG.SIG_VER} GROUP BY grp`).all()).results) grpAcc[r.grp] = r;
   }
-  const remSinyal = await hitungRemSinyal(db);
-  const remTeks = remSinyal.on ? `rem rugi sinyal: ${remSinyal.n} sinyal terakhir (${remSinyal.dasar}) rata-rata ${pct(remSinyal.net)} setelah fee` : "";
   let filtered = 0, skipped = 0, entered = 0;
   const lolos = [];
   for (const c of flagged) {
     // usulan uang asli (Mode 3) tetap memakai aturan ketat: tidak ada usulan selama BTC harian turun
-    if (c.spread <= CFG.BOT_MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 && c.mult <= CFG.AKURASI_MAX_MULT && c.chg15 <= CFG.AKURASI_MAX_CHG15 && (c.ask - c.last) / c.last <= CFG.SLIP_CAP && !marketBad && btcDayOk !== false && c.score >= CFG.MIN_SCORE && !(learn[c.lbl] && learn[c.lbl].blocked) && !(dewanOf[c.pair] && !dewanOf[c.pair].ok) && !remSinyal.on) {
+    if (c.spread <= CFG.BOT_MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 && c.mult <= CFG.AKURASI_MAX_MULT && c.chg15 <= CFG.AKURASI_MAX_CHG15 && (c.ask - c.last) / c.last <= CFG.SLIP_CAP && !marketBad && btcDayOk !== false && c.score >= CFG.MIN_SCORE && !(learn[c.lbl] && learn[c.lbl].blocked) && !(dewanOf[c.pair] && !dewanOf[c.pair].ok)) {
       lolos.push({ pair: c.pair, ask: c.ask, bid: c.bid, last: c.last, alasan: "skor " + c.score + " (" + c.lbl + ") \xB7 vol " + c.mult.toFixed(1) + "\xD7 \xB7 " + pct(c.chg15) + " dlm 15m \xB7 " + pct(c.chg1h) + " dlm 1j \xB7 spread " + pct(c.spread) });
     }
     if (stillOpen.some((p) => p.pair === c.pair)) continue;
@@ -1056,7 +1038,6 @@ async function runCycle(env, source = "cron") {
     }
     if (mtfOpen.some((p) => p.pair === c.pair)) fails.push("sudah dipegang robot lain");
     { const k7 = konfirmasi7(c.pair); if (!k7.ok) fails.push(k7.note); }
-    if (remSinyal.on) fails.push(remTeks);
     // Ω OMEGA: dicek terakhir, hanya untuk koin yang sudah lolos semua syarat lain (hemat permintaan)
     if (!fails.length) { const og = await omegaGate(env, c.pair, "4J"); c.omega = og.note; if (!og.ok) fails.push(og.note); }
     if (fails.length) {
@@ -1117,7 +1098,7 @@ async function runCycle(env, source = "cron") {
     ramai, ramaiHist,
     early, whales: whales.slice(0, 5), vexp, preds: preds.slice(0, 6), aiN: aiHist.length, aiBase,
     regime: { name: regime, size: regimeSize, note: regimeNote, fng, fngHot, btcTrendUp },
-    guard: { btc15, btc1h, marketBad, btcDayOk, dayPnl, dayHit, streakHit, streakUntil, learn, remSinyal, minScore: CFG.MIN_SCORE, dailyLoss: CFG.DAILY_LOSS },
+    guard: { btc15, btc1h, marketBad, btcDayOk, dayPnl, dayHit, streakHit, streakUntil, learn, minScore: CFG.MIN_SCORE, dailyLoss: CFG.DAILY_LOSS },
     warm,
     universe: universe.length,
     flagged: flagged.length,
@@ -1214,6 +1195,13 @@ async function runCycle(env, source = "cron") {
   } catch (e) {
     galat.push(["hsaham", e.message]);
     try { await cfgStmt(db, "hsaham_error", e.message).run(); } catch (e2) {}
+  }
+  try {
+    const stmtC = [], logC = [];
+    await cicilCycle(env, { now, mulai: mulaiSiklus, tickers, notif, stmts: stmtC, logs: logC });
+    if (stmtC.length || logC.length) await db.batch([...stmtC, ...logC, simpanKas(db)]);
+  } catch (e) {
+    galat.push(["cicil", e.message]);
   }
   try { await evaluatorRun(env, db, now, cfg); } catch (e) { galat.push(["eval", e.message]); }
   if (ramaiBaru.length) {
@@ -4470,7 +4458,7 @@ async function sellerCycle(env, o) {
   const db = env.DB, now = o.now, tickers = o.tickers || {};
   const cfg = await getCfg(db);
   const tabel = Object.keys(SELLER_TABEL);
-  const r = await db.batch(tabel.map((t) => db.prepare("SELECT id, pair, sl" + (t === "macd_pos" ? ", tf" : "") + " FROM " + t + " WHERE status = 'OPEN'")));
+  const r = await db.batch(tabel.map((t) => db.prepare("SELECT id, pair, sl" + (t === "macd_pos" ? ", tf" : "") + " FROM " + t + " WHERE status = 'OPEN'" + (TAHAN_TABEL.includes(t) ? " AND COALESCE(tahan, 0) != 2" : ""))));
   const pos = [];
   r.forEach((q, i) => { for (const p of q.results) if (!(tabel[i] === "macd_pos" && (p.tf === "US" || p.tf === "ID"))) pos.push({ ...p, tabel: tabel[i] }); });
   const pairs = [...new Set(pos.map((p) => p.pair))].filter((p) => tickers[p]);
@@ -4522,6 +4510,140 @@ async function sellerCycle(env, o) {
   await db.batch(stmts);
 }
 
+// ===================== CICIL: semua robot beli bertahap & jual bertahap (uang virtual) =====================
+// Beli Rp1jt -> turun 5% dari pembelian terakhir beli Rp3jt -> turun 5% lagi beli Rp10jt.
+// Jual separuh saat +5% dari harga rata-rata, jual semua saat +10%. Tanpa stop loss & tanpa batas waktu.
+// Posisi cicil ditandai tahan = 2 supaya aturan jual lama tiap robot tidak menyentuhnya.
+// Posisi beli manual, posisi yang Anda "Tahan" (tahan = 1), dan sistem HOLD / XANT tidak ikut.
+var CICIL = { NOMINAL: [1e6, 3e6, 1e7], TURUN: 0.05, JUAL1: 0.05, JUAL2: 0.1 };
+var CICIL_TABLE = "CREATE TABLE IF NOT EXISTS cicil (tabel TEXT, pos_id INTEGER, akhir REAL, tahap INTEGER, jual INTEGER DEFAULT 0, kurang INTEGER DEFAULT 0, PRIMARY KEY (tabel, pos_id))";
+var CICIL_MANUAL = { trades: "entry_reason", saham_pos: "alasan" };
+async function cicilCycle(env, o) {
+  const db = env.DB, now = o.now, tickers = o.tickers || {};
+  await db.prepare(CICIL_TABLE).run();
+  await db.prepare("INSERT OR IGNORE INTO config (k, v) VALUES ('cicil_sejak', ?)").bind(String(o.mulai || now)).run();
+  const cfg = await getCfg(db), sejak = +cfg.cicil_sejak;
+  const saham = holdJ(cfg.saham_cache || "{}", {}) || {};
+  let kas = await hitungKas(db) - (+cfg.hold_cadangan || 0);
+  const ada = new Map((await db.prepare("SELECT * FROM cicil").all()).results.map((r) => [r.tabel + "|" + r.pos_id, r]));
+  const L = (action, pair, reason) => {
+    o.logs.push(db.prepare("INSERT INTO log (ts, agent, action, pair, reason) VALUES (?, 'CICIL', ?, ?, ?)").bind(now, action, pair, reason));
+    o.notif.push({ action: action === "ADD" ? "ENTER" : action, pair, reason: "[CICIL] " + reason });
+  };
+  for (const tabel of TAHAN_TABEL) {
+    const rows = (await db.prepare("SELECT * FROM " + tabel + " WHERE status = 'OPEN' AND COALESCE(tahan, 0) != 1").all()).results;
+    for (const p of rows) {
+      const alasanBeli = CICIL_MANUAL[tabel] ? String(p[CICIL_MANUAL[tabel]] || "") : "";
+      if (alasanBeli.startsWith("manual oleh Anda")) continue;
+      const pasar = String(p.pair).startsWith("US:") ? "US" : String(p.pair).startsWith("ID:") ? "ID" : null;
+      let ask, bid;
+      if (pasar) {
+        const x = saham[p.pair];
+        if (sahamBuka(pasar, now) && x && x.px > 0 && now - x.pxTs < SAHAM.HARGA_BASI) ask = bid = x.px;
+      } else if (tickers[p.pair]) ({ ask, bid } = tickers[p.pair]);
+      const feeB = pasar ? SAHAM.FEE[pasar].beli : CFG.FEE, feeJ = pasar ? SAHAM.FEE[pasar].jual : CFG.FEE;
+      // harga rata-rata beli (tanpa fee), dari modal & jumlah
+      const rata = () => (pasar ? p.cost / (1 + feeB) : p.cost * (1 - feeB)) / p.qty;
+      // jumlah & modal untuk satu tahap; saham Indonesia dibulatkan per lot
+      const porsi = (nominal, px) => {
+        if (!pasar) return { qty: nominal * (1 - feeB) / px, cost: nominal };
+        const lot = SAHAM.LOT[pasar];
+        const qty = +(Math.max(1, Math.floor(nominal / (px * (1 + feeB)) / lot + 1e-9)) * lot).toFixed(4);
+        return { qty, cost: qty * px * (1 + feeB) };
+      };
+      let st = ada.get(tabel + "|" + p.id);
+      const simpan = () => o.stmts.push(
+        db.prepare("INSERT INTO cicil (tabel, pos_id, akhir, tahap, jual, kurang) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(tabel, pos_id) DO UPDATE SET akhir = excluded.akhir, tahap = excluded.tahap, jual = excluded.jual, kurang = excluded.kurang").bind(tabel, p.id, st.akhir, st.tahap, st.jual, st.kurang));
+      const catatBeli = (q) => {
+        if (!("buys" in p)) return;
+        p.buys = JSON.stringify([...(holdJ(p.buys || "[]", []) || []), q]);
+      };
+      const tulis = () => {
+        if ("tp" in p) p.tp = rata() * (1 + CICIL.JUAL2);
+        const kol = ["qty", "cost", "tahan", ...["tp", "entry", "qty0", "buys", "sl"].filter((k) => k in p)];
+        o.stmts.push(db.prepare("UPDATE " + tabel + " SET " + kol.map((k) => k + " = ?").join(", ") + " WHERE id = ? AND status = 'OPEN'").bind(...kol.map((k) => p[k] ?? null), p.id));
+      };
+      let ubah = p.tahan !== 2;
+      p.tahan = 2;
+      if (!st) {
+        // posisi lama yang sudah terjual sebagian dibiarkan memakai aturan lamanya
+        if ((p.proceeds || 0) > 0 || (p.part_proceeds || 0) > 0 || !(p.qty > 0) || !(p.cost > 0)) continue;
+        st = { akhir: rata(), tahap: 1, jual: 0, kurang: 0 };
+        if (p.opened_at >= sejak) {
+          const n = porsi(CICIL.NOMINAL[0], st.akhir);
+          if (n.cost - p.cost <= kas) {
+            kas -= n.cost - p.cost;
+            p.qty = n.qty; p.cost = n.cost;
+            if ("qty0" in p) p.qty0 = n.qty;
+            if ("buys" in p) p.buys = "[]";
+            catatBeli({ tag: "cicil 1", price: st.akhir, qty: n.qty, cost: n.cost, ts: now });
+            L("ADD", p.pair, "cicil 1 @ " + price(st.akhir) + " \xB7 " + idr(n.cost));
+          }
+        }
+        if ("sl" in p) p.sl = 0;
+        ubah = true;
+        simpan();
+      }
+      if (bid > 0 && ask > 0) {
+        const g = bid / rata() - 1;
+        // saham Indonesia 1 lot tidak bisa dijual separuh
+        let jualQty = 0;
+        if (g >= CICIL.JUAL2 - 1e-9) jualQty = p.qty;
+        else if (g >= CICIL.JUAL1 - 1e-9 && !st.jual) {
+          const lot = pasar ? SAHAM.LOT[pasar] : 0;
+          jualQty = lot ? +(Math.floor(p.qty / 2 / lot + 1e-9) * lot).toFixed(4) : p.qty / 2;
+        }
+        if (jualQty > 0) {
+          const semua = jualQty >= p.qty, bagian = semua ? 1 : jualQty / p.qty;
+          const modal = p.cost * bagian, hasil = jualQty * bid * (1 - feeJ), pnl = hasil - modal;
+          const why = (semua ? "jual semua " : "jual separuh ") + pct(g) + " dari rata-rata";
+          const tutup = { status: "CLOSED", qty: semua ? 0 : jualQty, cost: modal, pnl, pnl_pct: pnl / modal, exit_reason: "cicil: " + why, closed_at: now };
+          if ("exit" in p) tutup.exit = bid;
+          if ("proceeds" in p) tutup.proceeds = hasil;
+          if (tabel === "trades") tutup.part_proceeds = null;
+          if (semua) {
+            const kol = Object.keys(tutup);
+            o.stmts.push(db.prepare("UPDATE " + tabel + " SET " + kol.map((k) => k + " = ?").join(", ") + " WHERE id = ? AND status = 'OPEN'").bind(...kol.map((k) => tutup[k]), p.id));
+          } else {
+            // separuh yang terjual dicatat sebagai baris selesai tersendiri
+            const baris = { ...p, ...tutup };
+            delete baris.id;
+            const kol = Object.keys(baris);
+            o.stmts.push(db.prepare("INSERT INTO " + tabel + " (" + kol.join(", ") + ") VALUES (" + kol.map(() => "?").join(", ") + ")").bind(...kol.map((k) => baris[k] ?? null)));
+            p.qty -= jualQty; p.cost -= modal;
+            st.jual = 1;
+            tulis();
+            simpan();
+          }
+          kas += hasil;
+          L(semua ? "EXIT" : "TAKE", p.pair, why + " @ " + price(bid) + " \xB7 bersih " + (pnl >= 0 ? "+" : "-") + idr(Math.abs(pnl)));
+          continue;
+        }
+        if (!st.jual && st.tahap < CICIL.NOMINAL.length && ask <= st.akhir * (1 - CICIL.TURUN) + 1e-9) {
+          const n = porsi(CICIL.NOMINAL[st.tahap], ask);
+          if (n.cost <= kas) {
+            kas -= n.cost;
+            const lama = rata(), qtyLama = p.qty;
+            p.qty += n.qty; p.cost += n.cost;
+            if ("entry" in p) p.entry = (lama * qtyLama + ask * n.qty) / p.qty;
+            if ("qty0" in p) p.qty0 = p.qty;
+            st.tahap++; st.akhir = ask; st.kurang = 0;
+            catatBeli({ tag: "cicil " + st.tahap, price: ask, qty: n.qty, cost: n.cost, ts: now });
+            L("ADD", p.pair, "turun 5% \xB7 cicil " + st.tahap + " @ " + price(ask) + " \xB7 " + idr(n.cost));
+            ubah = true;
+            simpan();
+          } else if (!st.kurang) {
+            st.kurang = 1;
+            L("INFO", p.pair, "cicil " + (st.tahap + 1) + " " + idr(n.cost) + " tertunda: kas bersama tidak cukup");
+            simpan();
+          }
+        }
+      }
+      if (ubah) tulis();
+    }
+  }
+}
+__name(cicilCycle, "cicilCycle");
 // ===================== AGEN EVALUATOR: rapor harian ke Telegram (sekitar pukul 21.00 WIB) =====================
 async function evaluatorRun(env, db, now, cfg, force = false) {
   const wib = new Date(now + 7 * 36e5);
@@ -7005,7 +7127,6 @@ button{font-family:var(--font)}
         <div><small>KALAH</small><b id="sgL" class="down">–</b><small id="sgL2"></small></div>
         <div><small>HABIS WAKTU</small><b id="sgT">–</b><small>12 jam tanpa TP/SL</small></div>
       </div>
-      <div class="note" id="sgRem"></div>
       <div class="sh">Per skor sinyal (KUAT ≥70 · SEDANG 50–69 · LEMAH &lt;50)</div><div id="sgLbl"></div>
       <div class="sh">Per kekuatan lonjakan volume</div><div id="sgGrp"></div>
       <div class="sh">Lolos vs gagal Rug Check</div><div id="sgRug"></div>
@@ -8155,17 +8276,17 @@ function renderTrans(s){
   const ok = (k) => !m.view || !m.view.btcOk || m.view.btcOk[k];
   const bbHit = b.view && b.view.hitung ? Object.values(b.view.hitung).reduce((a, h) => a + Object.values(h).reduce((x, y) => x + y, 0), 0) : 0;
   const R = [
-    ['main', 'BOT UTAMA', '#ff3fd8', 'EXECUTOR', 'Scanner + Dewan AI · TP 3% · SL 1,5%', s.open.length + ' posisi · ' + (s.stats.trades || 0) + ' trade selesai', s.stats.pnl || 0, !s.running ? 'DIJEDA' : s.open.length ? 'PEGANG' : 'PANTAU'],
-    ['mtf', 'TRADER 1 HARI', '#2fe36b', 'MARKET REGIME', 'Koreksi ke EMA20 · TP 7% · SL 3,5%', mo.filter((p) => p.tf === '1H').length + ' posisi · ' + cnt(m.stats, '1H') + ' trade selesai', sum(m.stats, '1H'), m.running === false ? 'DIJEDA' : !ok('1H') ? 'TAHAN' : 'PANTAU'],
-    ['mtf', 'TRADER 2 HARI', '#38e1ff', 'SCANNER', 'Koreksi ke EMA20 · TP 9% · SL 4,5%', mo.filter((p) => p.tf === '2H').length + ' posisi · ' + cnt(m.stats, '2H') + ' trade selesai', sum(m.stats, '2H'), m.running === false ? 'DIJEDA' : !ok('2H') ? 'TAHAN' : 'PANTAU'],
-    ['mtf', 'TRADER 3 HARI', '#19c3b5', 'AI PREDICTION', 'Koreksi ke EMA20 · TP 11% · SL 5,5%', mo.filter((p) => p.tf === '3H').length + ' posisi · ' + cnt(m.stats, '3H') + ' trade selesai', sum(m.stats, '3H'), m.running === false ? 'DIJEDA' : !ok('3H') ? 'TAHAN' : 'PANTAU'],
-    ['mtf', 'TRADER 1 MINGGU', '#ffd23f', 'EVALUATOR', 'Koreksi ke EMA20 · TP 15% · SL 7%', mo.filter((p) => p.tf === '1M').length + ' posisi · ' + cnt(m.stats, '1M') + ' trade selesai', sum(m.stats, '1M'), m.running === false ? 'DIJEDA' : !ok('1M') ? 'TAHAN' : 'PANTAU'],
-    ['saham', 'SAHAM AMERIKA', '#ff8a3d', 'EQUITY', 'Gaya 1 Hari · TP 6% · SL 3% · jam bursa AS', so.filter((p) => p.pasar === 'US').length + ' posisi · ' + cntS('US') + ' trade selesai · ' + (sv && sv.buka && sv.buka.US ? 'bursa BUKA' : 'bursa tutup'), sumS('US'), sh.running === false ? 'DIJEDA' : so.some((p) => p.pasar === 'US') ? 'PEGANG' : sv && sv.buka && sv.buka.US ? 'PANTAU' : 'TUTUP'],
-    ['saham', 'SAHAM INDONESIA', '#ff5d8f', 'LOGGER', 'Gaya 1 Hari · per lot · TP 6% · SL 3%', so.filter((p) => p.pasar === 'ID').length + ' posisi · ' + cntS('ID') + ' trade selesai · ' + (sv && sv.buka && sv.buka.ID ? 'BEI BUKA' : 'BEI tutup'), sumS('ID'), sh.running === false ? 'DIJEDA' : so.some((p) => p.pasar === 'ID') ? 'PEGANG' : sv && sv.buka && sv.buka.ID ? 'PANTAU' : 'TUTUP'],
-    ['paus', 'ROBOT PAUS', '#3d9bff', 'WHALE DETECTOR', '~100% beli agresif + paus beli · TP 3% · SL 1,5%', pao.length + ' posisi · ' + paLolos + ' koin ≥95% beli · ' + (paSt.n || 0) + ' selesai', +paSt.pnl || 0, pa.running === false ? 'DIJEDA' : pao.length ? 'PEGANG' : 'PANTAU'],
-    ['ais', 'ROBOT AI SCORE', '#9dff3d', 'AI PREDICTION', '1H deteksi · 4H konfirmasi · 1D tren · beli skor ≥70', aio.length + ' posisi · ' + ((aiH.kuat || 0) + (aiH.siap || 0)) + ' koin skor ≥70 · ' + (aiSt.n || 0) + ' selesai', +aiSt.pnl || 0, ai.running === false ? 'DIJEDA' : aio.length ? 'PEGANG' : 'PANTAU'],
-    ['macd', 'ROBOT MACD', '#19d3c5', 'AI PREDICTION', 'MACD 12/26/9 · kripto + saham · cross naik/turun', mco.length + ' posisi · ' + mcNaik + ' koin MACD positif · ' + mcN + ' selesai', mcSum, mc.running === false ? 'DIJEDA' : mco.length ? 'PEGANG' : 'PANTAU'],
-    ['bb', 'BOLLINGER', '#b07aff', 'VOLUME EXPLOSION', 'Squeeze · Accum · Reversal · Breakout', bo.length + ' posisi · ' + bbHit + ' detektor menyala · ' + cnt(b.stats) + ' selesai', sum(b.stats), b.running === false ? 'DIJEDA' : bo.length ? 'PEGANG' : 'PANTAU'],
+    ['main', 'BOT UTAMA', '#ff3fd8', 'EXECUTOR', 'Cicil 1→3→10 jt · jual +5% / +10%', s.open.length + ' posisi · ' + (s.stats.trades || 0) + ' trade selesai', s.stats.pnl || 0, !s.running ? 'DIJEDA' : s.open.length ? 'PEGANG' : 'PANTAU'],
+    ['mtf', 'TRADER 1 HARI', '#2fe36b', 'MARKET REGIME', 'Cicil 1→3→10 jt · jual +5% / +10%', mo.filter((p) => p.tf === '1H').length + ' posisi · ' + cnt(m.stats, '1H') + ' trade selesai', sum(m.stats, '1H'), m.running === false ? 'DIJEDA' : !ok('1H') ? 'TAHAN' : 'PANTAU'],
+    ['mtf', 'TRADER 2 HARI', '#38e1ff', 'SCANNER', 'Cicil 1→3→10 jt · jual +5% / +10%', mo.filter((p) => p.tf === '2H').length + ' posisi · ' + cnt(m.stats, '2H') + ' trade selesai', sum(m.stats, '2H'), m.running === false ? 'DIJEDA' : !ok('2H') ? 'TAHAN' : 'PANTAU'],
+    ['mtf', 'TRADER 3 HARI', '#19c3b5', 'AI PREDICTION', 'Cicil 1→3→10 jt · jual +5% / +10%', mo.filter((p) => p.tf === '3H').length + ' posisi · ' + cnt(m.stats, '3H') + ' trade selesai', sum(m.stats, '3H'), m.running === false ? 'DIJEDA' : !ok('3H') ? 'TAHAN' : 'PANTAU'],
+    ['mtf', 'TRADER 1 MINGGU', '#ffd23f', 'EVALUATOR', 'Cicil 1→3→10 jt · jual +5% / +10%', mo.filter((p) => p.tf === '1M').length + ' posisi · ' + cnt(m.stats, '1M') + ' trade selesai', sum(m.stats, '1M'), m.running === false ? 'DIJEDA' : !ok('1M') ? 'TAHAN' : 'PANTAU'],
+    ['saham', 'SAHAM AMERIKA', '#ff8a3d', 'EQUITY', 'Cicil 1→3→10 jt · jual +5% / +10%', so.filter((p) => p.pasar === 'US').length + ' posisi · ' + cntS('US') + ' trade selesai · ' + (sv && sv.buka && sv.buka.US ? 'bursa BUKA' : 'bursa tutup'), sumS('US'), sh.running === false ? 'DIJEDA' : so.some((p) => p.pasar === 'US') ? 'PEGANG' : sv && sv.buka && sv.buka.US ? 'PANTAU' : 'TUTUP'],
+    ['saham', 'SAHAM INDONESIA', '#ff5d8f', 'LOGGER', 'Cicil 1→3→10 jt · jual +5% / +10%', so.filter((p) => p.pasar === 'ID').length + ' posisi · ' + cntS('ID') + ' trade selesai · ' + (sv && sv.buka && sv.buka.ID ? 'BEI BUKA' : 'BEI tutup'), sumS('ID'), sh.running === false ? 'DIJEDA' : so.some((p) => p.pasar === 'ID') ? 'PEGANG' : sv && sv.buka && sv.buka.ID ? 'PANTAU' : 'TUTUP'],
+    ['paus', 'ROBOT PAUS', '#3d9bff', 'WHALE DETECTOR', 'Cicil 1→3→10 jt · jual +5% / +10%', pao.length + ' posisi · ' + paLolos + ' koin ≥95% beli · ' + (paSt.n || 0) + ' selesai', +paSt.pnl || 0, pa.running === false ? 'DIJEDA' : pao.length ? 'PEGANG' : 'PANTAU'],
+    ['ais', 'ROBOT AI SCORE', '#9dff3d', 'AI PREDICTION', 'Cicil 1→3→10 jt · jual +5% / +10%', aio.length + ' posisi · ' + ((aiH.kuat || 0) + (aiH.siap || 0)) + ' koin skor ≥70 · ' + (aiSt.n || 0) + ' selesai', +aiSt.pnl || 0, ai.running === false ? 'DIJEDA' : aio.length ? 'PEGANG' : 'PANTAU'],
+    ['macd', 'ROBOT MACD', '#19d3c5', 'AI PREDICTION', 'Cicil 1→3→10 jt · jual +5% / +10%', mco.length + ' posisi · ' + mcNaik + ' koin MACD positif · ' + mcN + ' selesai', mcSum, mc.running === false ? 'DIJEDA' : mco.length ? 'PEGANG' : 'PANTAU'],
+    ['bb', 'BOLLINGER', '#b07aff', 'VOLUME EXPLOSION', 'Cicil 1→3→10 jt · jual +5% / +10%', bo.length + ' posisi · ' + bbHit + ' detektor menyala · ' + cnt(b.stats) + ' selesai', sum(b.stats), b.running === false ? 'DIJEDA' : bo.length ? 'PEGANG' : 'PANTAU'],
     ['buku', 'PENCATAT MANUAL', '#ffb300', 'LOGGER', 'Untung & rugi pembelian Anda', bkRingkas(s), bkJumlah(s).bersih, 'MENCATAT']
   ];
   const ucap = (st, pnl) => st === 'MENCATAT' ? (pnl >= 0 ? 'Semua pembelian manual Anda saya catat.' : 'Saya catat, pembelian manual masih rugi.') : st === 'DIJEDA' ? 'Saya sedang dijeda.' : st === 'TUTUP' ? 'Bursa tutup, saya istirahat dulu.' : st === 'TAHAN' ? 'Pasar belum aman, saya menunggu.' : st === 'PEGANG' ? (pnl >= 0 ? 'Posisi saya jaga, target menunggu!' : 'Posisi saya jaga ketat.') : 'Saya terus memantau peluang.';
@@ -8257,7 +8378,7 @@ var SNK = {}, SNK_T = {}, SNK_AKTIF = false, SNK_J = 0;
 function krPos(k){
   const out = [], s = S || {}, kunci = k.toLowerCase() + '_idr', fee = (s.cfg && s.cfg.FEE) || 0;
   for (const [t, o, nama] of [['trades', s.open, 'Bot utama'], ['mtf_pos', s.mtf && s.mtf.open, 'Trader'], ['bb_pos', s.bb && s.bb.open, 'Bollinger'], ['hold_pos', s.hold && s.hold.open, 'HOLD'], ['macd_pos', s.macd && s.macd.open, 'Robot MACD'], ['ais_pos', s.ais && s.ais.open, 'AI Score'], ['paus_pos', s.paus && s.paus.open, 'Robot Paus']])
-    for (const p of o || []) if (p.pair === kunci) out.push({ t, id: p.id, nama, qty: p.qty, bid: p.bid, cost: p.cost, hasil: p.qty * (p.bid || 0) * (1 - fee) + (p.proceeds || 0) + (p.part_proceeds || 0) - p.cost, tahan: !!p.tahan, manual: t === 'hold_pos' });
+    for (const p of o || []) if (p.pair === kunci) out.push({ t, id: p.id, nama, qty: p.qty, bid: p.bid, cost: p.cost, hasil: p.qty * (p.bid || 0) * (1 - fee) + (p.proceeds || 0) + (p.part_proceeds || 0) - p.cost, tahan: p.tahan == 1, manual: t === 'hold_pos' });
   return out;
 }
 const dpPos = (k, ps) => ps === 'KRIPTO' ? krPos(k) : idPos(k, ps);
@@ -8279,9 +8400,9 @@ async function snkMuat(){
 }
 function dpPilihan(k, ps){
   const kr = ps !== 'ID', x = ps === 'KRIPTO' ? SNK[k] : snAmbil(k, ps), P = dpPos(k, ps), saran = x ? 'Saran robot <b style="display:inline;font-size:11.5px">' + x.k + '</b>: ' + esc(P.length ? String(x.r).replace('hindari', 'pertimbangkan jual') : x.r) : (kr ? x === undefined && !SNK_T[(ps === 'US' ? 'US:' : '') + k] : SN_AKTIF) ? 'Menghitung saran robot…' : 'Saran robot belum tersedia' + (kr && x === null ? ' (data harian belum cukup)' : '');
-  const pg = P.map((p) => '<br><span class="' + (p.hasil >= 0 ? 'up' : 'down') + '">● Dipegang ' + p.nama + ' ' + dpJml(p, ps) + ' · ' + pct(p.hasil / p.cost) + '</span>' + (p.tahan ? ' · 🔒 ditahan' : p.manual && ps === 'KRIPTO' ? ' · robot tidak menjual' : '')).join('');
+  const pg = P.map((p) => '<br><span class="' + (p.hasil >= 0 ? 'up' : 'down') + '">● Dipegang ' + p.nama + ' ' + dpJml(p, ps) + ' · ' + pct(p.hasil / p.cost) + '</span>' + (p.tahan == 1 ? ' · 🔒 ditahan' : p.tahan == 2 ? ' · 🔁 cicil' : p.manual && ps === 'KRIPTO' ? ' · robot tidak menjual' : '')).join('');
   const b = (a, teks) => '<button type="button" class="dpa ' + a + (x && x.k === a ? ' on' : '') + '" data-a="' + a + '" data-k="' + esc(k) + '" data-p="' + ps + '">' + teks + '</button>';
-  return '<div class="dpo"><small>' + saran + pg + '</small><div>' + b('BELI', 'Beli') + b('JUAL', 'Jual') + b('TAHAN', P.some((p) => p.tahan) ? '🔒 Ditahan' : 'Tahan') + '</div></div>';
+  return '<div class="dpo"><small>' + saran + pg + '</small><div>' + b('BELI', 'Beli') + b('JUAL', 'Jual') + b('TAHAN', P.some((p) => p.tahan == 1) ? '🔒 Ditahan' : 'Tahan') + '</div></div>';
 }
 async function snMuat(){
   if (SN_AKTIF || (DP !== 'ID' && DP !== 'LARIS')) return;
@@ -9401,8 +9522,6 @@ function renderSig(s){
   $('sgW').textContent = a.w || 0; $('sgW2').textContent = 'rata ' + P(a.avg_win == null ? null : a.avg_win - 2 * s.cfg.FEE);
   $('sgL').textContent = a.l || 0; $('sgL2').textContent = 'rugi rata ' + P(a.avg_loss == null ? null : a.avg_loss - 2 * s.cfg.FEE);
   $('sgT').textContent = a.t || 0;
-  const rm = ((s.cycle || {}).guard || {}).remSinyal;
-  $('sgRem').textContent = !rm ? '' : (rm.on ? '⛔ REM AKTIF: bot utama tidak membeli. ' : '✅ Rem terbuka: bot utama boleh membeli. ') + (rm.net == null ? 'Belum ada data sinyal.' : rm.n + ' sinyal terakhir (' + rm.dasar + ') rata-rata ' + P(rm.net) + ' setelah fee.');
   const head = '<div class="srow h"><span>kelompok</span><span>sinyal</span><span>akurasi</span><span>hasil</span></div>';
   const row = (name, r) => {
     const ac = acc(r);
