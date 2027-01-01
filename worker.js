@@ -35,6 +35,8 @@ var CFG = {
   SL_RNG: 0.4,
   // v4: SL tetap 1,5% untuk semua koin (v3: 1,5%-2,5% sesuai gerak koin)
   LEARN_N: 30,
+  REM_N: 50,
+  // Rem rugi sinyal: jumlah sinyal terakhir yang dinilai
   // v4: "Belajar dari akurasi" hanya menilai 30 sinyal terakhir per label
   // Versi aturan sinyal: statistik akurasi dihitung ulang dari versi ini
   MAX_SPREAD: 5e-3,
@@ -413,6 +415,21 @@ async function hitungBelajar(db) {
   return learn;
 }
 __name(hitungBelajar, "hitungBelajar");
+// REM RUGI SINYAL: bot utama berhenti membeli selama sinyal terbaru rata-rata masih rugi setelah fee.
+// Dinilai dari 50 sinyal selesai terakhir yang lolos syarat beli; bila belum 30, dari sinyal yang lolos Rug Check.
+// Sinyal tetap dicatat & dinilai, jadi rem terbuka sendiri saat hasilnya kembali positif.
+async function hitungRemSinyal(db) {
+  const baca = (syarat) => db.prepare(`SELECT COUNT(*) AS n, AVG(ret) AS r FROM (SELECT ret FROM signals WHERE status != 'PENDING' AND rug = 1 AND COALESCE(ver, 1) = ${CFG.SIG_VER}${syarat} ORDER BY resolved_at DESC, id DESC LIMIT ${CFG.REM_N})`).first();
+  let dasar = "lolos syarat beli";
+  let x = await baca(` AND score >= ${CFG.MIN_SCORE} AND mult <= ${CFG.AKURASI_MAX_MULT} AND chg15 <= ${CFG.AKURASI_MAX_CHG15} AND (chg1h IS NULL OR chg1h <= ${CFG.MAX_CHG1H})`);
+  if (x.n < CFG.SIG_MIN_N) {
+    dasar = "lolos Rug Check";
+    x = await baca("");
+  }
+  const net = x.n ? x.r - 2 * CFG.FEE : null;
+  return { on: x.n >= CFG.SIG_MIN_N && net <= 0, n: x.n, net, dasar };
+}
+__name(hitungRemSinyal, "hitungRemSinyal");
 // Nilai satu sinyal uji. v4: SL / TP +3% / trailing / 12 jam, sama dengan aturan jual bot dan memakai harga nyata.
 // Sinyal v3 yang masih berjalan diselesaikan dengan aturan v3 (jual separuh +1,5%).
 function nilaiSinyal(g, r, age) {
@@ -995,11 +1012,13 @@ async function runCycle(env, source = "cron") {
   if (accMin > 0) {
     for (const r of (await db.prepare(`SELECT grp, COUNT(*) AS n, SUM(CASE WHEN status = 'WIN' THEN 1 ELSE 0 END) AS w FROM signals WHERE status != 'PENDING' AND rug = 1 AND COALESCE(ver, 1) >= ${CFG.SIG_VER} GROUP BY grp`).all()).results) grpAcc[r.grp] = r;
   }
+  const remSinyal = await hitungRemSinyal(db);
+  const remTeks = remSinyal.on ? `rem rugi sinyal: ${remSinyal.n} sinyal terakhir (${remSinyal.dasar}) rata-rata ${pct(remSinyal.net)} setelah fee` : "";
   let filtered = 0, skipped = 0, entered = 0;
   const lolos = [];
   for (const c of flagged) {
     // usulan uang asli (Mode 3) tetap memakai aturan ketat: tidak ada usulan selama BTC harian turun
-    if (c.spread <= CFG.BOT_MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 && c.mult <= CFG.AKURASI_MAX_MULT && c.chg15 <= CFG.AKURASI_MAX_CHG15 && (c.ask - c.last) / c.last <= CFG.SLIP_CAP && !marketBad && btcDayOk !== false && c.score >= CFG.MIN_SCORE && !(learn[c.lbl] && learn[c.lbl].blocked) && !(dewanOf[c.pair] && !dewanOf[c.pair].ok)) {
+    if (c.spread <= CFG.BOT_MAX_SPREAD && c.chg24 <= CFG.MAX_CHG24 && c.mult <= CFG.AKURASI_MAX_MULT && c.chg15 <= CFG.AKURASI_MAX_CHG15 && (c.ask - c.last) / c.last <= CFG.SLIP_CAP && !marketBad && btcDayOk !== false && c.score >= CFG.MIN_SCORE && !(learn[c.lbl] && learn[c.lbl].blocked) && !(dewanOf[c.pair] && !dewanOf[c.pair].ok) && !remSinyal.on) {
       lolos.push({ pair: c.pair, ask: c.ask, bid: c.bid, last: c.last, alasan: "skor " + c.score + " (" + c.lbl + ") \xB7 vol " + c.mult.toFixed(1) + "\xD7 \xB7 " + pct(c.chg15) + " dlm 15m \xB7 " + pct(c.chg1h) + " dlm 1j \xB7 spread " + pct(c.spread) });
     }
     if (stillOpen.some((p) => p.pair === c.pair)) continue;
@@ -1037,6 +1056,7 @@ async function runCycle(env, source = "cron") {
     }
     if (mtfOpen.some((p) => p.pair === c.pair)) fails.push("sudah dipegang robot lain");
     { const k7 = konfirmasi7(c.pair); if (!k7.ok) fails.push(k7.note); }
+    if (remSinyal.on) fails.push(remTeks);
     // Ω OMEGA: dicek terakhir, hanya untuk koin yang sudah lolos semua syarat lain (hemat permintaan)
     if (!fails.length) { const og = await omegaGate(env, c.pair, "4J"); c.omega = og.note; if (!og.ok) fails.push(og.note); }
     if (fails.length) {
@@ -1097,7 +1117,7 @@ async function runCycle(env, source = "cron") {
     ramai, ramaiHist,
     early, whales: whales.slice(0, 5), vexp, preds: preds.slice(0, 6), aiN: aiHist.length, aiBase,
     regime: { name: regime, size: regimeSize, note: regimeNote, fng, fngHot, btcTrendUp },
-    guard: { btc15, btc1h, marketBad, btcDayOk, dayPnl, dayHit, streakHit, streakUntil, learn, minScore: CFG.MIN_SCORE, dailyLoss: CFG.DAILY_LOSS },
+    guard: { btc15, btc1h, marketBad, btcDayOk, dayPnl, dayHit, streakHit, streakUntil, learn, remSinyal, minScore: CFG.MIN_SCORE, dailyLoss: CFG.DAILY_LOSS },
     warm,
     universe: universe.length,
     flagged: flagged.length,
@@ -6985,6 +7005,7 @@ button{font-family:var(--font)}
         <div><small>KALAH</small><b id="sgL" class="down">–</b><small id="sgL2"></small></div>
         <div><small>HABIS WAKTU</small><b id="sgT">–</b><small>12 jam tanpa TP/SL</small></div>
       </div>
+      <div class="note" id="sgRem"></div>
       <div class="sh">Per skor sinyal (KUAT ≥70 · SEDANG 50–69 · LEMAH &lt;50)</div><div id="sgLbl"></div>
       <div class="sh">Per kekuatan lonjakan volume</div><div id="sgGrp"></div>
       <div class="sh">Lolos vs gagal Rug Check</div><div id="sgRug"></div>
@@ -9380,6 +9401,8 @@ function renderSig(s){
   $('sgW').textContent = a.w || 0; $('sgW2').textContent = 'rata ' + P(a.avg_win == null ? null : a.avg_win - 2 * s.cfg.FEE);
   $('sgL').textContent = a.l || 0; $('sgL2').textContent = 'rugi rata ' + P(a.avg_loss == null ? null : a.avg_loss - 2 * s.cfg.FEE);
   $('sgT').textContent = a.t || 0;
+  const rm = ((s.cycle || {}).guard || {}).remSinyal;
+  $('sgRem').textContent = !rm ? '' : (rm.on ? '⛔ REM AKTIF: bot utama tidak membeli. ' : '✅ Rem terbuka: bot utama boleh membeli. ') + (rm.net == null ? 'Belum ada data sinyal.' : rm.n + ' sinyal terakhir (' + rm.dasar + ') rata-rata ' + P(rm.net) + ' setelah fee.');
   const head = '<div class="srow h"><span>kelompok</span><span>sinyal</span><span>akurasi</span><span>hasil</span></div>';
   const row = (name, r) => {
     const ac = acc(r);
