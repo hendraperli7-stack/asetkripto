@@ -3022,17 +3022,17 @@ async function mtfCycle(env, o) {
     "1M": !o.marketBad && o.btcDayOk !== false && !!(btcA("1M") && btcA("1M").tren)
   };
   const view = { ts: now, jalan, btcOk, dayHit: !!o.dayHit, siap: {}, kandidat: {}, bids: {} };
-  // ---- PERINTAH SEKALI (1 Jan 2027, permintaan pemilik): Trader 1 Minggu beli ETH Rp1jt, lalu ikut aturan cicil ----
-  {
-    const t = tickers.eth_idr, size = CICIL.NOMINAL[0], kunci = "beli_eth_1m";
-    if (!cfg[kunci] && t && t.ask > 0 && now < Date.parse("2027-01-03T00:00:00+07:00") && size <= kas - HOLD_CAD && !sisa.some((p) => p.pair === "eth_idr")) {
+  // ---- PERINTAH SEKALI (1 Jan 2027, permintaan pemilik): Trader 1 Minggu beli ETH & SOL masing-masing Rp1jt, lalu ikut aturan cicil ----
+  for (const koin of ["eth", "sol"]) {
+    const pair = koin + "_idr", t = tickers[pair], size = CICIL.NOMINAL[0], kunci = "beli_" + koin + "_1m";
+    if (!cfg[kunci] && t && t.ask > 0 && now < Date.parse("2027-01-03T00:00:00+07:00") && size <= kas - HOLD_CAD && !sisa.some((p) => p.pair === pair)) {
       const ask = t.ask, qty = size * (1 - CFG.FEE) / ask, tp = ask * (1 + CICIL.JUAL2);
-      stmts.push(db.prepare("INSERT INTO mtf_pos (tf, pair, status, skor, entry, qty, cost, tp, sl, peak, alasan, opened_at) SELECT '1M', 'eth_idr', 'OPEN', 0, ?, ?, ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mtf_pos WHERE status = 'OPEN' AND pair = 'eth_idr')")
-        .bind(ask, qty, size, tp, t.bid, "diminta pemilik", now));
+      stmts.push(db.prepare("INSERT INTO mtf_pos (tf, pair, status, skor, entry, qty, cost, tp, sl, peak, alasan, opened_at) SELECT '1M', ?, 'OPEN', 0, ?, ?, ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mtf_pos WHERE status = 'OPEN' AND pair = ?)")
+        .bind(pair, ask, qty, size, tp, t.bid, "diminta pemilik", now, pair));
       stmts.push(cfgStmt(db, kunci, now));
       kas -= size;
-      sisa.push({ tf: "1M", pair: "eth_idr", entry: ask, qty, cost: size, tp, sl: 0, peak: t.bid, opened_at: now });
-      L("1M", "ENTER", "eth_idr", "beli @ " + price(ask) + " \xB7 " + idr(size) + " \xB7 diminta pemilik");
+      sisa.push({ tf: "1M", pair, entry: ask, qty, cost: size, tp, sl: 0, peak: t.bid, opened_at: now });
+      L("1M", "ENTER", pair, "beli @ " + price(ask) + " \xB7 " + idr(size) + " \xB7 diminta pemilik");
     }
   }
   // ---- BELI: TRADER 1 HARI, koin ramai pembeli ----
