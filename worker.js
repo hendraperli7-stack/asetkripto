@@ -1909,6 +1909,46 @@ function holdAnalyze(c) {
   return { last, sma20, sma50, rsi, sups, ress, trendUp };
 }
 __name(holdAnalyze, "holdAnalyze");
+// ===================== AGEN S1·S2·S3: mencari support seluruh koin =====================
+// Memeriksa koin bergiliran (yang belum pernah / paling lama dulu) karena jumlah permintaan per panggilan dibatasi.
+// Level dari candle harian, disimpan dalam Rupiah, diperbarui setelah 12 jam.
+var SR = { BASI: 12 * 36e5, HALAMAN: 15, CRON: 6 };
+var SR_TABLE = "CREATE TABLE IF NOT EXISTS s123 (pair TEXT PRIMARY KEY, ts INTEGER, s1 REAL, s2 REAL, s3 REAL, err INTEGER DEFAULT 0)";
+async function srCycle(env, jumlah) {
+  const db = env.DB, now = Date.now();
+  await db.prepare(SR_TABLE).run();
+  const { tickers } = await fetchTickers(db);
+  const ada = new Map((await db.prepare("SELECT * FROM s123").all()).results.map((r) => [r.pair, r]));
+  const semua = Object.values(tickers).filter((t) => t.vol > 0 && !holdStable.test(t.pair));
+  const umur = (t) => ada.has(t.pair) ? ada.get(t.pair).ts : 0;
+  const antre = semua.filter((t) => now - umur(t) > SR.BASI).sort((a, b) => umur(a) - umur(b) || b.vol - a.vol).slice(0, jumlah);
+  const simpan = [];
+  await Promise.all(antre.map(async (t) => {
+    const r = await holdCandles(sym(t.pair));
+    let sups = [];
+    if (r) {
+      const usd = r.c[r.c.length - 1].c;
+      sups = holdAnalyze(r.c).sups.map((v) => v * t.last / usd);
+    }
+    const lama = ada.get(t.pair) || {};
+    // gagal ambil data: pertahankan level lama, coba lagi 1 jam kemudian
+    const x = r ? { pair: t.pair, ts: now, s1: sups[0] ?? null, s2: sups[1] ?? null, s3: sups[2] ?? null, err: 0 }
+      : { pair: t.pair, ts: now - SR.BASI + 36e5, s1: lama.s1 ?? null, s2: lama.s2 ?? null, s3: lama.s3 ?? null, err: 1 };
+    ada.set(t.pair, x);
+    simpan.push(db.prepare("INSERT OR REPLACE INTO s123 (pair, ts, s1, s2, s3, err) VALUES (?, ?, ?, ?, ?, ?)").bind(x.pair, x.ts, x.s1, x.s2, x.s3, x.err));
+  }));
+  if (simpan.length) await db.batch(simpan);
+  const baris = [];
+  let sudah = 0;
+  for (const t of semua) {
+    const x = ada.get(t.pair);
+    if (!x) continue;
+    sudah++;
+    if (x.s1) baris.push({ k: sym(t.pair), px: t.last, vol: t.vol, s1: x.s1, s2: x.s2, s3: x.s3 });
+  }
+  return { total: semua.length, sudah, sisa: semua.filter((t) => now - umur(t) > SR.BASI).length, baris: baris.sort((a, b) => b.vol - a.vol) };
+}
+__name(srCycle, "srCycle");
 var holdJ = (x, d) => { try { return JSON.parse(x); } catch (e) { return d; } };
 async function holdCycle(env, tickers, notify, semua) {
   // harga untuk posisi yang dipegang: bursa utama dulu, lalu bursa lain (koin beli manual bisa hanya ada di Gate/KuCoin)
@@ -6285,6 +6325,9 @@ var worker_default = {
     if (url.pathname === "/" || url.pathname === "/dashboard") {
       return new Response(DASHBOARD_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
+    if (url.pathname === "/api/s123") {
+      try { return json(await srCycle(env, SR.HALAMAN)); } catch (e) { return json({ error: e.message }); }
+    }
     if (url.pathname === "/api/transaksi") return json(await semuaTransaksiSelesai(env));
     if (url.pathname === "/api/sinyal") {
       const koin = url.searchParams.has("koin") ? [...new Set(url.searchParams.get("koin").split(","))].filter((k) => /^[A-Z0-9]{1,15}$/.test(k)).sort().slice(0, 15) : null;
@@ -6501,7 +6544,7 @@ var worker_default = {
   },
   async scheduled(event, env, ctx) {
     // cron OMEGA terpisah (menit 7/22/37/52) supaya beban siklus bot tidak bertambah
-    if (event && event.cron && event.cron !== "*/5 * * * *") { ctx.waitUntil(omegaCycle(env).catch((e) => console.error("omega", e))); return; }
+    if (event && event.cron && event.cron !== "*/5 * * * *") { ctx.waitUntil(omegaCycle(env).catch((e) => console.error("omega", e)).then(() => srCycle(env, SR.CRON)).catch((e) => console.error("s123", e))); return; }
     ctx.waitUntil(runCycle(env, "cron").catch(async (e) => {
       console.error("siklus", e);
       try { await dokterRun(env, { now: Date.now(), darurat: { k: "siklus", msg: e.message } }); } catch (e2) { console.error("dokter", e2); }
@@ -7135,6 +7178,14 @@ button{font-family:var(--font)}
       <div class="sh">Riwayat HOLD saham</div><div id="hsHist"></div>
       <div class="btns"><button id="hsTog">jeda HOLD saham</button></div>
       <div class="note" id="hsNote"></div>
+    </div>
+
+    <div class="card" data-tab="flow" id="srCard" style="border-color:#4ff0c0">
+      <div class="sec"><span>🧭 Agen S1 · S2 · S3</span><span id="srInfo"></span></div>
+      <div class="trseg" id="srSeg" style="grid-template-columns:repeat(4,1fr)"><button type="button" data-f="0" class="on">Semua</button><button type="button" data-f="1">Dekat S1</button><button type="button" data-f="2">Dekat S2</button><button type="button" data-f="3">Dekat S3</button></div>
+      <input id="srCari" placeholder="cari koin, mis. BTC" style="width:100%;box-sizing:border-box;margin:8px 0">
+      <div id="srList"><div class="empty">Memuat…</div></div>
+      <div class="note">Support dari candle harian. "Dekat" = harga paling jauh 2% dari level itu. Merah = sudah ditembus harga. Ketuk koin untuk membuka grafik.</div>
     </div>
 
     <div class="card" data-tab="flow">
@@ -8900,6 +8951,29 @@ function grGambar(){
 function grPilih(px){ if (GR.d) GR.sel = Math.max(0, Math.min(GR.d.length - 1, Math.floor(GZ.a + px / ($('grCv').clientWidth - 64) * GZ.n))); }
 document.addEventListener('click', (ev) => { const row = ev.target.closest ? ev.target.closest('.wrow.klik, .gklik') : null; const ctl = row ? ev.target.closest('button,input,select,textarea,a,label') : null; if (row && (!ctl || ctl === row)) grBuka(row.dataset.gk, row.dataset.gp); });
 $('grX').onclick = grTutup;
+// Agen S1·S2·S3: memindai terus selama kartunya sedang dilihat
+const SRX = { d: null, f: 0, jalan: false, t: 0 };
+function srGambar(){
+  const d = SRX.d; if (!d) return;
+  $('srInfo').textContent = d.sudah + ' / ' + d.total + ' koin';
+  const cari = $('srCari').value.trim().toUpperCase(), dekat = (x, n) => x['s' + n] && Math.abs(x.px / x['s' + n] - 1) <= 0.02;
+  const L = d.baris.filter((x) => (!cari || x.k.includes(cari)) && (!SRX.f || dekat(x, SRX.f)));
+  const lv = (x, n) => '<span style="color:' + (dekat(x, n) ? '#4ff0c0;font-weight:800' : x['s' + n] > x.px ? '#ff6b81' : '#c5cbe6') + '">S' + n + ' ' + (x['s' + n] ? price(x['s' + n]) : '–') + '</span>';
+  $('srList').innerHTML = L.slice(0, 100).map((x) => '<div class="gklik" data-gk="' + esc(x.k) + '" data-gp="KRIPTO" style="padding:8px 2px;border-bottom:1px solid #22305f;cursor:pointer"><div style="display:flex;justify-content:space-between"><b>$' + esc(x.k) + '</b><span>' + price(x.px) + '</span></div><div style="display:flex;justify-content:space-between;font-size:11.5px;gap:6px">' + lv(x, 1) + lv(x, 2) + lv(x, 3) + '</div></div>').join('') + (L.length > 100 ? '<div class="empty">' + (L.length - 100) + ' koin lain: pakai kotak cari.</div>' : '') || '<div class="empty">Belum ada koin yang cocok.</div>';
+}
+async function srMuat(){
+  if (SRX.jalan || document.hidden || !$('srCard').offsetParent || Date.now() < SRX.t) return;
+  SRX.jalan = true;
+  try {
+    const d = await (await fetch('/api/s123')).json();
+    if (d.error) throw new Error(d.error);
+    SRX.d = d; srGambar(); SRX.t = Date.now() + (d.sisa ? 4000 : 60000);
+  } catch (e) { SRX.t = Date.now() + 20000; if (!SRX.d) $('srList').innerHTML = '<div class="empty">Gagal memuat, dicoba lagi.</div>'; }
+  SRX.jalan = false;
+}
+$('srSeg').onclick = (ev) => { const b = ev.target.closest('button'); if (!b) return; SRX.f = +b.dataset.f; for (const x of $('srSeg').children) x.classList.toggle('on', x === b); srGambar(); };
+$('srCari').oninput = srGambar;
+setInterval(srMuat, 2000);
 document.querySelectorAll('#blSeg button').forEach((b) => b.onclick = () => { BEL = b.dataset.b; belGambar(); });
 $('blS').onclick = (ev) => { const b = ev.target.closest('button'); if (b) $('blTgt').value = b.dataset.v; };
 $('blN').onclick = (ev) => { const b = ev.target.closest('button'); if (b) $('blNom').value = b.dataset.v; };
