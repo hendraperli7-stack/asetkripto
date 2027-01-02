@@ -4610,10 +4610,10 @@ async function sellerCycle(env, o) {
 
 // ===================== CICIL: semua robot beli bertahap & jual bertahap (uang virtual) =====================
 // Beli Rp1jt -> turun 5% dari pembelian terakhir beli Rp3jt -> turun 5% lagi beli Rp10jt.
-// Jual separuh saat +5% dari harga rata-rata, jual semua saat +10%. Tanpa stop loss & tanpa batas waktu.
+// Jual separuh saat +5% dari harga rata-rata, jual semua saat +10%. Jual semua bila turun 8% dari harga pembelian ketiga. Tanpa batas waktu.
 // Posisi cicil ditandai tahan = 2 supaya aturan jual lama tiap robot tidak menyentuhnya.
 // Posisi beli manual, posisi yang Anda "Tahan" (tahan = 1), dan sistem HOLD / XANT tidak ikut.
-var CICIL = { NOMINAL: [1e6, 3e6, 1e7], TURUN: 0.05, JUAL1: 0.05, JUAL2: 0.1 };
+var CICIL = { NOMINAL: [1e6, 3e6, 1e7], TURUN: 0.05, JUAL1: 0.05, JUAL2: 0.1, BATAS_RUGI: 0.08 };
 var CICIL_TABLE = "CREATE TABLE IF NOT EXISTS cicil (tabel TEXT, pos_id INTEGER, akhir REAL, tahap INTEGER, jual INTEGER DEFAULT 0, kurang INTEGER DEFAULT 0, PRIMARY KEY (tabel, pos_id))";
 var CICIL_MANUAL = { trades: "entry_reason", saham_pos: "alasan" };
 async function cicilCycle(env, o) {
@@ -4656,7 +4656,10 @@ async function cicilCycle(env, o) {
         if (!("buys" in p)) return;
         p.buys = JSON.stringify([...(holdJ(p.buys || "[]", []) || []), q]);
       };
+      // batas rugi baru berlaku setelah pembelian ketiga
+      const batas = () => st.tahap >= CICIL.NOMINAL.length ? st.akhir * (1 - CICIL.BATAS_RUGI) : 0;
       const tulis = () => {
+        if ("sl" in p) p.sl = batas();
         if ("tp" in p) p.tp = rata() * (1 + CICIL.JUAL2);
         const kol = ["qty", "cost", "tahan", ...["tp", "entry", "qty0", "buys", "sl"].filter((k) => k in p)];
         o.stmts.push(db.prepare("UPDATE " + tabel + " SET " + kol.map((k) => k + " = ?").join(", ") + " WHERE id = ? AND status = 'OPEN'").bind(...kol.map((k) => p[k] ?? null), p.id));
@@ -4682,11 +4685,13 @@ async function cicilCycle(env, o) {
         ubah = true;
         simpan();
       }
+      if ("sl" in p && (p.sl || 0) !== batas() && batas() > 0) ubah = true;
       if (bid > 0 && ask > 0) {
         const g = bid / rata() - 1;
         // saham Indonesia 1 lot tidak bisa dijual separuh
+        const rugi = batas() > 0 && bid <= batas() + 1e-9;
         let jualQty = 0;
-        if (g >= CICIL.JUAL2 - 1e-9) jualQty = p.qty;
+        if (rugi || g >= CICIL.JUAL2 - 1e-9) jualQty = p.qty;
         else if (g >= CICIL.JUAL1 - 1e-9 && !st.jual) {
           const lot = pasar ? SAHAM.LOT[pasar] : 0;
           jualQty = lot ? +(Math.floor(p.qty / 2 / lot + 1e-9) * lot).toFixed(4) : p.qty / 2;
@@ -4694,7 +4699,7 @@ async function cicilCycle(env, o) {
         if (jualQty > 0) {
           const semua = jualQty >= p.qty, bagian = semua ? 1 : jualQty / p.qty;
           const modal = p.cost * bagian, hasil = jualQty * bid * (1 - feeJ), pnl = hasil - modal;
-          const why = (semua ? "jual semua " : "jual separuh ") + pct(g) + " dari rata-rata";
+          const why = rugi ? "batas rugi: turun 8% dari pembelian ketiga, jual semua (" + pct(g) + " dari rata-rata)" : (semua ? "jual semua " : "jual separuh ") + pct(g) + " dari rata-rata";
           const tutup = { status: "CLOSED", qty: semua ? 0 : jualQty, cost: modal, pnl, pnl_pct: pnl / modal, exit_reason: "cicil: " + why, closed_at: now };
           if ("exit" in p) tutup.exit = bid;
           if ("proceeds" in p) tutup.proceeds = hasil;
@@ -7801,7 +7806,7 @@ let KURS = null;
 const isUS = (p) => /^US(:|$)/.test(String(p || ''));
 const usd2 = (x) => '$' + Number(x).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const gAttr = (p) => { const s = String(p || ''), i = s.indexOf(':'); return ' data-gk="' + esc(i > 0 ? s.slice(i + 1) : sym(s)) + '" data-gp="' + (i > 0 ? s.slice(0, i) : 'KRIPTO') + '"'; };
-const hp = (x, p) => x == null ? '–' : x === 0 ? 'tanpa SL' : isUS(p) && KURS ? usd2(x / KURS) : price(x);
+const hp = (x, p) => x == null ? '–' : x === 0 ? 'belum aktif' : isUS(p) && KURS ? usd2(x / KURS) : price(x);
 const mUS = (x, p) => isUS(p) && KURS ? ' <small style="color:var(--mute)">(' + (x < 0 ? '-' : '') + usd2(Math.abs(x) / KURS) + ')</small>' : '';
 const wprice = (x) => x >= 100 ? Math.round(x).toLocaleString('id-ID') : Number(x).toLocaleString('id-ID', {maximumSignificantDigits: 4});
 const sym = (p) => String(p || '').replace('_idr', '').toUpperCase();
@@ -9504,7 +9509,7 @@ function renderMtf(m){
   $('mtStat').innerHTML = kode.map((k) => {
     const t = T[k], st = (m.stats || []).find((x) => x.tf === k), buka = m.open.filter((p) => p.tf === k).length;
     const ok = v && v.btcOk ? v.btcOk[k] : true;
-    return '<div class="pdc" style="--b:' + (ok ? 'var(--green)' : 'var(--gold)') + '"><div class="r"><b>' + t.nama + '</b><span class="bd">jual +5% / +10% · tanpa SL</span></div>' +
+    return '<div class="pdc" style="--b:' + (ok ? 'var(--green)' : 'var(--gold)') + '"><div class="r"><b>' + t.nama + '</b><span class="bd">jual +5% / +10% · batas rugi setelah beli ke-3</span></div>' +
       '<div class="r"><span>' + (st && st.n ? st.menang + ' menang dari ' + st.n + ' (' + Math.round(st.menang / st.n * 100) + '%)' : 'belum ada trade selesai') + ' · dipegang ' + buka + '' + '</span>' +
       (st && st.n ? '<b class="' + warna(st.pnl) + '">' + sidr(st.pnl) + '</b>' : '<b>–</b>') + '</div>' +
       '<div class="r"><span>' + (k === '1H' ? 'beli koin ramai pembeli' : k === '2H' ? 'beli saat naik 3% dari low 24 jam' : 'beli saat menyentuh Support 1') + ' · cicil 1→3→10 jt</span></div></div>';
