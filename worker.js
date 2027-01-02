@@ -180,7 +180,8 @@ async function fetchGlobalTickers(db, sabar) {
       bid: +t.bidPx,
       ask: +t.askPx,
       vol: +t.volCcy24h,
-      open: +t.open24h
+      open: +t.open24h,
+      low: +t.low24h
     }))],
     ["KuCoin", "https://api.kucoin.com/api/v1/market/allTickers", (j) => (j.data && j.data.ticker || []).map((t) => ({
       s: t.symbol,
@@ -188,7 +189,8 @@ async function fetchGlobalTickers(db, sabar) {
       bid: +t.buy,
       ask: +t.sell,
       vol: +t.volValue,
-      open: +t.last / (1 + +t.changeRate)
+      open: +t.last / (1 + +t.changeRate),
+      low: +t.low
     }))],
     ["Gate", "https://api.gateio.ws/api/v4/spot/tickers", (j) => (Array.isArray(j) ? j : []).map((t) => ({
       s: String(t.currency_pair).replace("_", "-"),
@@ -196,7 +198,8 @@ async function fetchGlobalTickers(db, sabar) {
       bid: +t.highest_bid,
       ask: +t.lowest_ask,
       vol: +t.quote_volume,
-      open: +t.last / (1 + +t.change_percentage / 100)
+      open: +t.last / (1 + +t.change_percentage / 100),
+      low: +t.low_24h
     }))]
   ];
   const skip = /^(USDC|FDUSD|TUSD|USDP|DAI|BUSD|EUR|TRY|BRL|AEUR|USD1|PYUSD|USDE)-USDT$|(UP|DOWN|BULL|BEAR|3L|3S|5L|5S)-USDT$/;
@@ -215,7 +218,7 @@ async function fetchGlobalTickers(db, sabar) {
         if (!t.s || !t.s.endsWith("-USDT") || skip.test(t.s)) continue;
         if (!(t.last > 0 && t.bid > 0 && t.ask > 0)) continue;
         const kd = t.s.slice(0, -5), pair = (name !== "OKX" && KODE_ASLI[kd] || kd).toLowerCase() + "_idr";
-        out[pair] = { pair, last: t.last * rate, bid: t.bid * rate, ask: t.ask * rate, vol: t.vol * rate, p24: (t.open > 0 ? t.open : t.last) * rate };
+        out[pair] = { pair, last: t.last * rate, bid: t.bid * rate, ask: t.ask * rate, vol: t.vol * rate, p24: (t.open > 0 ? t.open : t.last) * rate, low: t.low > 0 ? t.low * rate : null };
       }
       if (Object.keys(out).length > 30) { byEx[name] = out; delete gagal[name]; }
       else gagal[name] = "data kosong";
@@ -2946,6 +2949,17 @@ function pilihRamai(radar, tickers) {
   }).sort((a, b) => b.ratio - a.ratio);
 }
 __name(pilihRamai, "pilihRamai");
+// TRADER 2 HARI: beli saat harga sudah naik 3% dari harga terendah 24 jam.
+// Batas atas 5% supaya tidak membeli koin yang sudah jauh meninggalkan titik rendahnya.
+var NAIK_LOW = { MIN: 0.03, MAKS: 0.05, MAX_NAIK24: 0.15, MAX_OPEN: 5 };
+function pilihNaikLow(tickers) {
+  return Object.values(tickers).filter((t) => {
+    if (!(t.low > 0) || holdStable.test(t.pair) || !(t.vol >= CFG.MIN_VOL_BURSA)) return false;
+    const naik = t.last / t.low - 1;
+    return naik >= NAIK_LOW.MIN - 1e-9 && naik <= NAIK_LOW.MAKS && naik24(t) <= NAIK_LOW.MAX_NAIK24 && (t.ask - t.bid) / t.last <= CFG.MAX_SPREAD;
+  }).sort((a, b) => b.vol - a.vol);
+}
+__name(pilihNaikLow, "pilihNaikLow");
 async function mtfCycle(env, o) {
   const db = env.DB, now = o.now, tickers = o.tickers || {};
   await mtfSchema(db);
@@ -3047,6 +3061,22 @@ async function mtfCycle(env, o) {
     const alasan = "ramai pembeli " + Math.round(r.ratio * 100) + "% \xB7 " + r.n + " transaksi / " + r.mins + " mnt \xB7 " + (r.ex || "");
     stmts.push(db.prepare("INSERT INTO mtf_pos (tf, pair, status, skor, entry, qty, cost, tp, sl, peak, alasan, opened_at) SELECT ?, ?, 'OPEN', ?, ?, ?, ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mtf_pos WHERE status = 'OPEN' AND pair = ?)")
       .bind(k, pair, Math.round(r.ratio * 100), ask, qty, size, tp, t.bid, alasan, now, pair));
+    kas -= size;
+    sisa.push({ tf: k, pair, entry: ask, qty, cost: size, tp, sl: 0, peak: t.bid, opened_at: now });
+    L(k, "ENTER", pair, "beli @ " + price(ask) + " \xB7 " + idr(size) + " \xB7 " + alasan);
+  }
+  // ---- BELI: TRADER 2 HARI, naik 3% dari harga low ----
+  if (jalan) for (const t of pilihNaikLow(tickers)) {
+    const k = "2H", tf = MTF.TF[k], pair = t.pair, terakhir = jeda.get(k + "|" + pair);
+    if (sisa.filter((p) => p.tf === k).length >= NAIK_LOW.MAX_OPEN) break;
+    if (sisa.some((p) => p.pair === pair) || qMain.results.some((p) => p.pair === pair)) continue;
+    if (terakhir && now - terakhir < tf.jeda) continue;
+    const size = CICIL.NOMINAL[0];
+    if (size > kas - HOLD_CAD) break;
+    const ask = t.ask, qty = size * (1 - CFG.FEE) / ask, tp = ask * (1 + CICIL.JUAL2);
+    const alasan = "naik " + pct(t.last / t.low - 1, 1) + " dari low 24 jam " + price(t.low);
+    stmts.push(db.prepare("INSERT INTO mtf_pos (tf, pair, status, skor, entry, qty, cost, tp, sl, peak, alasan, opened_at) SELECT ?, ?, 'OPEN', 0, ?, ?, ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mtf_pos WHERE status = 'OPEN' AND pair = ?)")
+      .bind(k, pair, ask, qty, size, tp, t.bid, alasan, now, pair));
     kas -= size;
     sisa.push({ tf: k, pair, entry: ask, qty, cost: size, tp, sl: 0, peak: t.bid, opened_at: now });
     L(k, "ENTER", pair, "beli @ " + price(ask) + " \xB7 " + idr(size) + " \xB7 " + alasan);
@@ -8316,7 +8346,7 @@ function renderTrans(s){
   const R = [
     ['main', 'BOT UTAMA', '#ff3fd8', 'EXECUTOR', 'Cicil 1→3→10 jt · jual +5% / +10%', s.open.length + ' posisi · ' + (s.stats.trades || 0) + ' trade selesai', s.stats.pnl || 0, !s.running ? 'DIJEDA' : s.open.length ? 'PEGANG' : 'PANTAU'],
     ['mtf', 'TRADER 1 HARI', '#2fe36b', 'MARKET REGIME', 'Beli koin ramai pembeli ≥60% · cicil 1→3→10 jt', mo.filter((p) => p.tf === '1H').length + ' posisi · ' + cnt(m.stats, '1H') + ' trade selesai', sum(m.stats, '1H'), m.running === false ? 'DIJEDA' : mo.some((p) => p.tf === '1H') ? 'PEGANG' : 'PANTAU'],
-    ['mtf', 'TRADER 2 HARI', '#38e1ff', 'SCANNER', 'Cicil 1→3→10 jt · jual +5% / +10%', mo.filter((p) => p.tf === '2H').length + ' posisi · ' + cnt(m.stats, '2H') + ' trade selesai', sum(m.stats, '2H'), m.running === false ? 'DIJEDA' : !ok('2H') ? 'TAHAN' : 'PANTAU'],
+    ['mtf', 'TRADER 2 HARI', '#38e1ff', 'SCANNER', 'Beli saat naik 3% dari low · cicil 1→3→10 jt', mo.filter((p) => p.tf === '2H').length + ' posisi · ' + cnt(m.stats, '2H') + ' trade selesai', sum(m.stats, '2H'), m.running === false ? 'DIJEDA' : mo.some((p) => p.tf === '2H') ? 'PEGANG' : 'PANTAU'],
     ['mtf', 'TRADER 3 HARI', '#19c3b5', 'AI PREDICTION', 'Cicil 1→3→10 jt · jual +5% / +10%', mo.filter((p) => p.tf === '3H').length + ' posisi · ' + cnt(m.stats, '3H') + ' trade selesai', sum(m.stats, '3H'), m.running === false ? 'DIJEDA' : !ok('3H') ? 'TAHAN' : 'PANTAU'],
     ['mtf', 'TRADER 1 MINGGU', '#ffd23f', 'EVALUATOR', 'Cicil 1→3→10 jt · jual +5% / +10%', mo.filter((p) => p.tf === '1M').length + ' posisi · ' + cnt(m.stats, '1M') + ' trade selesai', sum(m.stats, '1M'), m.running === false ? 'DIJEDA' : !ok('1M') ? 'TAHAN' : 'PANTAU'],
     ['saham', 'SAHAM AMERIKA', '#ff8a3d', 'EQUITY', 'Cicil 1→3→10 jt · jual +5% / +10%', so.filter((p) => p.pasar === 'US').length + ' posisi · ' + cntS('US') + ' trade selesai · ' + (sv && sv.buka && sv.buka.US ? 'bursa BUKA' : 'bursa tutup'), sumS('US'), sh.running === false ? 'DIJEDA' : so.some((p) => p.pasar === 'US') ? 'PEGANG' : sv && sv.buka && sv.buka.US ? 'PANTAU' : 'TUTUP'],
