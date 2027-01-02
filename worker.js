@@ -2960,6 +2960,19 @@ function pilihNaikLow(tickers) {
   }).sort((a, b) => b.vol - a.vol);
 }
 __name(pilihNaikLow, "pilihNaikLow");
+// TRADER 3 HARI & 1 MINGGU: beli koin yang menyentuh Support 1 di candle jangka waktunya sendiri.
+// "Menyentuh" = harga antara 1% di atas S1 sampai 3% di bawahnya (lebih dalam dari itu dianggap jebol).
+var SENTUH_S1 = { TF: ["3H", "1M"], ATAS: 0.01, BAWAH: 0.03, MAX_OPEN: 5 };
+function hitungS1(r, hargaIdr) {
+  const usd = r.live ? r.live.c : r.c[r.c.length - 1].c;
+  const s1 = holdAnalyze(r.c).sups[0];
+  return s1 > 0 && usd > 0 ? s1 * hargaIdr / usd : null;
+}
+__name(hitungS1, "hitungS1");
+function sentuhS1(t, s1) {
+  return s1 > 0 && t.last <= s1 * (1 + SENTUH_S1.ATAS) && t.last >= s1 * (1 - SENTUH_S1.BAWAH) && (t.ask - t.bid) / t.last <= CFG.MAX_SPREAD;
+}
+__name(sentuhS1, "sentuhS1");
 async function mtfCycle(env, o) {
   const db = env.DB, now = o.now, tickers = o.tickers || {};
   await mtfSchema(db);
@@ -2976,7 +2989,7 @@ async function mtfCycle(env, o) {
     for (const pair of pairs) {
       const x = cache[k][pair];
       // data lama tanpa analisa Bollinger (b) ikut diperbarui lebih dulu
-      const lengkap = x && (x.err || (x.b && x.a && x.a.macd && x.a.e9 != null && x.b.vwap !== undefined));
+      const lengkap = x && (x.err || (x.b && x.a && x.a.macd && x.a.e9 != null && x.b.vwap !== undefined && (!SENTUH_S1.TF.includes(k) || x.s1 !== undefined)));
       if (!x || now - x.ts >= tf.ttl || !lengkap) basi.push({ k, pair, ts: lengkap ? x.ts : 0 });
     }
     for (const pair of Object.keys(cache[k])) if (!pairs.includes(pair)) delete cache[k][pair];
@@ -2985,7 +2998,7 @@ async function mtfCycle(env, o) {
   await Promise.all(basi.slice(0, MTF.FETCH_PER_CYCLE).map(async (b) => {
     const t = tickers[b.pair];
     const r = t ? await mtfCandles(sym(b.pair), MTF.TF[b.k], now) : null;
-    cache[b.k][b.pair] = r ? { ts: now, ex: r.ex, a: mtfAnalisa(r.c, r.live, t.last), b: bbAnalisa(r.c, r.live, t.last) } : { ts: now, err: 1 };
+    cache[b.k][b.pair] = r ? { ts: now, ex: r.ex, a: mtfAnalisa(r.c, r.live, t.last), b: bbAnalisa(r.c, r.live, t.last), s1: SENTUH_S1.TF.includes(b.k) ? hitungS1(r, t.last) : void 0 } : { ts: now, err: 1 };
   }));
   K7 = cache["1J"] || {};
   const [qOpen, qKas, qJeda] = await db.batch([
@@ -3075,6 +3088,23 @@ async function mtfCycle(env, o) {
     if (size > kas - HOLD_CAD) break;
     const ask = t.ask, qty = size * (1 - CFG.FEE) / ask, tp = ask * (1 + CICIL.JUAL2);
     const alasan = "naik " + pct(t.last / t.low - 1, 1) + " dari low 24 jam " + price(t.low);
+    stmts.push(db.prepare("INSERT INTO mtf_pos (tf, pair, status, skor, entry, qty, cost, tp, sl, peak, alasan, opened_at) SELECT ?, ?, 'OPEN', 0, ?, ?, ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mtf_pos WHERE status = 'OPEN' AND pair = ?)")
+      .bind(k, pair, ask, qty, size, tp, t.bid, alasan, now, pair));
+    kas -= size;
+    sisa.push({ tf: k, pair, entry: ask, qty, cost: size, tp, sl: 0, peak: t.bid, opened_at: now });
+    L(k, "ENTER", pair, "beli @ " + price(ask) + " \xB7 " + idr(size) + " \xB7 " + alasan);
+  }
+  // ---- BELI: TRADER 3 HARI & 1 MINGGU, koin yang menyentuh Support 1 ----
+  if (jalan) for (const k of SENTUH_S1.TF) for (const [pair, x] of Object.entries(cache[k])) {
+    const tf = MTF.TF[k], t = tickers[pair], terakhir = jeda.get(k + "|" + pair);
+    if (sisa.filter((p) => p.tf === k).length >= SENTUH_S1.MAX_OPEN) break;
+    if (!t || !x || !sentuhS1(t, x.s1)) continue;
+    if (sisa.some((p) => p.pair === pair) || qMain.results.some((p) => p.pair === pair)) continue;
+    if (terakhir && now - terakhir < tf.jeda) continue;
+    const size = CICIL.NOMINAL[0];
+    if (size > kas - HOLD_CAD) break;
+    const ask = t.ask, qty = size * (1 - CFG.FEE) / ask, tp = ask * (1 + CICIL.JUAL2);
+    const alasan = "menyentuh Support 1 " + price(x.s1) + " (candle " + tf.nama + ")";
     stmts.push(db.prepare("INSERT INTO mtf_pos (tf, pair, status, skor, entry, qty, cost, tp, sl, peak, alasan, opened_at) SELECT ?, ?, 'OPEN', 0, ?, ?, ?, ?, 0, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mtf_pos WHERE status = 'OPEN' AND pair = ?)")
       .bind(k, pair, ask, qty, size, tp, t.bid, alasan, now, pair));
     kas -= size;
@@ -8348,8 +8378,8 @@ function renderTrans(s){
     ['main', 'BOT UTAMA', '#ff3fd8', 'EXECUTOR', 'Cicil 1→3→10 jt · jual +5% / +10%', s.open.length + ' posisi · ' + (s.stats.trades || 0) + ' trade selesai', s.stats.pnl || 0, !s.running ? 'DIJEDA' : s.open.length ? 'PEGANG' : 'PANTAU'],
     ['mtf', 'TRADER 1 HARI', '#2fe36b', 'MARKET REGIME', 'Beli koin ramai pembeli ≥60% · cicil 1→3→10 jt', mo.filter((p) => p.tf === '1H').length + ' posisi · ' + cnt(m.stats, '1H') + ' trade selesai', sum(m.stats, '1H'), m.running === false ? 'DIJEDA' : mo.some((p) => p.tf === '1H') ? 'PEGANG' : 'PANTAU'],
     ['mtf', 'TRADER 2 HARI', '#38e1ff', 'SCANNER', 'Beli saat naik 3% dari low · cicil 1→3→10 jt', mo.filter((p) => p.tf === '2H').length + ' posisi · ' + cnt(m.stats, '2H') + ' trade selesai', sum(m.stats, '2H'), m.running === false ? 'DIJEDA' : mo.some((p) => p.tf === '2H') ? 'PEGANG' : 'PANTAU'],
-    ['mtf', 'TRADER 3 HARI', '#19c3b5', 'AI PREDICTION', 'Cicil 1→3→10 jt · jual +5% / +10%', mo.filter((p) => p.tf === '3H').length + ' posisi · ' + cnt(m.stats, '3H') + ' trade selesai', sum(m.stats, '3H'), m.running === false ? 'DIJEDA' : !ok('3H') ? 'TAHAN' : 'PANTAU'],
-    ['mtf', 'TRADER 1 MINGGU', '#ffd23f', 'EVALUATOR', 'Cicil 1→3→10 jt · jual +5% / +10%', mo.filter((p) => p.tf === '1M').length + ' posisi · ' + cnt(m.stats, '1M') + ' trade selesai', sum(m.stats, '1M'), m.running === false ? 'DIJEDA' : !ok('1M') ? 'TAHAN' : 'PANTAU'],
+    ['mtf', 'TRADER 3 HARI', '#19c3b5', 'AI PREDICTION', 'Beli saat menyentuh Support 1 · cicil 1→3→10 jt', mo.filter((p) => p.tf === '3H').length + ' posisi · ' + cnt(m.stats, '3H') + ' trade selesai', sum(m.stats, '3H'), m.running === false ? 'DIJEDA' : mo.some((p) => p.tf === '3H') ? 'PEGANG' : 'PANTAU'],
+    ['mtf', 'TRADER 1 MINGGU', '#ffd23f', 'EVALUATOR', 'Beli saat menyentuh Support 1 · cicil 1→3→10 jt', mo.filter((p) => p.tf === '1M').length + ' posisi · ' + cnt(m.stats, '1M') + ' trade selesai', sum(m.stats, '1M'), m.running === false ? 'DIJEDA' : mo.some((p) => p.tf === '1M') ? 'PEGANG' : 'PANTAU'],
     ['saham', 'SAHAM AMERIKA', '#ff8a3d', 'EQUITY', 'Cicil 1→3→10 jt · jual +5% / +10%', so.filter((p) => p.pasar === 'US').length + ' posisi · ' + cntS('US') + ' trade selesai · ' + (sv && sv.buka && sv.buka.US ? 'bursa BUKA' : 'bursa tutup'), sumS('US'), sh.running === false ? 'DIJEDA' : so.some((p) => p.pasar === 'US') ? 'PEGANG' : sv && sv.buka && sv.buka.US ? 'PANTAU' : 'TUTUP'],
     ['saham', 'SAHAM INDONESIA', '#ff5d8f', 'LOGGER', 'Cicil 1→3→10 jt · jual +5% / +10%', so.filter((p) => p.pasar === 'ID').length + ' posisi · ' + cntS('ID') + ' trade selesai · ' + (sv && sv.buka && sv.buka.ID ? 'BEI BUKA' : 'BEI tutup'), sumS('ID'), sh.running === false ? 'DIJEDA' : so.some((p) => p.pasar === 'ID') ? 'PEGANG' : sv && sv.buka && sv.buka.ID ? 'PANTAU' : 'TUTUP'],
     ['paus', 'ROBOT PAUS', '#3d9bff', 'WHALE DETECTOR', 'Cicil 1→3→10 jt · jual +5% / +10%', pao.length + ' posisi · ' + paLolos + ' koin ≥95% beli · ' + (paSt.n || 0) + ' selesai', +paSt.pnl || 0, pa.running === false ? 'DIJEDA' : pao.length ? 'PEGANG' : 'PANTAU'],
@@ -9475,9 +9505,9 @@ function renderMtf(m){
     const t = T[k], st = (m.stats || []).find((x) => x.tf === k), buka = m.open.filter((p) => p.tf === k).length;
     const ok = v && v.btcOk ? v.btcOk[k] : true;
     return '<div class="pdc" style="--b:' + (ok ? 'var(--green)' : 'var(--gold)') + '"><div class="r"><b>' + t.nama + '</b><span class="bd">jual +5% / +10% · tanpa SL</span></div>' +
-      '<div class="r"><span>' + (st && st.n ? st.menang + ' menang dari ' + st.n + ' (' + Math.round(st.menang / st.n * 100) + '%)' : 'belum ada trade selesai') + ' · dipegang ' + buka + (k === '1H' || k === '2H' ? '' : '/' + t.maxOpen) + '</span>' +
+      '<div class="r"><span>' + (st && st.n ? st.menang + ' menang dari ' + st.n + ' (' + Math.round(st.menang / st.n * 100) + '%)' : 'belum ada trade selesai') + ' · dipegang ' + buka + '' + '</span>' +
       (st && st.n ? '<b class="' + warna(st.pnl) + '">' + sidr(st.pnl) + '</b>' : '<b>–</b>') + '</div>' +
-      '<div class="r"><span>' + (k === '1H' ? 'beli koin ramai pembeli' : k === '2H' ? 'beli saat naik 3% dari low 24 jam' : ok ? 'BTC aman untuk ' + t.nama.toLowerCase() : k === '1M' ? 'BTC mingguan belum tren naik, beli ditahan' : 'BTC harian di bawah SMA20, beli ditahan') + ' · cicil 1→3→10 jt</span></div></div>';
+      '<div class="r"><span>' + (k === '1H' ? 'beli koin ramai pembeli' : k === '2H' ? 'beli saat naik 3% dari low 24 jam' : 'beli saat menyentuh Support 1') + ' · cicil 1→3→10 jt</span></div></div>';
   }).join('');
   $('mtN').textContent = m.open.length;
   $('mtOpen').innerHTML = m.open.map((p) => {
